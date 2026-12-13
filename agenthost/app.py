@@ -28,7 +28,7 @@ from pathlib import Path
 import docker
 from docker.errors import DockerException, ImageNotFound, NotFound
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # --- Configuration (.env) ----------------------------------------------------
@@ -403,3 +403,11 @@ def rebuild_image():
 from agenthost.web import ui  # noqa: E402
 
 app.mount("/ui", ui)
+
+
+@app.middleware("http")
+async def home(req, call_next):
+    """`/` and `/ui` go to the UI. A middleware, because every app route requires the bearer token."""
+    if req.method in ("GET", "HEAD") and req.url.path in ("/", "/ui"):
+        return RedirectResponse("/ui/", 307)
+    return await call_next(req)

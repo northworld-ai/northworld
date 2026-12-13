@@ -192,6 +192,20 @@ def test_ui_auth(client):
     assert ui.get("/agents").status_code == 401  # a UI session is not an API credential
 
 
+def test_root_redirects_to_ui(client):
+    for path in ("/", "/ui"):
+        assert client.get(path, follow_redirects=False).headers["location"] == "/ui/"
+
+
+def test_ui_login_over_plain_http(client):
+    """Over http the cookie must not be Secure, or the browser drops it and login bounces back."""
+    ui = TestClient(ah.app, base_url="http://agenthost.lan")
+    r = ui.post("/ui/login", data={"token": "t" * 32}, follow_redirects=False)
+    assert r.headers["location"] == "/ui/" and "secure" not in r.headers["set-cookie"].lower()
+    page = ui.get("/ui/")
+    assert page.status_code == 200 and "<h1>Agents</h1>" in page.text
+
+
 def test_ui_lifecycle(client):
     ui = TestClient(ah.app, base_url="https://testserver")
     r = ui.post("/ui/login", data={"token": "t" * 32}, follow_redirects=False)
