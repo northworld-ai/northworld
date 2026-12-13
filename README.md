@@ -21,11 +21,27 @@ Without `MULTICA_TOKEN` the container just idles, so you can `docker exec` in.
 
 **Forgejo users.** On create, AgentHost uses `FORGEJO_ADMIN_TOKEN` to create user `agenthost-<name>` (full name `AgentHost <name>`) and mints it an access token (scope `all`, bounded by what that user may do). The admin token never enters a container. The agent's token is stored like any other secret. Give the agent access by adding its user as a collaborator, or to a team. Deleting an agent keeps its Forgejo user (and its history); recreating an agent with the same name reuses the user. AgentHost refuses to touch an existing Forgejo user it didn't create.
 
-**Model providers.** Set them per agent through `env`/`secrets` with each CLI's own variables, e.g. `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code, `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` for a remote Ollama. Which model an agent uses is chosen in Multica.
+**Model providers.** Each CLI reads its own variables, so an agent's provider is just its `env`/`secrets`. The web UI's **Provider** selector fills them in from one pasted key:
+
+| Provider | `secrets` | `env` | Configures |
+|---|---|---|---|
+| Claude, *Subscription token* | `CLAUDE_CODE_OAUTH_TOKEN` (`sk-ant-oat…`, from `claude setup-token`) | – | Claude Code |
+| Claude, *API key* | `ANTHROPIC_API_KEY` (`sk-ant-api…`) | – | Claude Code |
+| Ollama Cloud | `OLLAMA_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, both the key from ollama.com → Settings → Keys | `ANTHROPIC_BASE_URL=https://ollama.com`; with a default model also `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` | Claude Code, Codex, OpenCode |
+| Manual | whatever you enter | whatever you enter | – |
+
+How Ollama Cloud reaches each CLI (checked against docs.ollama.com and models.dev, and against the CLIs in the image in Dec 2026: Claude Code 2.1.346, Codex 0.177.4, OpenCode 1.19.6):
+
+- **Claude Code** talks to Ollama's Anthropic-compatible API: `ANTHROPIC_BASE_URL=https://ollama.com` (no `/v1`; Claude Code appends `/v1/messages`) with the key as the bearer token `ANTHROPIC_AUTH_TOKEN`. Ollama has no Claude models, so set a default model (or a model on the agent in Multica); the `DEFAULT_*` variables also cover Claude Code's background calls, which would otherwise ask for a Haiku model.
+- **OpenCode** has a built-in `ollama-cloud` provider (from models.dev) that reads `OLLAMA_API_KEY`. Pick models as `ollama-cloud/<model>` in Multica.
+- **Codex** needs a provider in `~/.codex/config.toml` (Multica copies it into each task). While `OLLAMA_API_KEY` is set, `entrypoint.sh` writes one: provider `ollama-cloud`, `base_url = "https://ollama.com/v1"`, `env_key = "OLLAMA_API_KEY"`, `wire_api = "responses"`, and `model` = the default model. It only manages that file while the file starts with its marker line, so a config you write yourself is left alone, and it removes its own file when the key goes away.
+
+Which model an agent uses is otherwise chosen in Multica. The agent page shows which provider an agent uses, worked out from its variable names, so it works for agents created through the API too.
 
 ## How it stays safe
 
 - **No Docker options from callers.** A request is a small `Spec`: name, env, secrets, cpus, memory. Unknown fields are rejected, as are env names AgentHost sets itself (`MULTICA_TOKEN`, `FORGEJO_*`, …). `run()` builds every container from one fixed template.
+- **Credentials can't go in `env`.** `env` is shown on the agent page and returned by the API, so names that look secret (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD*`) are refused there with a pointer to `secrets`. This applies to the API as well as the UI.
 - **Fixed container template:** uid 1000 with sudo *inside* the container, Docker's default capabilities minus `NET_RAW`, `MKNOD` and `AUDIT_WRITE`, default seccomp/AppArmor profiles, pids limit, CPU and memory limits (swap equal to memory). Exactly one mount: a named volume `agenthost-<name>-home` at `/home/node`. No bind mounts, no devices, no privileged mode, no host network/PID/IPC, no Docker socket. Containers join the dedicated `agenthost` bridge network.
 - **The agent owns its container, not the host.** Root inside the container is what agents need to install things. Run Docker rootless (or with `userns-remap`) so container root maps to an unprivileged host user.
 - **Ownership:** the service only touches containers named `agenthost-*` that carry the `agenthost.managed=true` label. A name that collides with an unmanaged container returns `409`.
@@ -37,12 +53,20 @@ Without `MULTICA_TOKEN` the container just idles, so you can `docker exec` in.
 
 ## Web UI
 
-Open `/` (it redirects to `/ui/`) and log in with `AGENTHOST_TOKEN`. It lists agents with status and CPU/memory use (refreshing every 10 s), creates agents (name, CPUs, memory, environment, write-only credentials), and starts, stops, restarts and deletes them. Delete asks you to type the agent's name. There is also a button to rebuild the image. The UI is `agenthost/web.py`: no JavaScript and no template engine. Every action calls the same function as the API, so it can do nothing the API can't, and it is audited the same way.
+Open `/` (it redirects to `/ui/`) and log in with `AGENTHOST_TOKEN`. It lists agents with status and CPU/memory use (refreshing every 10 s), creates agents, and starts, stops, restarts and deletes them. Delete asks you to type the agent's name. There is also a button to rebuild the image. The UI is `agenthost/web.py`: no JavaScript and no template engine. Every action calls the same function as the API, so it can do nothing the API can't, and it is audited the same way.
+
+**New agent** asks for a name, CPUs, memory and a **Provider** (see [Model providers](#what-an-agent-gets) for what each one sets):
+
+- **Claude:** choose *Subscription token* (default) or *API key* and paste it. The prefix is checked (`sk-ant-oat…` / `sk-ant-api…`): pasting an API key as a subscription token, or the other way round, is refused with a message naming the right auth type.
+- **Ollama Cloud:** paste the API key; optionally a default model (e.g. `glm-5.3`).
+- **Manual:** the free-form Environment and Credentials fields, one `NAME=value` per line.
+
+The provider is picked with a radio group and CSS. Only the chosen provider's fields are submitted to the API, so leftovers in another panel (say an `ANTHROPIC_BASE_URL` typed into Manual) can't leak into a Claude agent. Key fields are password fields; whitespace and line breaks around or inside a pasted key are removed. The agent page shows which provider was used.
 
 - **Session:** logging in sets a signed cookie that expires after 8 h (`HttpOnly; SameSite=Strict; Path=/ui`, plus `Secure` when the request came over HTTPS). The cookie is derived from `AGENTHOST_TOKEN`, so rotating the token logs everyone out. A UI session is not an API credential.
 - **Serve it over HTTPS** behind the reverse proxy. Plain HTTP works (e.g. on the LAN), but then the token and session cookie cross the network in clear text. Behind a proxy, set `FORWARDED_ALLOW_IPS` (read by uvicorn) to the proxy's address so `X-Forwarded-Proto: https` is trusted and the cookie gets `Secure`.
 - POSTs from another origin are refused. Pages are sent with a strict CSP, `X-Frame-Options: DENY` and `no-store`.
-- Credentials are never shown again after saving, and they are not put back into the form when it is redisplayed with an error.
+- Credentials are never shown again after saving (only their names), and they are not put back into the form when it is redisplayed with an error. That includes an Environment line whose name looks secret: it is refused and dropped from the redisplayed form.
 
 ## API
 

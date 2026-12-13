@@ -7,6 +7,7 @@
 #   FORGEJO_URL FORGEJO_USER FORGEJO_TOKEN FORGEJO_SSH_PORT GIT_EMAIL
 #                                        this agent's own Forgejo account (optional)
 #   MULTICA_SERVER_URL MULTICA_TOKEN     where to register the daemon (optional)
+#   OLLAMA_API_KEY ANTHROPIC_MODEL       from the agent's own env/secrets: Ollama Cloud for Codex (optional)
 set -euo pipefail
 log() { echo "[agenthost] $*"; }
 name=${AGENTHOST_NAME:?}
@@ -34,7 +35,35 @@ if [ -n "${FORGEJO_TOKEN:-}" ]; then
   git config --global url."ssh://git@$host:$port/".insteadOf "${FORGEJO_URL%/}/"
 fi
 
-# 3. Multica: log in (every boot, so a rotated token in .env takes effect), then
+# 3. Ollama Cloud (the UI's "Ollama Cloud" provider sets OLLAMA_API_KEY). Claude Code and OpenCode
+#    need only env (ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN, and OpenCode's built-in `ollama-cloud`
+#    provider reads OLLAMA_API_KEY). Codex needs a provider in ~/.codex/config.toml, which Multica
+#    copies into each task. We own that file only while it carries our marker line, so a config
+#    you wrote yourself is never touched; ours is removed again when the key goes away.
+codex_cfg=~/.codex/config.toml
+marker="# Managed by AgentHost (Ollama Cloud). Delete this line to edit this file yourself."
+if [ -n "${OLLAMA_API_KEY:-}" ]; then
+  if [ ! -e "$codex_cfg" ] || [ "$(head -n1 "$codex_cfg")" = "$marker" ]; then
+    mkdir -p ~/.codex
+    {
+      echo "$marker"
+      echo 'model_provider = "ollama-cloud"'
+      if [[ "${ANTHROPIC_MODEL:-}" =~ ^[A-Za-z0-9._:/-]+$ ]]; then echo "model = \"$ANTHROPIC_MODEL\""; fi
+      echo
+      echo '[model_providers.ollama-cloud]'
+      echo 'name = "Ollama Cloud"'
+      echo 'base_url = "https://ollama.com/v1"'
+      echo 'env_key = "OLLAMA_API_KEY"'
+      echo 'wire_api = "responses"'
+    } > "$codex_cfg.tmp" && mv "$codex_cfg.tmp" "$codex_cfg"
+  else
+    log "WARNING: $codex_cfg is not managed by AgentHost; Codex is not configured for Ollama Cloud"
+  fi
+elif [ -e "$codex_cfg" ] && [ "$(head -n1 "$codex_cfg")" = "$marker" ]; then
+  rm "$codex_cfg"
+fi
+
+# 4. Multica: log in (every boot, so a rotated token in .env takes effect), then
 #    the daemon is the container's main process. A fixed daemon ID means
 #    restarts and recreations reattach to the same runtime.
 if [ -n "${MULTICA_TOKEN:-}" ]; then

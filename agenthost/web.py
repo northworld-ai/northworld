@@ -10,6 +10,7 @@ another origin are refused.
 """
 import hashlib
 import hmac
+import re
 import time
 import urllib.parse
 from html import escape
@@ -119,6 +120,85 @@ def kv_lines(d: dict) -> str:
     return "\n".join(f"{k}={v}" for k, v in d.items())
 
 
+# --- Provider presets ----------------------------------------------------------
+# A preset turns one pasted key into the env/secrets each CLI in the image reads. It is a UI
+# convenience: the result is an ordinary Spec. Values verified against docs.ollama.com and models.dev
+# (2026-12); see README "Model providers".
+OLLAMA_URL = "https://ollama.com"  # Claude Code appends /v1/messages itself
+OLLAMA_MODEL_VARS = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                     "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+OLLAMA_SECRETS = ("OLLAMA_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+CLAUDE_AUTH = {  # auth type -> (secret name, label, prefix)
+    "oauth": ("CLAUDE_CODE_OAUTH_TOKEN", "Subscription token", "sk-ant-oat"),
+    "api": ("ANTHROPIC_API_KEY", "API key", "sk-ant-api"),
+}
+PROVIDERS = {"claude": "Claude", "ollama": "Ollama Cloud", "manual": "Manual"}
+MODEL_NAME = r"[A-Za-z0-9][A-Za-z0-9._:/\-]{0,127}"
+
+
+def clean_key(value: str, field: str) -> str:
+    """Strip whitespace anywhere (pasted tokens often wrap or end in a newline); refuse empty."""
+    key = "".join(value.split())
+    if not key:
+        raise ValueError(f"{field}: paste a key")
+    return key
+
+
+def claude_preset(f: dict) -> tuple[dict, dict]:
+    auth = f.get("claude_auth", "oauth")
+    if auth not in CLAUDE_AUTH:
+        raise ValueError("Claude: choose an auth type")
+    name, label, prefix = CLAUDE_AUTH[auth]
+    key = clean_key(f.get("claude_key", ""), f"Claude {label.lower()}")
+    if not key.startswith(prefix):
+        other = next((lbl for _, lbl, p in CLAUDE_AUTH.values() if key.startswith(p)), None)
+        if other:
+            raise ValueError(f"That looks like a Claude {other.lower()}, not a {label.lower()}: "
+                             f"choose “{other}” as the auth type.")
+        raise ValueError(f"Claude {label.lower()} should start with {prefix}…; check what you pasted.")
+    return {}, {name: key}
+
+
+def ollama_preset(f: dict) -> tuple[dict, dict]:
+    key = clean_key(f.get("ollama_key", ""), "Ollama API key")
+    if key.startswith("sk-"):
+        raise ValueError("That looks like an Anthropic or OpenAI key, not an Ollama API key "
+                         "(create one at ollama.com → Settings → Keys).")
+    env = {"ANTHROPIC_BASE_URL": OLLAMA_URL}
+    if model := f.get("ollama_model", "").strip():
+        if not re.fullmatch(MODEL_NAME, model):
+            raise ValueError("Default model: letters, digits and . _ : / - only, e.g. glm-5.3")
+        env |= dict.fromkeys(OLLAMA_MODEL_VARS, model)
+    return env, dict.fromkeys(OLLAMA_SECRETS, key)
+
+
+def preset_env(f: dict) -> tuple[dict, dict]:
+    """(env, secrets) for the chosen provider. Only that provider's fields are read: no mixing."""
+    provider = f.get("provider", "manual")
+    if provider == "claude":
+        return claude_preset(f)
+    if provider == "ollama":
+        return ollama_preset(f)
+    if provider == "manual":
+        env = parse_kv(f.get("env", ""), "Environment")
+        if bad := [k for k in env if ah.SECRET_NAME.search(k)]:
+            raise ValueError(f"Environment: {bad[0]} looks like a credential. Put this under Credentials: "
+                             "Environment is shown on the agent page.")
+        return env, parse_kv(f.get("secrets", ""), "Credentials")
+    raise ValueError("choose a provider")
+
+
+def provider_of(env: dict, secrets: list[str]) -> str:
+    """Which preset an agent's variables came from, derived from the names (works for API-created agents too)."""
+    for name, label, _ in CLAUDE_AUTH.values():
+        if not env and secrets == [name]:
+            return f"Claude ({label.lower()})"
+    if (env.get("ANTHROPIC_BASE_URL") == OLLAMA_URL and set(env) <= {"ANTHROPIC_BASE_URL", *OLLAMA_MODEL_VARS}
+            and set(secrets) == set(OLLAMA_SECRETS)):
+        return "Ollama Cloud" + (f' ({env["ANTHROPIC_MODEL"]})' if env.get("ANTHROPIC_MODEL") else "")
+    return "Manual"
+
+
 def parse_kv(text: str, what: str) -> dict[str, str]:
     out = {}
     for i, line in enumerate(text.splitlines(), 1):
@@ -185,9 +265,19 @@ async def inventory(req: Request):
     return page("Agents", body, req, refresh="/")
 
 
+def radio(name: str, value: str, label: str, checked: bool) -> str:
+    return (f'<input type="radio" name="{name}" value="{value}" id="{name}-{value}"{" checked" if checked else ""}>'
+            f'<label for="{name}-{value}" class="tab">{escape(label)}</label>')
+
+
 @ui.get("/new")
 def new_page(req: Request, values: dict | None = None, error: str | None = None):
-    v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", **(values or {})}
+    # Credential fields (claude_key, ollama_key, secrets) are never filled back in.
+    v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", "provider": "claude", "claude_auth": "oauth",
+         "ollama_model": "", **(values or {})}
+    provider = v["provider"] if v["provider"] in PROVIDERS else "claude"
+    auth = v["claude_auth"] if v["claude_auth"] in CLAUDE_AUTH else "oauth"
+    secret = 'type="password" autocomplete="new-password" spellcheck="false"'
     body = (f'<form method="post" action="{ROOT}/new" class="card">'
             f'<label>Name <input name="name" value="{escape(v["name"])}" required pattern="[a-z0-9][a-z0-9\\-]{{0,30}}">'
             '<small>Lowercase letters, digits and dashes. Also names its Forgejo user.</small></label>'
@@ -195,12 +285,32 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
             f'value="{escape(v["cpus"])}" required><small>Max {ah.MAX_CPUS:g} per agent.</small></label>'
             f'<label>Memory (MB) <input name="memory_mb" type="number" step="256" min="256" max="{ah.MAX_MEMORY_MB}" '
             f'value="{escape(v["memory_mb"])}" required><small>Max {ah.MAX_MEMORY_MB} per agent.</small></label>'
+            # Radios and panels are siblings so CSS (`:checked ~`) can show one panel without JavaScript.
+            '<div class="providers"><b>Provider</b>'
+            + "".join(radio("provider", k, lbl, k == provider) for k, lbl in PROVIDERS.items())
+            + '<div class="panel p-claude">'
+            + "".join(radio("claude_auth", k, lbl, k == auth) for k, (_, lbl, _) in CLAUDE_AUTH.items())
+            + '<small class="a-oauth">Run <code>claude setup-token</code> on a machine logged in to your Claude '
+              'account and paste the result (<code>sk-ant-oat…</code>). Stored as <code>CLAUDE_CODE_OAUTH_TOKEN</code>.</small>'
+              '<small class="a-api">An Anthropic Console API key (<code>sk-ant-api…</code>). '
+              'Stored as <code>ANTHROPIC_API_KEY</code>.</small>'
+            f'<label>Key <input name="claude_key" {secret}></label>'
+            '<small>Configures Claude Code. No environment variables are set.</small></div>'
+            '<div class="panel p-ollama">'
+            f'<label>Ollama API key <input name="ollama_key" {secret}><small>From ollama.com → Settings → Keys. '
+            'Configures Claude Code, Codex and OpenCode to use Ollama Cloud.</small></label>'
+            f'<label>Default model <input name="ollama_model" value="{escape(v["ollama_model"])}" '
+            'placeholder="glm-5.3" spellcheck="false"><small>Optional, but recommended: Claude Code and Codex '
+            'otherwise default to models Ollama doesn\'t have. A model set on the agent in Multica overrides it. '
+            'Cloud models: ollama.com/search?c=cloud.</small></label></div>'
+            '<div class="panel p-manual">'
             '<label>Environment <textarea name="env" rows="4" placeholder="ANTHROPIC_BASE_URL=http://ollama.lan:11434">'
-            f'{escape(v["env"])}</textarea><small>One NAME=value per line. Shown on the agent page. '
-            'Use it for the model provider, e.g. <code>ANTHROPIC_BASE_URL</code> or <code>OPENAI_BASE_URL</code>.</small></label>'
+            f'{escape(v["env"])}</textarea><small>One NAME=value per line. Shown on the agent page, so '
+            'keys, tokens and passwords are refused here. Use it for e.g. <code>ANTHROPIC_BASE_URL</code> '
+            'or <code>OPENAI_BASE_URL</code>.</small></label>'
             '<label>Credentials <textarea name="secrets" rows="3" placeholder="CLAUDE_CODE_OAUTH_TOKEN=…" '
             'autocomplete="off"></textarea><small>One NAME=value per line. Write-only: after saving, only '
-            'the names are ever shown.</small></label>'
+            'the names are ever shown.</small></label></div></div>'
             '<button>Create and start</button></form>')
     return page("New agent", body, req, error, status=422 if error else 200)
 
@@ -209,17 +319,25 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
 async def create(req: Request):
     f = await form(req)
     try:
+        env, secrets = preset_env(f)
         spec = ah.Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
-                       env=parse_kv(f.get("env", ""), "Environment"),
-                       secrets=parse_kv(f.get("secrets", ""), "Credentials"))
+                       env=env, secrets=secrets)
         await run_in_threadpool(ah.create_agent, spec)
     except HTTPException as e:
         if e.status_code == 502 and f.get("name") in ah.state:  # kept, with last_error: show it there
             return go(f"/agents/{f['name']}")
-        return new_page(req, f, problem(e))
+        return new_page(req, redisplay(f), problem(e))
     except (ValidationError, ValueError) as e:
-        return new_page(req, f, problem(e))  # secrets are never echoed back into the form
+        return new_page(req, redisplay(f), problem(e))
     return go(f"/agents/{spec.name}", "created")
+
+
+def redisplay(f: dict) -> dict:
+    """Form values safe to send back with an error: no credential fields, and no Environment line whose
+    name looks secret (the guard above refuses those, so they'd otherwise be echoed right back)."""
+    env = "\n".join(line for line in f.get("env", "").splitlines()
+                    if not ah.SECRET_NAME.search(line.partition("=")[0].strip()))
+    return {k: v for k, v in f.items() if k not in ("claude_key", "ollama_key", "secrets")} | {"env": env}
 
 
 @ui.get("/agents/{name}")
@@ -229,7 +347,8 @@ async def detail(req: Request, name: str):
     except HTTPException as e:
         return page("Not found", "", req, problem(e), status=e.status_code)
     cpu, mem = usage(v)
-    rows = [("Status", badge(v["status"])), ("CPU", cpu), ("Memory", mem),
+    rows = [("Status", badge(v["status"])), ("Provider", escape(provider_of(v["env"], v["secrets"]))),
+            ("CPU", cpu), ("Memory", mem),
             ("Forgejo user", escape(v["forgejo_user"] or "–")),
             ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
             ("Credentials", escape(", ".join(v["secrets"])) or "–")]
@@ -311,5 +430,13 @@ cursor:pointer;text-decoration:none;display:inline-block;border-radius:3px}
 .danger{background:#b3261e;color:#fff;border-color:#b3261e}
 .ok{background:#e3f4e1;padding:.6rem}.err{background:#fbe4e2;padding:.6rem;margin-bottom:1rem}
 .muted{color:#666}.s{padding:.05rem .45rem;border-radius:3px;background:#ddd;font-size:13px}
+.providers{border-top:1px solid #e4e4e0;padding-top:.8rem;margin-bottom:1rem}.providers>b{display:block}
+input[type=radio]{position:absolute;opacity:0;width:auto}
+.tab{display:inline-block;margin:.4rem .3rem .6rem 0;padding:.25rem .7rem;border:1px solid #888;border-radius:3px;
+font-weight:400;cursor:pointer}input[type=radio]:checked+.tab{background:#1d1d1f;color:#fff;border-color:#1d1d1f}
+input[type=radio]:focus-visible+.tab{outline:2px solid #4a7fd6}
+.panel,.panel small.a-oauth,.panel small.a-api{display:none}
+#provider-claude:checked~.p-claude,#provider-ollama:checked~.p-ollama,#provider-manual:checked~.p-manual{display:block}
+#claude_auth-oauth:checked~.a-oauth,#claude_auth-api:checked~.a-api{display:block}
 .s-running{background:#cdeccb}.s-exited,.s-missing,.s-dead{background:#f6d2cf}.s-restarting{background:#fbe8b5}
 """
