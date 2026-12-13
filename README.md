@@ -2,7 +2,7 @@
 
 A small HTTP service that creates and manages sandboxed Docker containers for coding agents. Each container ("AgentHost") boots into a Multica runtime with Claude Code, Codex and OpenCode installed, and its own Forgejo user and SSH key. AgentHost manages container lifecycles only. It does not run tasks or do orchestration; Multica does.
 
-To audit it, read `agenthost/app.py` (one file), `agenthost/images/` (Dockerfile and `entrypoint.sh`) and `.env`.
+To audit it, read `agenthost/app.py` (the service), `agenthost/web.py` (the browser UI), `agenthost/images/` (Dockerfile and `entrypoint.sh`) and `.env`.
 
 ## What an agent gets
 
@@ -34,6 +34,15 @@ Without `MULTICA_TOKEN` the container just idles, so you can `docker exec` in.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
 - **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off.
 - **Audit:** every mutation logs one JSON line to stdout (`docker logs agenthost`).
+
+## Web UI
+
+Open `/ui/` and log in with `AGENTHOST_TOKEN`. It lists agents with status and CPU/memory use (refreshing every 10 s), creates agents (name, CPUs, memory, environment, write-only credentials), and starts, stops, restarts and deletes them. Delete asks you to type the agent's name. There is also a button to rebuild the image. The UI is `agenthost/web.py`: no JavaScript and no template engine. Every action calls the same function as the API, so it can do nothing the API can't, and it is audited the same way.
+
+- **Session:** logging in sets a signed cookie that expires after 8 h (`HttpOnly; Secure; SameSite=Strict; Path=/ui`). The cookie is derived from `AGENTHOST_TOKEN`, so rotating the token logs everyone out. A UI session is not an API credential.
+- **Must be served over HTTPS** (or `http://localhost`), because the cookie is `Secure`. Put it behind the reverse proxy.
+- POSTs from another origin are refused. Pages are sent with a strict CSP, `X-Frame-Options: DENY` and `no-store`.
+- Credentials are never shown again after saving, and they are not put back into the form when it is redisplayed with an error.
 
 ## API
 

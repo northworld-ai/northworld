@@ -179,3 +179,54 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         client.delete("/agents/f2", headers=H)
     finally:
         srv.shutdown()
+
+
+# --- Browser UI ---------------------------------------------------------------
+def test_ui_auth(client):
+    ui = TestClient(ah.app, base_url="https://testserver")
+    assert ui.get("/ui/", follow_redirects=False).headers["location"] == "/ui/login"
+    assert ui.get("/ui/agents/x/delete", follow_redirects=False).status_code == 303
+    assert ui.post("/ui/login", data={"token": "nope"}).status_code == 401
+    ui.cookies.set("agenthost_session", "9999999999.forged", path="/ui")
+    assert ui.get("/ui/", follow_redirects=False).status_code == 303  # forged cookie
+    assert ui.get("/agents").status_code == 401  # a UI session is not an API credential
+
+
+def test_ui_lifecycle(client):
+    ui = TestClient(ah.app, base_url="https://testserver")
+    r = ui.post("/ui/login", data={"token": "t" * 32}, follow_redirects=False)
+    assert r.status_code == 303 and "httponly" in r.headers["set-cookie"].lower()
+    assert "samesite=strict" in r.headers["set-cookie"].lower() and "secure" in r.headers["set-cookie"].lower()
+    page = ui.get("/ui/")
+    assert page.status_code == 200 and "<h1>Agents</h1>" in page.text
+    assert "default-src 'none'" in page.headers["content-security-policy"]
+    # no-referrer would make browsers send `Origin: null` on our own forms, which the guard refuses.
+    assert page.headers["referrer-policy"] == "same-origin"
+    # Validation errors come back on the form, without echoing credentials.
+    r = ui.post("/ui/new", data={"name": "u1", "cpus": "9", "memory_mb": "256", "env": "", "secrets": f"S={SECRET}"})
+    assert r.status_code == 422 and "per-agent limit" in r.text and SECRET not in r.text
+    r = ui.post("/ui/new", data={"name": "u1", "cpus": "0.5", "memory_mb": "256", "env": "LD_PRELOAD=x"})
+    assert r.status_code == 422 and "variable not allowed: LD_PRELOAD" in r.text
+    r = ui.post("/ui/new", data={"name": "<b>x", "cpus": "0.5", "memory_mb": "256"})
+    assert r.status_code == 422 and "<b>x" not in r.text and "&lt;b&gt;x" in r.text
+    # Create.
+    r = ui.post("/ui/new", data={"name": "u1", "cpus": "0.5", "memory_mb": "256",
+                                 "env": "FOO=bar\n", "secrets": f"MY_SECRET={SECRET}"})
+    assert r.status_code == 200 and "Agent created." in r.text and "running" in r.text
+    assert "MY_SECRET" in r.text and SECRET not in r.text and "FOO=bar" in r.text
+    assert SECRET not in ui.get("/ui/").text
+    # Cross-origin POSTs are refused.
+    assert ui.post("/ui/agents/u1/stop", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert ui.post("/ui/agents/u1/stop", headers={"Origin": "null"}).status_code == 403
+    assert "Agent stopped." in ui.post("/ui/agents/u1/stop").text
+    assert ah.dk.containers.get("ahtest-u1").status == "exited"
+    assert "Agent started." in ui.post("/ui/agents/u1/start").text
+    assert "Agent restarted." in ui.post("/ui/agents/u1/restart").text
+    # Delete needs the name typed.
+    assert "Type the agent name" in ui.get("/ui/agents/u1/delete").text
+    assert ui.post("/ui/agents/u1/delete", data={"confirm": "nope"}).status_code == 422
+    assert "u1" in ah.state
+    r = ui.post("/ui/agents/u1/delete", data={"confirm": "u1"})
+    assert "Agent deleted." in r.text and "u1" not in ah.state
+    assert ui.get("/ui/agents/u1").status_code == 404
+    assert ui.post("/ui/logout", follow_redirects=False).headers["location"] == "/ui/login"
