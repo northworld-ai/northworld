@@ -9,7 +9,7 @@ To audit it, read `agenthost/app.py` (one file), `agenthost/images/` (Dockerfile
 One image, `agenthost/agent`, built locally from `agenthost/images/Dockerfile`:
 
 - **Tools:** Claude Code, Codex, OpenCode (npm) and the `multica` CLI (latest GitHub release, checksum-verified). All are installed under `/opt/agenthost`, owned by the agent user, so their self-updaters work. Nothing is pinned. `POST /images/rebuild` pulls the latest.
-- **The whole machine:** the agent runs as `node` with passwordless `sudo` and a writable root filesystem, so it can `apt install` anything. Everything it installs survives stop/start and AgentHost restarts. Root-filesystem changes are lost only when the container is recreated (after an image rebuild or a spec change); `/home/node` is a volume and survives everything except `purge`.
+- **The whole machine:** the agent runs as `node` with passwordless `sudo` and a writable root filesystem, so it can `apt install` anything. Everything it installs survives stop/start and AgentHost restarts. Root-filesystem changes are lost only when the container is recreated (after an image rebuild or a spec change); `/home/node` is a volume that lives exactly as long as the agent: it is deleted with it.
 
 On every start, `entrypoint.sh`:
 
@@ -46,7 +46,7 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 | `GET` | `/agents/{name}` | one agent |
 | `POST` | `/agents/{name}/start` · `/restart` | start / restart; the container is recreated only if its config or the image changed |
 | `POST` | `/agents/{name}/stop` | stop |
-| `DELETE` | `/agents/{name}?purge=true` | remove (`purge` also deletes the home volume) |
+| `DELETE` | `/agents/{name}` | remove the container and its home volume (the Forgejo user is kept) |
 | `GET` | `/agents/{name}/logs?tail=200` | container logs with secrets redacted |
 | `POST` | `/images/rebuild` | rebuild the agent image with the latest upstream CLIs; each agent is recreated with it on its next start/restart |
 
