@@ -397,3 +397,9 @@ def rebuild_image():
         build(fresh=True)
         audit("rebuild-image", None)
     return {"rebuilt": IMAGE}
+
+
+# Browser UI at /ui (own cookie session; see web.py). Mounted apps don't inherit the bearer-token dependency.
+from agenthost.web import ui  # noqa: E402
+
+app.mount("/ui", ui)

@@ -1,0 +1,308 @@
+"""Browser UI for AgentHost, mounted at /ui.
+
+No JavaScript and no templates engine: every page is built below with html.escape.
+Every action calls the same functions as the JSON API in app.py, so the UI
+can't do anything the API can't, and every mutation is audited the same way.
+
+Auth: the login form takes AGENTHOST_TOKEN and sets a signed, expiring session
+cookie (HttpOnly, Secure, SameSite=Strict). POSTs from another origin are refused.
+"""
+import hashlib
+import hmac
+import time
+import urllib.parse
+from html import escape
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from pydantic import ValidationError
+
+from agenthost import app as ah
+
+ROOT = "/ui"
+COOKIE = "agenthost_session"
+SESSION_SECONDS = 8 * 3600
+KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
+ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent}
+OK = {"created": "Agent created.", "start": "Agent started.", "stop": "Agent stopped.",
+      "restart": "Agent restarted.", "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
+
+ui = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+# --- Session -----------------------------------------------------------------
+def sign(expires: int) -> str:
+    return f"{expires}.{hmac.new(KEY, str(expires).encode(), hashlib.sha256).hexdigest()}"
+
+
+def logged_in(req: Request) -> bool:
+    expires, _, _ = req.cookies.get(COOKIE, "").partition(".")
+    return expires.isdigit() and int(expires) > time.time() and \
+        hmac.compare_digest(req.cookies[COOKIE], sign(int(expires)))
+
+
+@ui.middleware("http")
+async def guard(req: Request, call_next):
+    if req.method == "POST":  # SameSite=Strict already blocks cross-site cookies; this is belt and braces
+        origin = req.headers.get("origin")
+        if origin and urllib.parse.urlsplit(origin).netloc != req.headers.get("host"):
+            return PlainTextResponse("cross-origin request refused", 403)
+    if req.url.path.removeprefix(ROOT) not in ("/login", "/style.css") and not logged_in(req):
+        return RedirectResponse(f"{ROOT}/login", 303)
+    resp = await call_next(req)
+    resp.headers.update({"Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; "
+                                                    "frame-ancestors 'none'; base-uri 'none'",
+                         # Not no-referrer: with it, browsers send `Origin: null` on our own forms.
+                         "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
+                         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+    return resp
+
+
+async def form(req: Request) -> dict[str, str]:
+    body = (await req.body())[:200_000].decode(errors="replace")
+    return {k: v[0] for k, v in urllib.parse.parse_qs(body, keep_blank_values=True).items()}
+
+
+def go(path: str, ok: str | None = None) -> RedirectResponse:
+    return RedirectResponse(f"{ROOT}{path}" + (f"?ok={ok}" if ok else ""), 303)
+
+
+def problem(e: Exception) -> str:
+    if isinstance(e, ValidationError):
+        return "; ".join(f"{'.'.join(map(str, x['loc'])) or 'spec'}: {x['msg']}" for x in e.errors())
+    if isinstance(e, HTTPException):
+        return str(e.detail)
+    return str(e)
+
+
+# --- Rendering ---------------------------------------------------------------
+def page(title: str, body: str, req: Request | None = None, error: str | None = None,
+         refresh: str | None = None, status: int = 200) -> HTMLResponse:
+    ok = OK.get(req.query_params.get("ok", "")) if req else None
+    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">New agent</a>'
+           f'<form method="post" action="{ROOT}/logout"><button>Log out</button></form></nav>'
+           if req and logged_in(req) else "")
+    return HTMLResponse(
+        f'<!doctype html><html><head><meta charset="utf-8"><title>{escape(title)} · AgentHost</title>'
+        f'<meta name="viewport" content="width=device-width">'
+        + (f'<meta http-equiv="refresh" content="10;url={ROOT}{escape(refresh)}">' if refresh else "")
+        + f'<link rel="stylesheet" href="{ROOT}/style.css"></head><body><header><b>AgentHost</b>{nav}</header><main>'
+        + (f'<p class="ok">{escape(ok)}</p>' if ok else "")
+        + (f'<p class="err">{escape(error)}</p>' if error else "")
+        + f"<h1>{escape(title)}</h1>{body}</main></body></html>", status)
+
+
+def badge(status: str) -> str:
+    return f'<span class="s s-{escape(status)}">{escape(status)}</span>'
+
+
+def usage(v: dict) -> tuple[str, str]:
+    u = v["usage"]
+    cpu = f'{u["cpu_percent"]}% of {v["cpus"]:g}' if u else f'– of {v["cpus"]:g}'
+    mem = f'{u["memory_mb"]:.0f} / {v["memory_mb"]} MB' if u else f'– / {v["memory_mb"]} MB'
+    return cpu, mem
+
+
+def buttons(name: str, status: str) -> str:
+    acts = ["stop", "restart"] if status == "running" else ["start"]
+    n = escape(name)
+    return " ".join(f'<a class="btn" href="{ROOT}/agents/{n}/{a}">{a}</a>' for a in [*acts, "delete"])
+
+
+def kv_lines(d: dict) -> str:
+    return "\n".join(f"{k}={v}" for k, v in d.items())
+
+
+def parse_kv(text: str, what: str) -> dict[str, str]:
+    out = {}
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.strip():
+            k, sep, v = line.partition("=")
+            if not sep:
+                raise ValueError(f"{what} line {i}: expected NAME=value")
+            out[k.strip()] = v
+    return out
+
+
+# --- Pages -------------------------------------------------------------------
+@ui.get("/style.css")
+def style():
+    return Response(CSS, media_type="text/css")
+
+
+@ui.get("/login")
+def login_page(req: Request, error: str | None = None):
+    return page("Log in", f'<form method="post" action="{ROOT}/login" class="card">'
+                          '<label>Token <input type="password" name="token" autofocus required '
+                          'autocomplete="current-password"></label><button>Log in</button></form>',
+                req, error, status=401 if error else 200)
+
+
+@ui.post("/login")
+async def login(req: Request):
+    if not hmac.compare_digest((await form(req)).get("token", "").encode(), ah.TOKEN.encode()):
+        ah.audit("ui-login-failed", None, "bad token")
+        return login_page(req, "Wrong token.")
+    ah.audit("ui-login", None)
+    resp = go("/")
+    resp.set_cookie(COOKIE, sign(int(time.time()) + SESSION_SECONDS), max_age=SESSION_SECONDS,
+                    path=ROOT, secure=True, httponly=True, samesite="strict")
+    return resp
+
+
+@ui.post("/logout")
+def logout():
+    resp = RedirectResponse(f"{ROOT}/login", 303)
+    resp.delete_cookie(COOKIE, path=ROOT, secure=True, httponly=True, samesite="strict")
+    return resp
+
+
+@ui.get("/")
+async def inventory(req: Request):
+    agents = await run_in_threadpool(ah.list_agents)
+    rows = "".join(
+        f'<tr><td><a href="{ROOT}/agents/{escape(v["name"])}">{escape(v["name"])}</a></td>'
+        f'<td>{badge(v["status"])}{" ⚠" if v["last_error"] else ""}</td>'
+        + "".join(f"<td>{c}</td>" for c in usage(v))
+        + f'<td>{escape(v["forgejo_user"] or "–")}</td><td>{buttons(v["name"], v["status"])}</td></tr>'
+        for v in agents)
+    used_cpu = sum(v["cpus"] for v in agents)
+    used_mem = sum(v["memory_mb"] for v in agents)
+    body = (f'<p class="muted">{len(agents)} of {ah.MAX_AGENTS} agents · {used_cpu:g} of {ah.TOTAL_CPUS:g} CPUs · '
+            f'{used_mem} of {ah.TOTAL_MEMORY_MB} MB reserved. Refreshes every 10 s.</p>'
+            '<table><tr><th>Name</th><th>Status</th><th>CPU</th><th>Memory</th><th>Forgejo user</th><th></th></tr>'
+            + (rows or '<tr><td colspan="6" class="muted">No agents yet.</td></tr>') + "</table>"
+            f'<p><a class="btn" href="{ROOT}/new">New agent</a> '
+            f'<a class="btn" href="{ROOT}/images/rebuild">Rebuild image</a></p>')
+    return page("Agents", body, req, refresh="/")
+
+
+@ui.get("/new")
+def new_page(req: Request, values: dict | None = None, error: str | None = None):
+    v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", **(values or {})}
+    body = (f'<form method="post" action="{ROOT}/new" class="card">'
+            f'<label>Name <input name="name" value="{escape(v["name"])}" required pattern="[a-z0-9][a-z0-9\\-]{{0,30}}">'
+            '<small>Lowercase letters, digits and dashes. Also names its Forgejo user.</small></label>'
+            f'<label>CPUs <input name="cpus" type="number" step="0.25" min="0.25" max="{ah.MAX_CPUS:g}" '
+            f'value="{escape(v["cpus"])}" required><small>Max {ah.MAX_CPUS:g} per agent.</small></label>'
+            f'<label>Memory (MB) <input name="memory_mb" type="number" step="256" min="256" max="{ah.MAX_MEMORY_MB}" '
+            f'value="{escape(v["memory_mb"])}" required><small>Max {ah.MAX_MEMORY_MB} per agent.</small></label>'
+            '<label>Environment <textarea name="env" rows="4" placeholder="ANTHROPIC_BASE_URL=http://ollama.lan:11434">'
+            f'{escape(v["env"])}</textarea><small>One NAME=value per line. Shown on the agent page. '
+            'Use it for the model provider, e.g. <code>ANTHROPIC_BASE_URL</code> or <code>OPENAI_BASE_URL</code>.</small></label>'
+            '<label>Credentials <textarea name="secrets" rows="3" placeholder="CLAUDE_CODE_OAUTH_TOKEN=…" '
+            'autocomplete="off"></textarea><small>One NAME=value per line. Write-only: after saving, only '
+            'the names are ever shown.</small></label>'
+            '<button>Create and start</button></form>')
+    return page("New agent", body, req, error, status=422 if error else 200)
+
+
+@ui.post("/new")
+async def create(req: Request):
+    f = await form(req)
+    try:
+        spec = ah.Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
+                       env=parse_kv(f.get("env", ""), "Environment"),
+                       secrets=parse_kv(f.get("secrets", ""), "Credentials"))
+        await run_in_threadpool(ah.create_agent, spec)
+    except HTTPException as e:
+        if e.status_code == 502 and f.get("name") in ah.state:  # kept, with last_error: show it there
+            return go(f"/agents/{f['name']}")
+        return new_page(req, f, problem(e))
+    except (ValidationError, ValueError) as e:
+        return new_page(req, f, problem(e))  # secrets are never echoed back into the form
+    return go(f"/agents/{spec.name}", "created")
+
+
+@ui.get("/agents/{name}")
+async def detail(req: Request, name: str):
+    try:
+        v = await run_in_threadpool(ah.get_agent, name)
+    except HTTPException as e:
+        return page("Not found", "", req, problem(e), status=e.status_code)
+    cpu, mem = usage(v)
+    rows = [("Status", badge(v["status"])), ("CPU", cpu), ("Memory", mem),
+            ("Forgejo user", escape(v["forgejo_user"] or "–")),
+            ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
+            ("Credentials", escape(", ".join(v["secrets"])) or "–")]
+    err = (f'<div class="err"><b>Last error</b><pre>{escape(v["last_error"])}</pre>'
+           'Fix the cause (e.g. capacity, Forgejo, image build), then start the agent again.</div>'
+           if v["last_error"] else "")
+    body = (err + "<table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows) + "</table>"
+            f"<p>{buttons(name, v['status'])}</p>")
+    return page(name, body, req, refresh=f"/agents/{name}")
+
+
+@ui.get("/agents/{name}/{action}")
+async def confirm(req: Request, name: str, action: str):
+    if action not in (*ACTIONS, "delete") or name not in ah.state:
+        return page("Not found", "", req, "No such agent or action.", status=404)
+    n = escape(name)
+    extra = ('<p>This removes the container <b>and its home volume</b> (SSH key, Multica login, anything not '
+             'pushed). The Forgejo user is kept.</p><label>Type the agent name to confirm '
+             f'<input name="confirm" required autocomplete="off" pattern="{n}"></label>'
+             if action == "delete" else "")
+    body = (f'<form method="post" action="{ROOT}/agents/{n}/{action}" class="card">'
+            f"<p>{escape(action.capitalize())} <b>{n}</b>?</p>{extra}"
+            f'<button class="{"danger" if action == "delete" else ""}">{escape(action.capitalize())}</button> '
+            f'<a href="{ROOT}/agents/{n}">Cancel</a></form>')
+    return page(f"{action.capitalize()} {name}", body, req)
+
+
+@ui.post("/agents/{name}/{action}")
+async def act(req: Request, name: str, action: str):
+    f = await form(req)
+    try:
+        if action == "delete":
+            if f.get("confirm") != name:
+                return page(f"Delete {name}", "", req, "Name did not match; nothing was deleted.", status=422)
+            await run_in_threadpool(ah.delete_agent, name)
+            return go("/", "delete")
+        if action not in ACTIONS:
+            raise HTTPException(404, "no such action")
+        await run_in_threadpool(ACTIONS[action], name)
+    except HTTPException as e:
+        if e.status_code == 502:  # recorded as last_error on the agent page
+            return go(f"/agents/{name}")
+        return page("Error", f'<p><a href="{ROOT}/">Back</a></p>', req, problem(e), status=e.status_code)
+    return go(f"/agents/{name}", action)
+
+
+@ui.get("/images/rebuild")
+def rebuild_confirm(req: Request):
+    body = (f'<form method="post" action="{ROOT}/images/rebuild" class="card"><p>Rebuild the agent image with the '
+            'latest Claude Code, Codex, OpenCode and Multica? This takes a few minutes. Each agent moves to the new '
+            'image on its next start or restart (its root filesystem is reset; its home is kept).</p>'
+            f'<button>Rebuild</button> <a href="{ROOT}/">Cancel</a></form>')
+    return page("Rebuild image", body, req)
+
+
+@ui.post("/images/rebuild")
+async def rebuild(req: Request):
+    try:
+        await run_in_threadpool(ah.rebuild_image)
+    except Exception as e:  # noqa: BLE001 - shown to the operator, nothing secret in a build error
+        return page("Rebuild failed", "", req, problem(e), status=502)
+    return go("/", "rebuild")
+
+
+CSS = """
+body{font:15px/1.45 system-ui,sans-serif;margin:0;color:#1d1d1f;background:#f6f6f4}
+header{display:flex;gap:1.5rem;align-items:center;padding:.6rem 1.5rem;background:#1d1d1f;color:#fff}
+nav{display:flex;gap:1rem;align-items:center;flex:1}nav a{color:#ddd}nav form{margin-left:auto}
+main{max-width:960px;margin:1.5rem auto;padding:0 1.5rem}h1{font-size:1.4rem}
+table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:.45rem .7rem;
+border-bottom:1px solid #e4e4e0;vertical-align:top}th{font-weight:600;color:#555}
+pre{margin:0;white-space:pre-wrap;word-break:break-all;font-size:13px}
+.card{background:#fff;padding:1.2rem;border:1px solid #e4e4e0;max-width:560px}
+label{display:block;margin-bottom:1rem;font-weight:600}small{display:block;font-weight:400;color:#666}
+input,textarea{display:block;width:100%;box-sizing:border-box;font:inherit;padding:.35rem;margin-top:.2rem}
+textarea{font-family:ui-monospace,monospace;font-size:13px}
+button,.btn{font:inherit;padding:.3rem .8rem;border:1px solid #888;background:#fff;color:#1d1d1f;
+cursor:pointer;text-decoration:none;display:inline-block;border-radius:3px}
+.danger{background:#b3261e;color:#fff;border-color:#b3261e}
+.ok{background:#e3f4e1;padding:.6rem}.err{background:#fbe4e2;padding:.6rem;margin-bottom:1rem}
+.muted{color:#666}.s{padding:.05rem .45rem;border-radius:3px;background:#ddd;font-size:13px}
+.s-running{background:#cdeccb}.s-exited,.s-missing,.s-dead{background:#f6d2cf}.s-restarting{background:#fbe8b5}
+"""
