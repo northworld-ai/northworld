@@ -1,0 +1,16 @@
+name: agenthost
+
+services:
+  agenthost:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "${AGENTHOST_BIND:-127.0.0.1:8000}:8000"
+    volumes:
+      # AgentHost is the only container that gets the Docker socket.
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - data:/data
+
+volumes:
+  data:
