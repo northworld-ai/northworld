@@ -26,6 +26,11 @@ RUN set -eu; cd /tmp; arch=$(dpkg --print-architecture); \
     curl -fsSLO "$base/$f" && curl -fsSL "$base/checksums.txt" | grep " $f\$" | sha256sum -c -; \
     tar -xzf "$f" -C /opt/agenthost/bin multica && rm "$f" && multica version
 
-COPY --chmod=0755 entrypoint.sh /opt/agenthost/entrypoint.sh
+# Plain COPY + chmod: AgentHost builds through the Docker API (docker-py), which
+# uses the classic builder, so BuildKit-only syntax like COPY --chmod fails.
+USER root
+COPY entrypoint.sh /opt/agenthost/entrypoint.sh
+RUN chmod 0755 /opt/agenthost/entrypoint.sh
+USER node
 WORKDIR /home/node
 ENTRYPOINT ["tini", "--", "/opt/agenthost/entrypoint.sh"]
