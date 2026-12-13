@@ -199,7 +199,7 @@ def run(n: str):
 
     The container is recreated only when its config (env, limits) or the image
     changed, so anything an agent installed on the root filesystem survives
-    stop/start and service restarts. The home volume survives everything but a purge.
+    stop/start and service restarts. The home volume lives as long as the agent.
     """
     a = state[n]
     spec, fj = a["spec"], a.get("forgejo")
@@ -366,20 +366,19 @@ def stop_agent(name: str):
 
 
 @app.delete("/agents/{name}", status_code=204)
-def delete_agent(name: str, purge: bool = False):
-    """Remove the container. Its home volume is kept unless purge=true. The Forgejo user is always kept."""
+def delete_agent(name: str):
+    """Remove the container and its home volume. The Forgejo user is always kept."""
     with lock:
         get(name)
         if c := container(name):
             c.remove(force=True)
-        if purge:
-            try:
-                dk.volumes.get(vname(name)).remove()
-            except NotFound:
-                pass
+        try:
+            dk.volumes.get(vname(name)).remove()
+        except NotFound:
+            pass
         del state[name]
         save()
-        audit("delete" + (" purge" if purge else ""), name)
+        audit("delete", name)
 
 
 @app.get("/agents/{name}/logs", response_class=PlainTextResponse)

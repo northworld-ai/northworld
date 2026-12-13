@@ -112,7 +112,7 @@ def test_lifecycle_and_restart_service(client):
 
 
 def test_delete(client):
-    assert client.delete("/agents/a1", params={"purge": True}, headers=H).status_code == 204
+    assert client.delete("/agents/a1", headers=H).status_code == 204
     assert client.get("/agents/a1", headers=H).status_code == 404
     assert not ah.dk.volumes.list(filters={"name": "ahtest-a1-home"})
 
@@ -169,10 +169,10 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         time.sleep(1)
         assert "forgejo=[REDACTED]" in client.get("/agents/f1/logs", headers=H).text
         # Recreating reclaims the same user; a user AgentHost didn't create is refused.
-        client.delete("/agents/f1", params={"purge": True}, headers=H)
+        client.delete("/agents/f1", headers=H)
         assert client.post("/agents", json=spec("f1"), headers=H).status_code == 201
         assert FakeForgejo.calls[-2][0] == "PATCH"
-        client.delete("/agents/f1", params={"purge": True}, headers=H)
+        client.delete("/agents/f1", headers=H)
         FakeForgejo.users["ahtest-f2"] = {"login": "ahtest-f2", "full_name": "A Human"}
         r = client.post("/agents", json=spec("f2"), headers=H)
         assert r.status_code == 502 and "not created by AgentHost" in r.text
