@@ -1,6 +1,9 @@
 """Integration tests against the local Docker daemon (uses the 'ahtest' prefix)."""
+import json
 import os
 import stat
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -8,7 +11,6 @@ import pytest
 os.environ.update(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
                   AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
                   AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024")
-os.environ.setdefault("AGENTHOST_NO_NEW_PRIVILEGES", "true")
 docker = pytest.importorskip("docker")
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -22,11 +24,10 @@ SECRET = "sk-very-secret-value-123"
 def client(tmp_path_factory):
     ah.STATE = tmp_path_factory.mktemp("s") / "agents.json"
     ah.IMAGES_DIR = Path(__file__).parent / "image"
-    for rt in ah.RUNTIMES:  # force test image
-        try:
-            ah.dk.images.remove(ah.image(rt), force=True)
-        except docker.errors.ImageNotFound:
-            pass
+    try:  # force the test image
+        ah.dk.images.remove(ah.IMAGE, force=True)
+    except docker.errors.ImageNotFound:
+        pass
     with TestClient(ah.app) as c:
         yield c
     for c_ in ah.dk.containers.list(all=True, filters={"label": "ahtest.managed=true"}):
@@ -36,8 +37,7 @@ def client(tmp_path_factory):
 
 
 def spec(name="a1", **kw):
-    return {"name": name, "runtime": "claude-code", "provider_url": "http://ollama.example:11434",
-            "model": "qwen3:8b", "env": {"FOO": "bar"}, "secrets": {"MY_SECRET": SECRET},
+    return {"name": name, "env": {"FOO": "bar"}, "secrets": {"MY_SECRET": SECRET},
             "cpus": 0.5, "memory_mb": 256, **kw}
 
 
@@ -48,9 +48,9 @@ def test_auth_required(client):
 
 
 @pytest.mark.parametrize("bad", [
-    {"privileged": True}, {"volumes": {"/": "/host"}}, {"runtime": "bash"}, {"name": "../etc"},
+    {"privileged": True}, {"volumes": {"/": "/host"}}, {"image": "bash"}, {"name": "../etc"},
     {"env": {"LD_PRELOAD": "x"}}, {"env": {"DOCKER_HOST": "x"}}, {"secrets": {"PATH": "x"}},
-    {"cpus": 2}, {"memory_mb": 4096}, {"provider_url": "file:///etc/passwd"},
+    {"env": {"FORGEJO_TOKEN": "x"}}, {"secrets": {"MULTICA_TOKEN": "x"}}, {"cpus": 2}, {"memory_mb": 4096},
 ])
 def test_rejects_disallowed_specs(client, bad):
     assert client.post("/agents", json=spec(**bad), headers=H).status_code == 422
@@ -63,15 +63,14 @@ def test_create_and_sandbox(client):
     assert body["status"] == "running" and body["secrets"] == ["MY_SECRET"]
     assert SECRET not in r.text and SECRET not in client.get("/agents", headers=H).text
     hc = ah.dk.api.inspect_container("ahtest-a1")["HostConfig"]
-    assert hc["Privileged"] is False and hc["ReadonlyRootfs"] is True and hc["CapDrop"] == ["ALL"]
+    assert hc["Privileged"] is False and hc["CapDrop"] == ah.CAP_DROP and not hc["CapAdd"]
     assert hc["NanoCpus"] == 500_000_000 and hc["Memory"] == 256 * 2**20 == hc["MemorySwap"]
     assert hc["NetworkMode"] == "ahtest" and hc["RestartPolicy"]["Name"] == "always"
-    if ah.NO_NEW_PRIVS:
-        assert "no-new-privileges:true" in hc["SecurityOpt"]
+    assert not hc["Devices"] and hc["PidMode"] == "" and hc["IpcMode"] == "private"
     mounts = ah.dk.api.inspect_container("ahtest-a1")["Mounts"]
     assert [(m["Type"], m["Name"], m["Destination"]) for m in mounts] == [("volume", "ahtest-a1-home", "/home/node")]
     env = ah.dk.api.inspect_container("ahtest-a1")["Config"]["Env"]
-    assert "ANTHROPIC_BASE_URL=http://ollama.example:11434/" in env and "ANTHROPIC_MODEL=qwen3:8b" in env
+    assert "FOO=bar" in env and "AGENTHOST_NAME=a1" in env
     assert stat.S_IMODE(ah.STATE.stat().st_mode) == 0o600
 
 
@@ -98,9 +97,13 @@ def test_unmanaged_container_untouchable(client):
 
 
 def test_lifecycle_and_restart_service(client):
+    ah.dk.containers.get("ahtest-a1").exec_run("touch /drift", user="root")  # an agent installs something
     assert client.post("/agents/a1/stop", headers=H).json()["status"] == "exited"
     assert client.post("/agents/a1/start", headers=H).json()["status"] == "running"
     assert client.post("/agents/a1/restart", headers=H).json()["status"] == "running"
+    with TestClient(ah.app) as c2:  # service restart with the container intact
+        assert c2.get("/agents/a1", headers=H).json()["status"] == "running"
+    assert ah.dk.containers.get("ahtest-a1").exec_run("test -e /drift").exit_code == 0  # drift kept
     ah.dk.containers.get("ahtest-a1").remove(force=True)  # simulate lost container
     ah.state.clear()
     with TestClient(ah.app) as c2:  # service restart: state reloaded, agents started
@@ -112,3 +115,67 @@ def test_delete(client):
     assert client.delete("/agents/a1", params={"purge": True}, headers=H).status_code == 204
     assert client.get("/agents/a1", headers=H).status_code == 404
     assert not ah.dk.volumes.list(filters={"name": "ahtest-a1-home"})
+
+
+class FakeForgejo(BaseHTTPRequestHandler):
+    """Just enough of the Forgejo API for forgejo_account()."""
+    users: dict = {}
+    calls: list = []
+
+    def _reply(self, code, body=None):
+        self.send_response(code)
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode() if body is not None else b"")
+
+    def do_GET(self):
+        self.calls.append(("GET", self.path, self.headers["Authorization"]))
+        u = self.users.get(self.path.rsplit("/", 1)[1])
+        self._reply(200, u) if u else self._reply(404, {"message": "not found"})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.calls.append(("POST", self.path, self.headers["Authorization"]))
+        if self.path == "/api/v1/admin/users":
+            self.users[body["username"]] = body
+            self._reply(201, body)
+        else:
+            self._reply(201, {"sha1": "fj-agent-token-xyz"})
+
+    def do_PATCH(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.calls.append(("PATCH", self.path, self.headers["Authorization"]))
+        self._reply(200, {})
+
+    def log_message(self, *a):
+        pass
+
+
+def test_forgejo_user_per_agent(client, monkeypatch):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeForgejo)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(ah, "FORGEJO_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setattr(ah, "FORGEJO_ADMIN_TOKEN", "fj-admin-token")
+    try:
+        r = client.post("/agents", json=spec("f1"), headers=H)
+        assert r.status_code == 201, r.text
+        assert r.json()["forgejo_user"] == "ahtest-f1" and "fj-agent-token-xyz" not in r.text
+        assert FakeForgejo.users["ahtest-f1"]["full_name"] == "AgentHost f1"
+        (_, _, a1), (_, _, a2), (_, path, a3) = FakeForgejo.calls
+        assert a1 == a2 == "token fj-admin-token" and path == "/api/v1/users/ahtest-f1/tokens" and a3.startswith("Basic ")
+        env = ah.dk.api.inspect_container("ahtest-f1")["Config"]["Env"]
+        assert "FORGEJO_USER=ahtest-f1" in env and "FORGEJO_TOKEN=fj-agent-token-xyz" in env
+        assert not any("fj-admin-token" in e for e in env)  # the admin token never reaches an agent
+        import time
+        time.sleep(1)
+        assert "forgejo=[REDACTED]" in client.get("/agents/f1/logs", headers=H).text
+        # Recreating reclaims the same user; a user AgentHost didn't create is refused.
+        client.delete("/agents/f1", params={"purge": True}, headers=H)
+        assert client.post("/agents", json=spec("f1"), headers=H).status_code == 201
+        assert FakeForgejo.calls[-2][0] == "PATCH"
+        client.delete("/agents/f1", params={"purge": True}, headers=H)
+        FakeForgejo.users["ahtest-f2"] = {"login": "ahtest-f2", "full_name": "A Human"}
+        r = client.post("/agents", json=spec("f2"), headers=H)
+        assert r.status_code == 502 and "not created by AgentHost" in r.text
+        client.delete("/agents/f2", headers=H)
+    finally:
+        srv.shutdown()

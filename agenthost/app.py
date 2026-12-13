@@ -1,28 +1,35 @@
 """AgentHost: provision and manage sandboxed Docker agent containers.
 
-Everything an auditor needs is in this file, images/Dockerfile and .env:
+Everything an auditor needs is in this file, images/ and .env:
   * Callers never pass Docker options. They send a `Spec`. `run()` is the only
     place a container is created, and it builds every option from a fixed template.
   * The service only touches containers named `agenthost-*` that carry the
     `agenthost.managed=true` label.
   * Secrets are stored in the state file (mode 0600) and never returned or logged.
+  * Each agent gets its own Forgejo user (`agenthost-<name>`), created here with
+    the admin token. The admin token never enters an agent container.
 """
+import base64
+import hashlib
 import hmac
 import json
 import logging
 import os
 import re
 import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
 
 import docker
 from docker.errors import DockerException, ImageNotFound, NotFound
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import PlainTextResponse
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # --- Configuration (.env) ----------------------------------------------------
 E = os.environ
@@ -30,7 +37,7 @@ TOKEN = E["AGENTHOST_TOKEN"]
 if len(TOKEN) < 32:
     raise SystemExit("AGENTHOST_TOKEN must be at least 32 characters")
 STATE = Path(E.get("AGENTHOST_STATE", "/data/agents.json"))
-PREFIX = E.get("AGENTHOST_PREFIX", "agenthost")  # container/volume/network/image prefix
+PREFIX = E.get("AGENTHOST_PREFIX", "agenthost")  # container/volume/network/image/Forgejo-user prefix
 NETWORK = E.get("AGENTHOST_NETWORK", PREFIX)
 MAX_AGENTS = int(E.get("AGENTHOST_MAX_AGENTS", "10"))
 MAX_CPUS = float(E.get("AGENTHOST_MAX_CPUS", "4"))  # per agent
@@ -39,36 +46,36 @@ TOTAL_CPUS = float(E.get("AGENTHOST_TOTAL_CPUS", os.cpu_count()))  # all agents 
 TOTAL_MEMORY_MB = int(E.get("AGENTHOST_TOTAL_MEMORY_MB",
                             os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20 // 2))
 PIDS_LIMIT = int(E.get("AGENTHOST_PIDS_LIMIT", "1024"))
-# Only disable on hosts where it breaks exec entirely (e.g. snap-packaged Docker).
-NO_NEW_PRIVS = E.get("AGENTHOST_NO_NEW_PRIVILEGES", "true") == "true"
+# Multica: every agent registers its daemon with this server using this token.
+MULTICA_SERVER_URL = E.get("MULTICA_SERVER_URL", "")
+MULTICA_TOKEN = E.get("MULTICA_TOKEN", "")
+# Forgejo: an admin token, used only here to create one user per agent.
+FORGEJO_URL = E.get("FORGEJO_URL", "").rstrip("/")
+FORGEJO_ADMIN_TOKEN = E.get("FORGEJO_ADMIN_TOKEN", "")
+FORGEJO_SSH_PORT = E.get("FORGEJO_SSH_PORT", "22")
 IMAGES_DIR = Path(__file__).parent / "images"
+IMAGE = f"{PREFIX}/agent:latest"  # one image for every agent: claude, codex, opencode, multica
 LABEL = f"{PREFIX}.managed"
-
-# Approved runtimes. Images are built from images/Dockerfile, which installs
-# the upstream npm package. `url_env`/`model_env` are where the runtime reads
-# its provider settings (e.g. a remote Ollama URL).
-RUNTIMES = {
-    "claude-code": {"package": "@anthropic-ai/claude-code", "url_env": "ANTHROPIC_BASE_URL", "model_env": "ANTHROPIC_MODEL"},
-    "codex": {"package": "@openai/codex", "url_env": "OPENAI_BASE_URL", "model_env": None},
-    "opencode": {"package": "opencode-ai", "url_env": None, "model_env": None},
-}
+# Docker's default capabilities minus a few no agent needs. Not ALL: agents
+# have sudo inside their container and must be able to apt-install.
+CAP_DROP = ["NET_RAW", "MKNOD", "AUDIT_WRITE"]
 ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
-ENV_DENY = re.compile(r"^(LD_|DOCKER_|AGENTHOST_|PATH$|HOME$|USER$)")
+# The second group is set by AgentHost itself (see run()).
+ENV_DENY = re.compile(r"^(LD_|DOCKER_|AGENTHOST_|PATH$|HOME$|USER$"
+                      r"|MULTICA_TOKEN$|MULTICA_SERVER_URL$|FORGEJO_|GIT_EMAIL$)")
 
 log = logging.getLogger("agenthost")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 dk = docker.from_env()
 lock = threading.RLock()  # serialises every mutation of state and containers
-state: dict[str, dict] = {}  # name -> {"spec": {...}, "secrets": {...}, "last_error": str|None}
+# name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None, "last_error": str | None}
+state: dict[str, dict] = {}
 
 
 # --- Input -------------------------------------------------------------------
 class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,30}$")
-    runtime: Literal["claude-code", "codex", "opencode"]
-    provider_url: AnyHttpUrl | None = None
-    model: str | None = Field(None, max_length=200, pattern=r"^[\w.:/@-]+$")
     env: dict[str, str] = {}
     secrets: dict[str, str] = {}
     cpus: float = Field(1.0, gt=0)
@@ -91,6 +98,9 @@ class Spec(BaseModel):
 def load():
     if STATE.exists():
         state.update(json.loads(STATE.read_text()))
+    for a in state.values():  # drop fields of older versions (runtime, provider_url, model)
+        a["spec"] = {k: v for k, v in a["spec"].items() if k in Spec.model_fields}
+        a.setdefault("forgejo", None)
 
 
 def save():
@@ -108,8 +118,8 @@ def get(name: str) -> dict:
     return state[name]
 
 
-def redact(text: str, secrets: dict) -> str:
-    for v in secrets.values():
+def redact(text: str, a: dict) -> str:
+    for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"), MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN]:
         if v:
             text = text.replace(v, "[REDACTED]")
     return text
@@ -119,10 +129,48 @@ def audit(action: str, name: str | None, error: str | None = None):
     log.info(json.dumps({"audit": action, "agent": name, "ok": error is None, "error": error}))
 
 
+# --- Forgejo -----------------------------------------------------------------
+def forgejo(method: str, path: str, body=None, auth: str | None = None):
+    req = urllib.request.Request(
+        f"{FORGEJO_URL}/api/v1{path}", method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Authorization": auth or f"token {FORGEJO_ADMIN_TOKEN}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read() or b"null")
+
+
+def forgejo_account(n: str) -> dict:
+    """Create agent `n`'s own Forgejo user (or reclaim one AgentHost created earlier) and mint it a token.
+
+    Forgejo only issues a token to a user authenticating as itself, so a random
+    password is set and used once here. It is not stored.
+    """
+    user, full_name = f"{PREFIX}-{n}", f"AgentHost {n}"
+    email = f"{user}@noreply.{urllib.parse.urlsplit(FORGEJO_URL).hostname}"
+    password = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    try:
+        existing = forgejo("GET", f"/users/{user}")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        existing = None
+    if existing is None:
+        forgejo("POST", "/admin/users", {"username": user, "email": email, "full_name": full_name,
+                                         "password": password, "must_change_password": False})
+    elif existing.get("full_name") == full_name:
+        forgejo("PATCH", f"/admin/users/{user}", {"password": password, "must_change_password": False,
+                                                  "login_name": user, "source_id": 0})
+    else:
+        raise ValueError(f"Forgejo user {user} exists and was not created by AgentHost")
+    basic = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+    token = forgejo("POST", f"/users/{user}/tokens",
+                    {"name": f"agenthost-{int(time.time())}", "scopes": ["all"]}, auth=basic)["sha1"]
+    return {"user": user, "email": email, "token": token}
+
+
 # --- Docker ------------------------------------------------------------------
 def cname(n): return f"{PREFIX}-{n}"
 def vname(n): return f"{PREFIX}-{n}-home"
-def image(rt): return f"{PREFIX}/{rt}:latest"
 
 
 def container(n):
@@ -135,39 +183,47 @@ def container(n):
     return c
 
 
-def build(rt: str, fresh=False):
+def build(fresh=False):
     if not fresh:
         try:
-            return dk.images.get(image(rt))
+            return dk.images.get(IMAGE)
         except ImageNotFound:
             pass
-    log.info("building %s", image(rt))
-    dk.images.build(path=str(IMAGES_DIR), tag=image(rt), buildargs={"PACKAGE": RUNTIMES[rt]["package"]},
-                    labels={LABEL: "true"}, pull=fresh, nocache=fresh, rm=True)
+    log.info("building %s", IMAGE)
+    return dk.images.build(path=str(IMAGES_DIR), tag=IMAGE, labels={LABEL: "true"},
+                           pull=fresh, nocache=fresh, rm=True)[0]
 
 
 def run(n: str):
-    """(Re)create agent `n` from its stored spec. The only place containers are created."""
+    """Start agent `n`. The only place containers are created.
+
+    The container is recreated only when its config (env, limits) or the image
+    changed, so anything an agent installed on the root filesystem survives
+    stop/start and service restarts. The home volume survives everything but a purge.
+    """
     a = state[n]
-    spec, rt = a["spec"], RUNTIMES[a["spec"]["runtime"]]
-    env = {**spec["env"], **a["secrets"]}
-    for value, generic, specific in ((spec["provider_url"], "AGENTHOST_PROVIDER_URL", rt["url_env"]),
-                                     (spec["model"], "AGENTHOST_MODEL", rt["model_env"])):
-        if value:
-            env[generic] = value
-            if specific:
-                env[specific] = value
-    if old := container(n):
-        old.remove(force=True)
-    build(spec["runtime"])
-    dk.volumes.create(vname(n), labels={LABEL: "true"})
+    spec, fj = a["spec"], a.get("forgejo")
+    env = {**spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
+    if MULTICA_TOKEN:
+        env |= {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": MULTICA_TOKEN}
+    if fj:
+        env |= {"FORGEJO_URL": FORGEJO_URL, "FORGEJO_SSH_PORT": FORGEJO_SSH_PORT, "FORGEJO_USER": fj["user"],
+                "FORGEJO_TOKEN": fj["token"], "GIT_EMAIL": fj["email"]}
+    img = build()
     mem = f"{spec['memory_mb']}m"
+    config = hashlib.sha256(json.dumps([env, img.id, mem, spec["cpus"], PIDS_LIMIT, NETWORK, CAP_DROP],
+                                       sort_keys=True).encode()).hexdigest()[:16]
+    if old := container(n):
+        if old.labels.get(f"{PREFIX}.config") == config:
+            if old.status != "running":
+                old.start()
+            return
+        old.remove(force=True)
+    dk.volumes.create(vname(n), labels={LABEL: "true"})
     dk.containers.run(
-        image(spec["runtime"]), name=cname(n), hostname=n, detach=True,
-        labels={LABEL: "true", f"{PREFIX}.name": n}, environment=env,
-        user="1000:1000", read_only=True, privileged=False,
-        cap_drop=["ALL"], security_opt=["no-new-privileges:true"] if NO_NEW_PRIVS else [],
-        tmpfs={"/tmp": "rw,nosuid,nodev,size=1g"},
+        IMAGE, name=cname(n), hostname=n, detach=True,
+        labels={LABEL: "true", f"{PREFIX}.name": n, f"{PREFIX}.config": config}, environment=env,
+        user="1000:1000", privileged=False, cap_drop=CAP_DROP,
         volumes={vname(n): {"bind": "/home/node", "mode": "rw"}},  # the only mount
         network=NETWORK,
         nano_cpus=int(spec["cpus"] * 1e9), mem_limit=mem, memswap_limit=mem, pids_limit=PIDS_LIMIT,
@@ -176,13 +232,17 @@ def run(n: str):
 
 
 def provision(n: str, action: str):
-    """Run `run(n)` and record the outcome. Raises 502 with a redacted error on failure."""
+    """Ensure the agent's Forgejo account, then `run(n)`. Raises 502 with a redacted error on failure."""
     a = state[n]
     try:
+        if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
+            a["forgejo"] = forgejo_account(n)
         run(n)
         a["last_error"] = None
-    except DockerException as e:
-        a["last_error"] = redact(str(e), a["secrets"])
+    except urllib.error.HTTPError as e:
+        a["last_error"] = redact(f"forgejo: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}", a)
+    except (DockerException, OSError, ValueError) as e:
+        a["last_error"] = redact(str(e), a)
     save()
     audit(action, n, a["last_error"])
     if a["last_error"]:
@@ -204,8 +264,8 @@ def usage(c) -> dict | None:
 def view(n: str) -> dict:
     a = state[n]
     c = container(n)
-    return {**a["spec"], "secrets": sorted(a["secrets"]), "last_error": a["last_error"],
-            "status": c.status if c else "missing",
+    return {**a["spec"], "secrets": sorted(a["secrets"]), "forgejo_user": (a.get("forgejo") or {}).get("user"),
+            "last_error": a["last_error"], "status": c.status if c else "missing",
             "usage": usage(c) if c and c.status == "running" else None}
 
 
@@ -228,17 +288,16 @@ def auth(authorization: str = Header("")):
 
 @asynccontextmanager
 async def lifespan(_):
-    """On service start: restore state, build missing images, start every agent."""
+    """On service start: restore state, build the image if missing, start every agent."""
     load()
     try:
         dk.networks.get(NETWORK)
     except NotFound:
         dk.networks.create(NETWORK, driver="bridge", labels={LABEL: "true"})
-    for rt in RUNTIMES:
-        try:
-            build(rt)
-        except DockerException as e:
-            log.error("image build failed for %s: %s", rt, e)
+    try:
+        build()
+    except DockerException as e:
+        log.error("image build failed: %s", e)
     with lock:
         for n in state:
             try:
@@ -266,7 +325,7 @@ def create_agent(spec: Spec):
         check_capacity(spec)
         data = spec.model_dump(mode="json")
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
-                            "secrets": data["secrets"], "last_error": None}
+                            "secrets": data["secrets"], "forgejo": None, "last_error": None}
         save()
         provision(spec.name, "create")
         return view(spec.name)
@@ -279,12 +338,20 @@ def get_agent(name: str):
 
 
 @app.post("/agents/{name}/start")
-@app.post("/agents/{name}/restart")
 def start_agent(name: str):
-    """Start and restart both recreate the container from the stored spec (the home volume is kept)."""
+    """Start the agent. Its container is recreated only if its config or the image changed."""
     with lock:
         get(name)
         provision(name, "start")
+        return view(name)
+
+
+@app.post("/agents/{name}/restart")
+def restart_agent(name: str):
+    with lock:
+        get(name)
+        provision(name, "restart")
+        container(name).restart(timeout=10)
         return view(name)
 
 
@@ -300,7 +367,7 @@ def stop_agent(name: str):
 
 @app.delete("/agents/{name}", status_code=204)
 def delete_agent(name: str, purge: bool = False):
-    """Remove the container. Its home volume is kept unless purge=true."""
+    """Remove the container. Its home volume is kept unless purge=true. The Forgejo user is always kept."""
     with lock:
         get(name)
         if c := container(name):
@@ -321,14 +388,13 @@ def agent_logs(name: str, tail: int = 200):
     c = container(name)
     if not c:
         raise HTTPException(404, "container missing")
-    return redact(c.logs(tail=max(1, min(tail, 5000))).decode(errors="replace"), a["secrets"])
+    return redact(c.logs(tail=max(1, min(tail, 5000))).decode(errors="replace"), a)
 
 
 @app.post("/images/rebuild")
-def rebuild_images():
-    """Rebuild all runtime images from upstream (latest CLIs). Agents pick them up on restart."""
+def rebuild_image():
+    """Rebuild the agent image from upstream (latest CLIs). Each agent is recreated on its next start/restart."""
     with lock:
-        for rt in RUNTIMES:
-            build(rt, fresh=True)
-        audit("rebuild-images", None)
-    return {"rebuilt": sorted(RUNTIMES)}
+        build(fresh=True)
+        audit("rebuild-image", None)
+    return {"rebuilt": IMAGE}

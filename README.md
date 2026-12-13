@@ -1,16 +1,36 @@
 # AgentHost
 
-A small HTTP service that creates and manages sandboxed Docker containers for coding agents (Claude Code, Codex, OpenCode). It manages container lifecycles only. It does not run tasks or do orchestration.
+A small HTTP service that creates and manages sandboxed Docker containers for coding agents. Each container ("AgentHost") boots into a Multica runtime with Claude Code, Codex and OpenCode installed, and its own Forgejo user and SSH key. AgentHost manages container lifecycles only. It does not run tasks or do orchestration; Multica does.
 
-To audit it, read `agenthost/app.py` (one file), `agenthost/images/Dockerfile` and `.env`.
+To audit it, read `agenthost/app.py` (one file), `agenthost/images/` (Dockerfile and `entrypoint.sh`) and `.env`.
+
+## What an agent gets
+
+One image, `agenthost/agent`, built locally from `agenthost/images/Dockerfile`:
+
+- **Tools:** Claude Code, Codex, OpenCode (npm) and the `multica` CLI (latest GitHub release, checksum-verified). All are installed under `/opt/agenthost`, owned by the agent user, so their self-updaters work. Nothing is pinned. `POST /images/rebuild` pulls the latest.
+- **The whole machine:** the agent runs as `node` with passwordless `sudo` and a writable root filesystem, so it can `apt install` anything. Everything it installs survives stop/start and AgentHost restarts. Root-filesystem changes are lost only when the container is recreated (after an image rebuild or a spec change); `/home/node` is a volume and survives everything except `purge`.
+
+On every start, `entrypoint.sh`:
+
+1. Generates `~/.ssh/id_ed25519` (once).
+2. If Forgejo is configured: registers that key on the agent's own Forgejo user, trusts Forgejo's SSH host key, sets git `user.name`/`user.email` to that user, and rewrites `https://git.lab.kpom.one/…` to SSH so clones and pushes need no password. `FORGEJO_TOKEN` is in the environment for API calls (opening PRs).
+3. If Multica is configured: `multica login --token`, then runs `multica daemon start --foreground` as the container's main process with daemon ID `agenthost-<name>`, so restarts reattach to the same runtime. The daemon detects `claude`, `codex` and `opencode` and registers them. If login fails, the container exits and the error is in its logs.
+
+Without `MULTICA_TOKEN` the container just idles, so you can `docker exec` in.
+
+**Forgejo users.** On create, AgentHost uses `FORGEJO_ADMIN_TOKEN` to create user `agenthost-<name>` (full name `AgentHost <name>`) and mints it an access token (scope `all`, bounded by what that user may do). The admin token never enters a container. The agent's token is stored like any other secret. Give the agent access by adding its user as a collaborator, or to a team. Deleting an agent keeps its Forgejo user (and its history); recreating an agent with the same name reuses the user. AgentHost refuses to touch an existing Forgejo user it didn't create.
+
+**Model providers.** Set them per agent through `env`/`secrets` with each CLI's own variables, e.g. `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for Claude Code, `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` for a remote Ollama. Which model an agent uses is chosen in Multica.
 
 ## How it stays safe
 
-- **No Docker options from callers.** A request is a small `Spec`: name, runtime, provider URL, model, env, secrets, cpus, memory. Unknown fields are rejected. `run()` builds every container from one fixed template.
-- **Fixed container template:** non-root (uid 1000), read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`, tmpfs `/tmp`, pids limit, CPU and memory limits (swap equal to memory). Exactly one mount: a named volume `agenthost-<name>-home` at `/home/node`. No bind mounts, no privileged mode, no host network, no Docker socket. Containers join the dedicated `agenthost` bridge network.
+- **No Docker options from callers.** A request is a small `Spec`: name, env, secrets, cpus, memory. Unknown fields are rejected, as are env names AgentHost sets itself (`MULTICA_TOKEN`, `FORGEJO_*`, …). `run()` builds every container from one fixed template.
+- **Fixed container template:** uid 1000 with sudo *inside* the container, Docker's default capabilities minus `NET_RAW`, `MKNOD` and `AUDIT_WRITE`, default seccomp/AppArmor profiles, pids limit, CPU and memory limits (swap equal to memory). Exactly one mount: a named volume `agenthost-<name>-home` at `/home/node`. No bind mounts, no devices, no privileged mode, no host network/PID/IPC, no Docker socket. Containers join the dedicated `agenthost` bridge network.
+- **The agent owns its container, not the host.** Root inside the container is what agents need to install things. Run Docker rootless (or with `userns-remap`) so container root maps to an unprivileged host user.
 - **Ownership:** the service only touches containers named `agenthost-*` that carry the `agenthost.managed=true` label. A name that collides with an unmanaged container returns `409`.
-- **Approved images only:** one image per runtime, built locally from `agenthost/images/Dockerfile` with the upstream npm package (`@anthropic-ai/claude-code`, `@openai/codex`, `opencode-ai`). No registry and no versions to manage.
-- **Secrets** are stored in the state file (mode 0600). They are never returned by the API (only their names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
+- **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage.
+- **Secrets** (yours, each agent's Forgejo token, `MULTICA_TOKEN`) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
 - **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off.
 - **Audit:** every mutation logs one JSON line to stdout (`docker logs agenthost`).
@@ -24,43 +44,41 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 | `GET` | `/agents` | list with status and CPU/memory usage |
 | `POST` | `/agents` | create and start from a spec |
 | `GET` | `/agents/{name}` | one agent |
-| `POST` | `/agents/{name}/start` · `/restart` | recreate the container from the stored spec (home volume kept) |
+| `POST` | `/agents/{name}/start` · `/restart` | start / restart; the container is recreated only if its config or the image changed |
 | `POST` | `/agents/{name}/stop` | stop |
 | `DELETE` | `/agents/{name}?purge=true` | remove (`purge` also deletes the home volume) |
 | `GET` | `/agents/{name}/logs?tail=200` | container logs with secrets redacted |
-| `POST` | `/images/rebuild` | rebuild runtime images with the latest upstream CLIs; agents pick them up on restart |
+| `POST` | `/images/rebuild` | rebuild the agent image with the latest upstream CLIs; each agent is recreated with it on its next start/restart |
 
 ```sh
 curl -H "Authorization: Bearer $T" -X POST localhost:8000/agents -H 'content-type: application/json' -d '{
-  "name": "tim-1", "runtime": "claude-code",
-  "provider_url": "http://ollama.lan:11434", "model": "qwen3-coder:30b",
-  "secrets": {"ANTHROPIC_API_KEY": "..."}, "cpus": 2, "memory_mb": 4096
+  "name": "tim-1", "secrets": {"CLAUDE_CODE_OAUTH_TOKEN": "..."}, "cpus": 2, "memory_mb": 4096
 }'
 ```
 
-`provider_url` and `model` are always set as `AGENTHOST_PROVIDER_URL` and `AGENTHOST_MODEL`. They are also mapped onto the variables each runtime reads natively (`ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` for Claude Code, `OPENAI_BASE_URL` for Codex). Anything else a runtime needs goes in `env` / `secrets`.
+Responses include `forgejo_user` (the agent's Forgejo login) but never its token.
 
 Failed provisioning returns `502` with the redacted Docker error. The agent is kept, with that error in `last_error`.
 
 ## Behaviour on restart
 
-The state lives in `/data/agents.json`. When the service starts, it builds any missing images and (re)starts **every** agent from its stored spec. Containers also use `restart: always`, so they come back with the Docker daemon even before AgentHost is up.
+The state lives in `/data/agents.json`. When the service starts, it builds the image if missing and starts **every** agent (recreating only those whose config or image changed). Agents created by an older version lose their `runtime`/`provider_url`/`model` fields, get a Forgejo user if Forgejo is configured, and move to the new image; the old per-runtime images (`agenthost/claude-code`, …) can be removed with `docker image rm`. Containers also use `restart: always`, so they come back with the Docker daemon even before AgentHost is up.
 
 To work inside an agent, SSH to the host and run `docker exec -it agenthost-<name> bash`. No sshd runs in the agents.
 
 ## Deploy
 
 ```sh
-cp .env.example .env          # set AGENTHOST_TOKEN (openssl rand -hex 32) and limits
-docker compose up -d --build  # first start builds the three runtime images (a few minutes)
+cp .env.example .env          # set AGENTHOST_TOKEN (openssl rand -hex 32), limits, MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN
+docker compose up -d --build  # first start builds the agent image (a few minutes)
 ```
 
 On rootless Docker, set `DOCKER_SOCKET=/run/user/<uid>/docker.sock` and make sure cgroup v2 `cpu`/`memory` delegation is enabled. Without it, Docker can't enforce CPU and memory limits.
 
 ## Tests
 
-Integration tests against the local Docker daemon. They use the `ahtest` prefix and clean up after themselves:
+Integration tests against the local Docker daemon, with a stand-in image and a stub Forgejo. They use the `ahtest` prefix and clean up after themselves:
 
 ```sh
-uv venv && uv pip install -r requirements.txt pytest httpx && .venv/bin/pytest -q tests
+uv venv && uv pip install -r requirements.txt pytest httpx && PYTHONPATH=. .venv/bin/pytest -q tests
 ```
