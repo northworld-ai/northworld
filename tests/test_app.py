@@ -83,7 +83,9 @@ def test_logs_redacted(client):
 
 def test_capacity(client):
     assert client.post("/agents", json=spec("a1"), headers=H).status_code == 409  # duplicate
-    assert client.post("/agents", json=spec("a2", cpus=1), headers=H).status_code == 409  # total cpus 1.2
+    r = client.post("/agents", json=spec("a2", cpus=1), headers=H)
+    assert r.status_code == 409  # total cpus 1.2
+    assert "1.2 cpus / 1024 MB, from AGENTHOST_TOTAL_CPUS" in r.json()["detail"]
 
 
 def test_unmanaged_container_untouchable(client):

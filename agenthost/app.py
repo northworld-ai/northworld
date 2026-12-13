@@ -289,7 +289,14 @@ def check_capacity(spec: Spec):
     cpus = sum(a["spec"]["cpus"] for a in state.values()) + spec.cpus
     mem = sum(a["spec"]["memory_mb"] for a in state.values()) + spec.memory_mb
     if cpus > TOTAL_CPUS or mem > TOTAL_MEMORY_MB:
-        raise HTTPException(409, f"host capacity ({TOTAL_CPUS} cpus / {TOTAL_MEMORY_MB} MB) would be exceeded")
+        raise HTTPException(409, f"host capacity ({TOTAL_CPUS:g} cpus / {TOTAL_MEMORY_MB} MB, {limits_source()}) "
+                                 f"would be exceeded: all agents would reserve {cpus:g} cpus / {mem} MB")
+
+
+def limits_source() -> str:
+    """Where the host-wide totals came from, so a missing .env entry is visible."""
+    unset = [k for k in ("AGENTHOST_TOTAL_CPUS", "AGENTHOST_TOTAL_MEMORY_MB") if k not in E]
+    return f"default: {' and '.join(unset)} not set" if unset else "from AGENTHOST_TOTAL_CPUS/AGENTHOST_TOTAL_MEMORY_MB"
 
 
 # --- API ---------------------------------------------------------------------
@@ -301,6 +308,8 @@ def auth(authorization: str = Header("")):
 @asynccontextmanager
 async def lifespan(_):
     """On service start: restore state, build the image if missing, start every agent."""
+    log.info("limits: %d agents; per agent %g cpus / %d MB; all agents %g cpus / %d MB (%s)",
+             MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, TOTAL_CPUS, TOTAL_MEMORY_MB, limits_source())
     load()
     try:
         dk.networks.get(NETWORK)
