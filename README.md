@@ -37,10 +37,10 @@ Without `MULTICA_TOKEN` the container just idles, so you can `docker exec` in.
 
 ## Web UI
 
-Open `/ui/` and log in with `AGENTHOST_TOKEN`. It lists agents with status and CPU/memory use (refreshing every 10 s), creates agents (name, CPUs, memory, environment, write-only credentials), and starts, stops, restarts and deletes them. Delete asks you to type the agent's name. There is also a button to rebuild the image. The UI is `agenthost/web.py`: no JavaScript and no template engine. Every action calls the same function as the API, so it can do nothing the API can't, and it is audited the same way.
+Open `/` (it redirects to `/ui/`) and log in with `AGENTHOST_TOKEN`. It lists agents with status and CPU/memory use (refreshing every 10 s), creates agents (name, CPUs, memory, environment, write-only credentials), and starts, stops, restarts and deletes them. Delete asks you to type the agent's name. There is also a button to rebuild the image. The UI is `agenthost/web.py`: no JavaScript and no template engine. Every action calls the same function as the API, so it can do nothing the API can't, and it is audited the same way.
 
-- **Session:** logging in sets a signed cookie that expires after 8 h (`HttpOnly; Secure; SameSite=Strict; Path=/ui`). The cookie is derived from `AGENTHOST_TOKEN`, so rotating the token logs everyone out. A UI session is not an API credential.
-- **Must be served over HTTPS** (or `http://localhost`), because the cookie is `Secure`. Put it behind the reverse proxy.
+- **Session:** logging in sets a signed cookie that expires after 8 h (`HttpOnly; SameSite=Strict; Path=/ui`, plus `Secure` when the request came over HTTPS). The cookie is derived from `AGENTHOST_TOKEN`, so rotating the token logs everyone out. A UI session is not an API credential.
+- **Serve it over HTTPS** behind the reverse proxy. Plain HTTP works (e.g. on the LAN), but then the token and session cookie cross the network in clear text. Behind a proxy, set `FORWARDED_ALLOW_IPS` (read by uvicorn) to the proxy's address so `X-Forwarded-Proto: https` is trusted and the cookie gets `Secure`.
 - POSTs from another origin are refused. Pages are sent with a strict CSP, `X-Frame-Options: DENY` and `no-store`.
 - Credentials are never shown again after saving, and they are not put back into the form when it is redisplayed with an error.
 

@@ -5,7 +5,8 @@ Every action calls the same functions as the JSON API in app.py, so the UI
 can't do anything the API can't, and every mutation is audited the same way.
 
 Auth: the login form takes AGENTHOST_TOKEN and sets a signed, expiring session
-cookie (HttpOnly, Secure, SameSite=Strict). POSTs from another origin are refused.
+cookie (HttpOnly, SameSite=Strict, and Secure when served over HTTPS). POSTs from
+another origin are refused.
 """
 import hashlib
 import hmac
@@ -62,6 +63,10 @@ async def guard(req: Request, call_next):
 async def form(req: Request) -> dict[str, str]:
     body = (await req.body())[:200_000].decode(errors="replace")
     return {k: v[0] for k, v in urllib.parse.parse_qs(body, keep_blank_values=True).items()}
+
+
+def https(req: Request) -> bool:
+    return req.url.scheme == "https"
 
 
 def go(path: str, ok: str | None = None) -> RedirectResponse:
@@ -146,15 +151,17 @@ async def login(req: Request):
         return login_page(req, "Wrong token.")
     ah.audit("ui-login", None)
     resp = go("/")
+    # Secure only over HTTPS: browsers drop Secure cookies set over plain http (except localhost),
+    # which made a successful login bounce straight back to the login page.
     resp.set_cookie(COOKIE, sign(int(time.time()) + SESSION_SECONDS), max_age=SESSION_SECONDS,
-                    path=ROOT, secure=True, httponly=True, samesite="strict")
+                    path=ROOT, secure=https(req), httponly=True, samesite="strict")
     return resp
 
 
 @ui.post("/logout")
-def logout():
+def logout(req: Request):
     resp = RedirectResponse(f"{ROOT}/login", 303)
-    resp.delete_cookie(COOKIE, path=ROOT, secure=True, httponly=True, samesite="strict")
+    resp.delete_cookie(COOKIE, path=ROOT, secure=https(req), httponly=True, samesite="strict")
     return resp
 
 
