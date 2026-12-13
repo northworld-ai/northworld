@@ -63,6 +63,9 @@ ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 # The second group is set by AgentHost itself (see run()).
 ENV_DENY = re.compile(r"^(LD_|DOCKER_|AGENTHOST_|PATH$|HOME$|USER$"
                       r"|MULTICA_TOKEN$|MULTICA_SERVER_URL$|FORGEJO_|GIT_EMAIL$)")
+# `env` is shown on the agent page and returned by the API, so names that look like credentials
+# must go in `secrets` instead.
+SECRET_NAME = re.compile(r"(_KEY|_TOKEN|_SECRET)$|PASSWORD")
 
 log = logging.getLogger("agenthost")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -91,6 +94,15 @@ class Spec(BaseModel):
                 raise ValueError(f"variable not allowed: {k}")
             if len(val) > 8192 or "\0" in val:
                 raise ValueError(f"invalid value for {k}")
+        return v
+
+    @field_validator("env")
+    @classmethod
+    def _no_secrets_in_env(cls, v):
+        for k in v:
+            if SECRET_NAME.search(k):
+                raise ValueError(f"{k} looks like a credential: put it under secrets (Credentials in the UI), "
+                                 "not env, which is shown on the agent page")
         return v
 
 

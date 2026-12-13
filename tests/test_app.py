@@ -244,3 +244,149 @@ def test_ui_lifecycle(client):
     assert "Agent deleted." in r.text and "u1" not in ah.state
     assert ui.get("/ui/agents/u1").status_code == 404
     assert ui.post("/ui/logout", follow_redirects=False).headers["location"] == "/ui/login"
+
+
+# --- Provider presets -----------------------------------------------------------
+from agenthost import web  # noqa: E402
+
+OAT = "sk-ant-oat01-" + "a" * 40
+API = "sk-ant-api03-" + "b" * 40
+OLLAMA = "0123456789abcdef0123456789abcdef.ABCDEFGHIJKLMNOPQRSTUVWX"
+
+
+@pytest.mark.parametrize("form,env,secrets", [
+    ({"provider": "claude", "claude_auth": "oauth", "claude_key": OAT}, {}, {"CLAUDE_CODE_OAUTH_TOKEN": OAT}),
+    ({"provider": "claude", "claude_auth": "api", "claude_key": API}, {}, {"ANTHROPIC_API_KEY": API}),
+    # Surrounding whitespace and a token wrapped over two lines are cleaned up.
+    ({"provider": "claude", "claude_key": f"  {OAT[:20]}\n{OAT[20:]}\r\n"}, {}, {"CLAUDE_CODE_OAUTH_TOKEN": OAT}),
+    ({"provider": "ollama", "ollama_key": f" {OLLAMA}\n"}, {"ANTHROPIC_BASE_URL": "https://ollama.com"},
+     {"OLLAMA_API_KEY": OLLAMA, "ANTHROPIC_AUTH_TOKEN": OLLAMA}),
+    ({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": " glm-5.3 "},
+     {"ANTHROPIC_BASE_URL": "https://ollama.com", "ANTHROPIC_MODEL": "glm-5.3", "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.3",
+      "ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.3", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-5.3"},
+     {"OLLAMA_API_KEY": OLLAMA, "ANTHROPIC_AUTH_TOKEN": OLLAMA}),
+    ({"provider": "manual", "env": "FOO=bar", "secrets": "MY_TOKEN=x"}, {"FOO": "bar"}, {"MY_TOKEN": "x"}),
+    ({"env": "FOO=bar"}, {"FOO": "bar"}, {}),  # no provider field (old form, scripts): Manual
+])
+def test_preset_mapping(form, env, secrets):
+    assert web.preset_env(form) == (env, secrets)
+    ah.Spec(name="x", env=env, secrets=secrets)  # always a valid Spec
+
+
+def test_preset_owns_its_variables():
+    """Leftovers from another provider's panel are ignored, so a stale base URL can't redirect a Claude agent."""
+    form = {"provider": "claude", "claude_key": OAT, "env": "ANTHROPIC_BASE_URL=https://ollama.com",
+            "secrets": "OLLAMA_API_KEY=x", "ollama_key": OLLAMA, "ollama_model": "glm-5.3"}
+    assert web.preset_env(form) == ({}, {"CLAUDE_CODE_OAUTH_TOKEN": OAT})
+    form |= {"provider": "ollama", "claude_key": OAT}
+    assert set(web.preset_env(form)[0]) == {"ANTHROPIC_BASE_URL", *web.OLLAMA_MODEL_VARS}
+
+
+@pytest.mark.parametrize("form,msg", [
+    ({"provider": "claude", "claude_auth": "oauth", "claude_key": API}, "looks like a Claude api key"),
+    ({"provider": "claude", "claude_auth": "api", "claude_key": OAT}, "looks like a Claude subscription token"),
+    ({"provider": "claude", "claude_auth": "oauth", "claude_key": "hello"}, "should start with sk-ant-oat"),
+    ({"provider": "claude", "claude_auth": "api", "claude_key": "sk-proj-123"}, "should start with sk-ant-api"),
+    ({"provider": "claude", "claude_key": " \n\t "}, "paste a key"),
+    ({"provider": "claude", "claude_auth": "other", "claude_key": OAT}, "choose an auth type"),
+    ({"provider": "ollama", "ollama_key": ""}, "paste a key"),
+    ({"provider": "ollama", "ollama_key": API}, "not an Ollama API key"),
+    ({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": 'x"\ny'}, "Default model"),
+    ({"provider": "nope"}, "choose a provider"),
+])
+def test_preset_validation(form, msg):
+    with pytest.raises(ValueError, match=msg):
+        web.preset_env(form)
+
+
+@pytest.mark.parametrize("name", ["OPENAI_API_KEY", "GH_TOKEN", "AWS_SECRET", "DB_PASSWORD", "PASSWORD_FILE"])
+def test_secret_names_refused_in_env(client, name):
+    with pytest.raises(ValueError, match="Put this under Credentials"):
+        web.preset_env({"provider": "manual", "env": f"{name}=x"})
+    r = client.post("/agents", json=spec(env={name: "x"}), headers=H)  # the API refuses it too
+    assert r.status_code == 422 and "put it under secrets" in r.text
+    assert web.preset_env({"provider": "manual", "secrets": f"{name}=x"})[1] == {name: "x"}  # fine as a secret
+
+
+def test_secret_like_names_still_allowed_in_env():
+    ah.Spec(name="x", env={"MAX_THINKING_TOKENS": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "2", "KEYBOARD": "us"})
+
+
+def test_provider_of():
+    assert web.provider_of({}, ["CLAUDE_CODE_OAUTH_TOKEN"]) == "Claude (subscription token)"
+    assert web.provider_of({}, ["ANTHROPIC_API_KEY"]) == "Claude (api key)"
+    env, secrets = web.preset_env({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": "glm-5.3"})
+    assert web.provider_of(env, sorted(secrets)) == "Ollama Cloud (glm-5.3)"
+    assert web.provider_of({"ANTHROPIC_BASE_URL": "https://ollama.com"}, sorted(web.OLLAMA_SECRETS)) == "Ollama Cloud"
+    assert web.provider_of({"FOO": "1"}, ["CLAUDE_CODE_OAUTH_TOKEN"]) == "Manual"
+    assert web.provider_of({"ANTHROPIC_BASE_URL": "https://ollama.com"}, ["OLLAMA_API_KEY"]) == "Manual"
+
+
+def test_ui_presets(client):
+    ui = TestClient(ah.app, base_url="https://testserver")
+    ui.post("/ui/login", data={"token": "t" * 32})
+    page = ui.get("/ui/new").text
+    assert 'id="provider-claude" checked' in page and 'name="claude_key" type="password"' in page
+    assert 'name="ollama_key" type="password"' in page and "<script" not in page
+    # Errors keep the chosen provider and non-secret fields, but never echo a key.
+    for form in ({"provider": "claude", "claude_auth": "oauth", "claude_key": API},
+                 {"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": "glm-5.3", "cpus": "9"},
+                 {"provider": "manual", "env": "OPENAI_API_KEY=" + SECRET, "secrets": "S=" + SECRET}):
+        r = ui.post("/ui/new", data={"name": "p1", "cpus": "0.5", "memory_mb": "256", **form})
+        assert r.status_code == 422, r.text
+        assert API not in r.text and OLLAMA not in r.text and SECRET not in r.text
+        assert f'id="provider-{form["provider"]}" checked' in r.text
+    assert "looks like a Claude api key" in ui.post("/ui/new", data={
+        "name": "p1", "cpus": "0.5", "memory_mb": "256", "provider": "claude", "claude_key": API}).text
+    # Create with each preset; the agent page names the provider and never shows a key.
+    r = ui.post("/ui/new", data={"name": "p1", "cpus": "0.5", "memory_mb": "256", "provider": "claude",
+                                 "claude_auth": "oauth", "claude_key": OAT + "\n", "env": "ANTHROPIC_BASE_URL=x"})
+    assert "Agent created." in r.text and "Claude (subscription token)" in r.text and OAT not in r.text
+    env = ah.dk.api.inspect_container("ahtest-p1")["Config"]["Env"]
+    assert f"CLAUDE_CODE_OAUTH_TOKEN={OAT}" in env and not any(e.startswith("ANTHROPIC_BASE_URL") for e in env)
+    assert ui.post("/ui/agents/p1/delete", data={"confirm": "p1"}).status_code == 200
+    r = ui.post("/ui/new", data={"name": "p2", "cpus": "0.5", "memory_mb": "256", "provider": "ollama",
+                                 "ollama_key": OLLAMA, "ollama_model": "glm-5.3"})
+    assert "Agent created." in r.text and "Ollama Cloud (glm-5.3)" in r.text and OLLAMA not in r.text
+    assert "ANTHROPIC_BASE_URL=https://ollama.com" in r.text  # non-secret env is shown, as before
+    assert OLLAMA not in ui.get("/ui/").text and OLLAMA not in client.get("/agents", headers=H).text
+    env = ah.dk.api.inspect_container("ahtest-p2")["Config"]["Env"]
+    assert f"OLLAMA_API_KEY={OLLAMA}" in env and f"ANTHROPIC_AUTH_TOKEN={OLLAMA}" in env
+    assert ui.post("/ui/agents/p2/delete", data={"confirm": "p2"}).status_code == 200
+
+
+def run_entrypoint(home: Path, **env) -> str:
+    """Run the real entrypoint.sh up to its final exec, with `sleep` stubbed out."""
+    import shutil
+    import subprocess
+    if not shutil.which("ssh-keygen"):
+        pytest.skip("ssh-keygen not installed")
+    stub = home.parent / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    (stub / "sleep").chmod(0o755)
+    script = Path(ah.__file__).parent / "images" / "entrypoint.sh"
+    return subprocess.run(["bash", str(script)], env={"HOME": str(home), "AGENTHOST_NAME": "t",
+                                                      "PATH": f"{stub}:/usr/bin:/bin", **env},
+                          capture_output=True, text=True, check=True).stdout
+
+
+def test_entrypoint_codex_config(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    cfg = home / ".codex" / "config.toml"
+    run_entrypoint(home, OLLAMA_API_KEY="k", ANTHROPIC_MODEL="glm-5.3")
+    text = cfg.read_text()
+    assert 'model_provider = "ollama-cloud"' in text and 'model = "glm-5.3"' in text
+    assert 'base_url = "https://ollama.com/v1"' in text and 'env_key = "OLLAMA_API_KEY"' in text
+    assert '"k"' not in text
+    import tomllib
+    assert tomllib.loads(text)["model_providers"]["ollama-cloud"]["wire_api"] == "responses"
+    run_entrypoint(home, OLLAMA_API_KEY="k", ANTHROPIC_MODEL='x"\n[evil]')  # not a model name: left out
+    assert "model =" not in cfg.read_text() and "evil" not in cfg.read_text()
+    run_entrypoint(home)  # provider switched away: our file is removed
+    assert not cfg.exists()
+    cfg.write_text('model = "mine"\n')  # a config the user wrote is never touched
+    assert "not managed by AgentHost" in run_entrypoint(home, OLLAMA_API_KEY="k")
+    run_entrypoint(home)
+    assert cfg.read_text() == 'model = "mine"\n'
