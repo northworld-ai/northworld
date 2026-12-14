@@ -1,0 +1,16 @@
+# Runs wuji next to the rookery. No ports are published: only containers on the
+# agents' network can reach it, at http://wuji:8080.
+services:
+  wuji:
+    build: .
+    container_name: wuji
+    restart: unless-stopped
+    env_file: .env          # OLLAMA_API_KEY=...  (never commit this file)
+    environment:
+      WUJI_MLFLOW_URL: ${WUJI_MLFLOW_URL:-https://mlflow.lab.kpom.one}
+    networks: [agents]
+
+networks:
+  agents:
+    external: true
+    name: ${WUJI_AGENT_NETWORK:?set WUJI_AGENT_NETWORK to the rookery's docker network}

@@ -1,0 +1,122 @@
+"""wuji entrypoint.
+
+  wuji serve      apply wuji.toml to MLflow, then serve the proxy (default)
+  wuji reconcile  apply wuji.toml to MLflow and exit (--dry-run to only print the plan)
+
+Environment:
+  WUJI_CONFIG       path to the config file (default: ./wuji.toml)
+  WUJI_MLFLOW_URL   MLflow base URL (overrides [mlflow].url)
+  WUJI_HOST         bind address (default 0.0.0.0, i.e. inside the container)
+  WUJI_PORT         bind port (default 8080)
+  WUJI_LOG_LEVEL    default INFO
+  OLLAMA_API_KEY    Ollama Cloud key, written into the `ollama-cloud` connection
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import logging
+import os
+import sys
+
+import httpx
+import uvicorn
+
+from . import config as config_mod
+from .mlflow_api import MlflowApi, MlflowError
+from .proxy import create_app
+from .reconcile import ReconcileError, reconcile
+from .tagging import ExperimentLookup, Tagger
+
+log = logging.getLogger("wuji")
+
+# Model calls can stream for many minutes; only connecting is bounded tightly.
+UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=120.0, pool=30.0)
+API_TIMEOUT = httpx.Timeout(60.0)
+
+
+async def _reconcile_with_retry(cfg, attempts: int = 10, dry_run: bool = False):
+    async with httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT) as c:
+        api = MlflowApi(c)
+        delay = 1.0
+        for i in range(1, attempts + 1):
+            try:
+                return await reconcile(api, cfg, dry_run=dry_run)
+            except ReconcileError:
+                raise
+            except (httpx.HTTPError, OSError, MlflowError) as e:
+                # A create that timed out may still have succeeded, so the next attempt
+                # can hit "already exists"; re-listing on retry resolves that.
+                retryable = not isinstance(e, MlflowError) or e.status >= 500 or (
+                    "RESOURCE_ALREADY_EXISTS" in str(e)
+                )
+                if i == attempts or not retryable:
+                    raise
+                log.warning("MLflow call failed (%s), retrying in %.0fs", e, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 30)
+
+
+def _serve(cfg) -> None:
+    host = os.environ.get("WUJI_HOST", "0.0.0.0")
+    port = int(os.environ.get("WUJI_PORT", "8080"))
+
+    upstream = httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=UPSTREAM_TIMEOUT)
+    api_client = httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT)
+    api = MlflowApi(api_client)
+    tagger = Tagger(api, ExperimentLookup(api))
+    app = create_app(upstream, tagger, mlflow_health=api.health)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+        await tagger.drain()
+        await upstream.aclose()
+        await api_client.aclose()
+
+    app.router.lifespan_context = lifespan
+    uvicorn.run(app, host=host, port=port, log_level="warning", proxy_headers=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="wuji")
+    parser.add_argument("command", nargs="?", default="serve", choices=["serve", "reconcile"])
+    parser.add_argument("--dry-run", action="store_true", help="reconcile: print the plan only")
+    parser.add_argument("--config", default=os.environ.get("WUJI_CONFIG", "wuji.toml"))
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=os.environ.get("WUJI_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    try:
+        cfg = config_mod.load(args.config)
+        plan = asyncio.run(_reconcile_with_retry(cfg, dry_run=args.dry_run))
+    except (config_mod.ConfigError, ReconcileError) as e:
+        log.error("%s", e)
+        return 2
+    except Exception as e:  # noqa: BLE001
+        log.error("could not configure MLflow at %s: %s", getattr(cfg, "mlflow_url", "?"), e)
+        return 1
+
+    if args.command == "reconcile":
+        prefix = "would " if args.dry_run else ""
+        for a in plan.actions:
+            print(f"{prefix}{a}")
+        for w in plan.warnings:
+            print(f"warning: {w}")
+        if not plan.actions:
+            print("MLflow already matches config")
+        return 0
+
+    _serve(cfg)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
