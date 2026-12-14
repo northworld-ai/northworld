@@ -25,6 +25,8 @@ Without `MULTICA_TOKEN` the container just idles, so you can `docker exec` in.
 
 | Provider | `secrets` | `env` | Configures |
 |---|---|---|---|
+| wuji (MLflow), *Claude Code* | – (set by AgentHost, see [wuji](#wuji-model-calls-through-mlflow)) | – | Claude Code |
+| wuji (MLflow), *OpenCode* | – (set by AgentHost) | – | OpenCode |
 | Claude, *Subscription token* | `CLAUDE_CODE_OAUTH_TOKEN` (`sk-ant-oat…`, from `claude setup-token`) | – | Claude Code |
 | Claude, *API key* | `ANTHROPIC_API_KEY` (`sk-ant-api…`) | – | Claude Code |
 | Ollama Cloud | `OLLAMA_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, both the key from ollama.com → Settings → Keys | `ANTHROPIC_BASE_URL=https://ollama.com`; with a default model also `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` | Claude Code, Codex, OpenCode |
@@ -36,6 +38,17 @@ How Ollama Cloud reaches each CLI (checked against docs.ollama.com and models.de
 - **OpenCode** has a built-in `ollama-cloud` provider (from models.dev) that reads `OLLAMA_API_KEY`. Pick models as `ollama-cloud/<model>` in Multica.
 - **Codex** needs a provider in `~/.codex/config.toml` (Multica copies it into each task). While `OLLAMA_API_KEY` is set, `entrypoint.sh` writes one: provider `ollama-cloud`, `base_url = "https://ollama.com/v1"`, `env_key = "OLLAMA_API_KEY"`, `wire_api = "responses"`, and `model` = the default model. It only manages that file while the file starts with its marker line, so a config you write yourself is left alone, and it removes its own file when the key goes away.
 
+### wuji: model calls through MLflow
+
+[wuji](https://git.lab.kpom.one/kpom/wuji) is the proxy in front of MLflow's AI Gateway. An agent created with `"wuji": "claude"` or `"wuji": "opencode"` (the **wuji (MLflow)** provider in the UI) holds no provider key: every model call goes to wuji with the agent's own wuji token, and MLflow logs it, tagged with the agent's name.
+
+- **Token per agent.** On create, AgentHost asks wuji for a token (`POST /tokens {"name": "<agent>"}` with `WUJI_ADMIN_TOKEN`) and stores it like any other secret. Deleting the agent revokes it (`DELETE /tokens/<id>`); a failed revoke is audited and does not block the delete. The admin token never enters a container.
+- **Every wuji agent** gets `WUJI_URL` (`WUJI_AGENT_URL`), `WUJI_TOKEN` and `WUJI_OPENCODE_MODELS`. `entrypoint.sh` writes an OpenCode provider `wuji` into `~/.config/opencode/opencode.json` (base URL `$WUJI_URL/gateway/openai/v1`, the token as the API key, `X-Multica-Agent` and `X-Multica-Run-Id` headers). The file reads both values from the environment, so it holds no secret. It goes there, not in `OPENCODE_CONFIG_CONTENT`, because the Multica daemon sets that variable itself. Same ownership rule as the Codex file: a file you wrote yourself is never touched.
+- **Claude Code agents** (`"claude"`) also get `ANTHROPIC_BASE_URL=$WUJI_URL/gateway/anthropic`, `ANTHROPIC_CUSTOM_HEADERS` (`X-Wuji-Token`, `X-Multica-Agent`), default models `praxis-claude-sonnet`/`praxis-claude-opus`, and the Claude subscription login `CLAUDE_CODE_OAUTH_TOKEN` from AgentHost's `.env`. There is no API key: MLflow cannot hold a subscription login, so the container sends it and MLflow forwards it unchanged. The login is never shown in the UI or API. The agent's env may override the model variables but not the others.
+- **Model names are MLflow endpoint names.** In Multica, set a Claude Code agent's model to `praxis-claude-sonnet` / `praxis-claude-opus` (or leave it empty), and an OpenCode agent's to `wuji/praxis-xl` etc. A vendor name like `claude-opus-5-5` has no endpoint and fails.
+- **Networking.** Agents reach wuji on the agents' network. AgentHost reaches wuji's token API on a private network, `agenthost-wuji` (`WUJI_CONTROL_NETWORK`), which wuji's compose joins; AgentHost does not join the agents' network, so agents can't reach its API.
+- **Changing the login** in `.env` takes effect on each agent's next start or restart (its container is recreated with the new value).
+
 Which model an agent uses is otherwise chosen in Multica. The agent page shows which provider an agent uses, worked out from its variable names, so it works for agents created through the API too.
 
 ## How it stays safe
@@ -46,7 +59,7 @@ Which model an agent uses is otherwise chosen in Multica. The agent page shows w
 - **The agent owns its container, not the host.** Root inside the container is what agents need to install things. Run Docker rootless (or with `userns-remap`) so container root maps to an unprivileged host user.
 - **Ownership:** the service only touches containers named `agenthost-*` that carry the `agenthost.managed=true` label. A name that collides with an unmanaged container returns `409`.
 - **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage.
-- **Secrets** (yours, each agent's Forgejo token, `MULTICA_TOKEN`) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
+- **Secrets** (yours, each agent's Forgejo and wuji tokens, `MULTICA_TOKEN`, the Claude login) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
 - **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off.
 - **Audit:** every mutation logs one JSON line to stdout (`docker logs agenthost`).
