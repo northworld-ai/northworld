@@ -8,8 +8,8 @@
 #                                        this agent's own Forgejo account (optional)
 #   MULTICA_SERVER_URL MULTICA_TOKEN     where to register the daemon (optional)
 #   OLLAMA_API_KEY ANTHROPIC_MODEL       from the agent's own env/secrets: Ollama Cloud for Codex (optional)
-#   WUJI_URL WUJI_TOKEN WUJI_MODEL      from AgentHost: wuji proxy for Claude Code and OpenCode (optional)
-#   CLAUDE_CODE_OAUTH_TOKEN              from AgentHost: Claude subscription login for Claude Code via wuji (optional)
+#   WUJI_URL WUJI_TOKEN WUJI_OPENCODE_MODELS
+#                                        this agent's own wuji token: OpenCode through wuji (optional)
 set -euo pipefail
 log() { echo "[agenthost] $*"; }
 name=${AGENTHOST_NAME:?}
@@ -65,62 +65,36 @@ elif [ -e "$codex_cfg" ] && [ "$(head -n1 "$codex_cfg")" = "$marker" ]; then
   rm "$codex_cfg"
 fi
 
-# 3.5 Wuji: configure Claude Code and OpenCode to use the wuji proxy.
-#   WUJI_URL and WUJI_TOKEN are set by AgentHost when its own wuji is configured.
-#   CLAUDE_CODE_OAUTH_TOKEN may also be set (the subscription login for Claude Code).
-wuji_marker="# Managed by AgentHost (Wuji). Delete this line to edit this file yourself."
-opencode_cfg=~/.opencode.json
-if [ -n "${WUJI_URL:-}" ]; then
-  # Claude Code: set base URL and custom headers if not already configured by the user.
-  if [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
-    export ANTHROPIC_BASE_URL="${WUJI_URL}/gateway/anthropic"
-    model=${WUJI_MODEL:-praxis-claude-sonnet}
-    if [[ "$model" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
-      export ANTHROPIC_MODEL="$model"
-      export ANTHROPIC_DEFAULT_OPUS_MODEL=praxis-claude-opus
-      export ANTHROPIC_DEFAULT_SONNET_MODEL=praxis-claude-sonnet
-      export ANTHROPIC_DEFAULT_HAIKU_MODEL=praxis-claude-sonnet
-    fi
-    if [ -n "${WUJI_TOKEN:-}" ]; then
-      export ANTHROPIC_CUSTOM_HEADERS="X-Wuji-Token: ${WUJI_TOKEN}"
-    fi
-  fi
-
-  # OpenCode: write provider config if we own the file or it doesn't exist.
-  if [ ! -e "$opencode_cfg" ] || [ "$(head -n1 "$opencode_cfg")" = "$wuji_marker" ]; then
-    mkdir -p "$(dirname "$opencode_cfg")"
-    model=${WUJI_MODEL:-praxis-xl}
-    if [[ "$model" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
-      {
-        echo "$wuji_marker"
-        cat <<JSON
-{
-  "provider": {
-    "wuji": {
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {
-        "baseURL": "${WUJI_URL}/gateway/openai/v1",
-        "apiKey": "${WUJI_TOKEN}",
-        "headers": {}
-      },
-      "models": {"${model}": {}}
-    }
-  },
-  "model": "wuji/${model}"
-}
-JSON
-      } > "$opencode_cfg.tmp" && mv "$opencode_cfg.tmp" "$opencode_cfg"
-    else
-      log "WARNING: WUJI_MODEL does not look like a valid model name; OpenCode is not configured for Wuji"
-    fi
+# 4. wuji (agents created with `wuji`). Claude Code needs only env, which AgentHost sets. OpenCode
+#    needs a provider, and the Multica daemon sets OPENCODE_CONFIG_CONTENT itself, so it goes in
+#    OpenCode's global config, which OpenCode merges with the daemon's. The file holds no secret: it
+#    reads WUJI_URL and WUJI_TOKEN from the environment. Same ownership rule as the Codex file above.
+oc_cfg=~/.config/opencode/opencode.json
+oc_marker="// Managed by AgentHost (wuji). Delete this line to edit this file yourself."
+if [ -n "${WUJI_TOKEN:-}" ]; then
+  if [ ! -e "$oc_cfg" ] || [ "$(head -n1 "$oc_cfg")" = "$oc_marker" ]; then
+    mkdir -p ~/.config/opencode
+    {
+      echo "$oc_marker"
+      jq -n --arg models "${WUJI_OPENCODE_MODELS:-}" '
+        ($models | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(test("^[A-Za-z0-9][A-Za-z0-9._:-]*$")))) as $m
+        | (if $m == [] then ["praxis-xl"] else $m end) as $m
+        | {"$schema": "https://opencode.ai/config.json",
+           provider: {wuji: {npm: "@ai-sdk/openai-compatible", name: "wuji (MLflow)",
+             options: {baseURL: "{env:WUJI_URL}/gateway/openai/v1", apiKey: "{env:WUJI_TOKEN}",
+                       headers: {"X-Multica-Agent": "{env:AGENTHOST_NAME}", "X-Multica-Run-Id": "{env:MULTICA_TASK_ID}"}},
+             models: ($m | map({key: ., value: {}}) | from_entries)}},
+           model: ("wuji/" + $m[0]),
+           small_model: ("wuji/" + (if ($m | index("praxis-small")) then "praxis-small" else $m[0] end))}'
+    } > "$oc_cfg.tmp" && mv "$oc_cfg.tmp" "$oc_cfg"
   else
-    log "WARNING: $opencode_cfg is not managed by AgentHost; OpenCode is not configured for Wuji"
+    log "WARNING: $oc_cfg is not managed by AgentHost; OpenCode is not configured for wuji"
   fi
-elif [ -e "$opencode_cfg" ] && [ "$(head -n1 "$opencode_cfg")" = "$wuji_marker" ]; then
-  rm "$opencode_cfg"
+elif [ -e "$oc_cfg" ] && [ "$(head -n1 "$oc_cfg")" = "$oc_marker" ]; then
+  rm "$oc_cfg"
 fi
 
-# 4. Multica: log in (every boot, so a rotated token in .env takes effect), then
+# 5. Multica: log in (every boot, so a rotated token in .env takes effect), then
 #    the daemon is the container's main process. A fixed daemon ID means
 #    restarts and recreations reattach to the same runtime.
 if [ -n "${MULTICA_TOKEN:-}" ]; then

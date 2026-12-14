@@ -132,7 +132,8 @@ CLAUDE_AUTH = {  # auth type -> (secret name, label, prefix)
     "oauth": ("CLAUDE_CODE_OAUTH_TOKEN", "Subscription token", "sk-ant-oat"),
     "api": ("ANTHROPIC_API_KEY", "API key", "sk-ant-api"),
 }
-PROVIDERS = {"claude": "Claude", "ollama": "Ollama Cloud", "wuji-claude": "Wuji (Claude)", "wuji-opencode": "Wuji (OpenCode)", "manual": "Manual"}
+PROVIDERS = {"wuji": "wuji (MLflow)", "claude": "Claude", "ollama": "Ollama Cloud", "manual": "Manual"}
+WUJI_RUNTIMES = {"claude": "Claude Code", "opencode": "OpenCode"}
 MODEL_NAME = r"[A-Za-z0-9][A-Za-z0-9._:/\-]{0,127}"
 
 
@@ -172,46 +173,25 @@ def ollama_preset(f: dict) -> tuple[dict, dict]:
     return env, dict.fromkeys(OLLAMA_SECRETS, key)
 
 
-def wuji_claude_preset(f: dict) -> tuple[dict, dict]:
-    if not ah.WUJI_URL:
-        raise ValueError("Wuji is not configured on this AgentHost")
-    model = f.get("wuji_claude_model", "praxis-claude-sonnet").strip() or "praxis-claude-sonnet"
-    if not re.fullmatch(MODEL_NAME, model):
-        raise ValueError("Wuji (Claude) model: letters, digits and . _ : / - only, e.g. praxis-claude-sonnet")
-    env = {
-        "ANTHROPIC_BASE_URL": f"{ah.WUJI_URL}/gateway/anthropic",
-        "ANTHROPIC_MODEL": model,
-        "ANTHROPIC_DEFAULT_OPUS_MODEL": "praxis-claude-opus",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL": "praxis-claude-sonnet",
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "praxis-claude-sonnet",
-    }
-    return env, {}
-
-
-def wuji_opencode_preset(f: dict) -> tuple[dict, dict]:
-    if not ah.WUJI_URL:
-        raise ValueError("Wuji is not configured on this AgentHost")
-    model = f.get("wuji_opencode_model", "praxis-xl").strip() or "praxis-xl"
-    if not re.fullmatch(MODEL_NAME, model):
-        raise ValueError("Wuji (OpenCode) model: letters, digits and . _ : / - only, e.g. praxis-xl")
-    env = {
-        "OPENAI_BASE_URL": f"{ah.WUJI_URL}/gateway/openai/v1",
-        "OPENAI_MODEL": model,
-    }
-    return env, {}
+def wuji_mode(f: dict) -> str | None:
+    """The Spec's `wuji` field: which runtime goes through wuji, or None for every other provider."""
+    if f.get("provider") != "wuji":
+        return None
+    if (mode := f.get("wuji_runtime", "claude")) not in WUJI_RUNTIMES:
+        raise ValueError("wuji: choose a runtime")
+    return mode
 
 
 def preset_env(f: dict) -> tuple[dict, dict]:
     """(env, secrets) for the chosen provider. Only that provider's fields are read: no mixing."""
     provider = f.get("provider", "manual")
+    if provider == "wuji":  # AgentHost sets everything itself (see wuji_env in app.py)
+        wuji_mode(f)
+        return {}, {}
     if provider == "claude":
         return claude_preset(f)
     if provider == "ollama":
         return ollama_preset(f)
-    if provider == "wuji-claude":
-        return wuji_claude_preset(f)
-    if provider == "wuji-opencode":
-        return wuji_opencode_preset(f)
     if provider == "manual":
         env = parse_kv(f.get("env", ""), "Environment")
         if bad := [k for k in env if ah.SECRET_NAME.search(k)]:
@@ -221,21 +201,13 @@ def preset_env(f: dict) -> tuple[dict, dict]:
     raise ValueError("choose a provider")
 
 
-def provider_of(env: dict, secrets: list[str]) -> str:
+def provider_of(env: dict, secrets: list[str], wuji: str | None = None) -> str:
     """Which preset an agent's variables came from, derived from the names (works for API-created agents too)."""
+    if wuji in WUJI_RUNTIMES:
+        return f"wuji → MLflow ({WUJI_RUNTIMES[wuji]})"
     for name, label, _ in CLAUDE_AUTH.values():
         if not env and secrets == [name]:
             return f"Claude ({label.lower()})"
-    if ah.WUJI_URL:
-        wuji_claude_envs = {"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
-                              "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}
-        if (env.get("ANTHROPIC_BASE_URL") == ah.WUJI_URL + "/gateway/anthropic" and
-                set(env) <= wuji_claude_envs):
-            return f"Wuji (Claude) ({env.get('ANTHROPIC_MODEL', 'unknown')})"
-        wuji_opencode_envs = {"OPENAI_BASE_URL", "OPENAI_MODEL"}
-        if (env.get("OPENAI_BASE_URL") == ah.WUJI_URL + "/gateway/openai/v1" and
-                set(env) <= wuji_opencode_envs):
-            return f"Wuji (OpenCode) ({env.get('OPENAI_MODEL', 'unknown')})"
     if (env.get("ANTHROPIC_BASE_URL") == OLLAMA_URL and set(env) <= {"ANTHROPIC_BASE_URL", *OLLAMA_MODEL_VARS}
             and set(secrets) == set(OLLAMA_SECRETS)):
         return "Ollama Cloud" + (f' ({env["ANTHROPIC_MODEL"]})' if env.get("ANTHROPIC_MODEL") else "")
@@ -316,10 +288,15 @@ def radio(name: str, value: str, label: str, checked: bool) -> str:
 @ui.get("/new")
 def new_page(req: Request, values: dict | None = None, error: str | None = None):
     # Credential fields (claude_key, ollama_key, secrets) are never filled back in.
-    v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", "provider": "claude", "claude_auth": "oauth",
-         "ollama_model": "", "wuji_claude_model": "praxis-claude-sonnet", "wuji_opencode_model": "praxis-xl", **(values or {})}
-    provider = v["provider"] if v["provider"] in PROVIDERS else "claude"
+    default = "wuji" if ah.wuji_configured() else "claude"
+    v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", "provider": default, "claude_auth": "oauth",
+         "wuji_runtime": "claude", "ollama_model": "", **(values or {})}
+    provider = v["provider"] if v["provider"] in PROVIDERS else default
     auth = v["claude_auth"] if v["claude_auth"] in CLAUDE_AUTH else "oauth"
+    runtime = v["wuji_runtime"] if v["wuji_runtime"] in WUJI_RUNTIMES else "claude"
+    wuji_note = ("" if ah.wuji_configured() else
+                 '<p class="err">wuji is not configured on this AgentHost: set <code>WUJI_URL</code> and '
+                 '<code>WUJI_ADMIN_TOKEN</code> in its <code>.env</code>.</p>')
     secret = 'type="password" autocomplete="new-password" spellcheck="false"'
     body = (f'<form method="post" action="{ROOT}/new" class="card">'
             f'<label>Name <input name="name" value="{escape(v["name"])}" required pattern="[a-z0-9][a-z0-9\\-]{{0,30}}">'
@@ -331,6 +308,16 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
             # Radios and panels are siblings so CSS (`:checked ~`) can show one panel without JavaScript.
             '<div class="providers"><b>Provider</b>'
             + "".join(radio("provider", k, lbl, k == provider) for k, lbl in PROVIDERS.items())
+            + '<div class="panel p-wuji">' + wuji_note
+            + "".join(radio("wuji_runtime", k, lbl, k == runtime) for k, lbl in WUJI_RUNTIMES.items())
+            + '<small class="r-claude">Claude Code sends its calls through wuji to MLflow, with the Claude '
+              'subscription login from AgentHost\'s <code>.env</code>. In Multica, set the agent\'s model to '
+              '<code>praxis-claude-sonnet</code> or <code>praxis-claude-opus</code>, or leave it empty '
+              '(Sonnet).</small>'
+              '<small class="r-opencode">OpenCode sends its calls through wuji to MLflow. No provider key is '
+              'needed. In Multica, set the agent\'s model to e.g. <code>wuji/praxis-xl</code>.</small>'
+              '<small>AgentHost asks wuji for this agent\'s own token and revokes it when the agent is '
+              'deleted. Every call is logged in MLflow, labelled with the agent\'s name.</small></div>'
             + '<div class="panel p-claude">'
             + "".join(radio("claude_auth", k, lbl, k == auth) for k, (_, lbl, _) in CLAUDE_AUTH.items())
             + '<small class="a-oauth">Run <code>claude setup-token</code> on a machine logged in to your Claude '
@@ -346,14 +333,6 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
             'placeholder="glm-5.3" spellcheck="false"><small>Optional, but recommended: Claude Code and Codex '
             'otherwise default to models Ollama doesn\'t have. A model set on the agent in Multica overrides it. '
             'Cloud models: ollama.com/search?c=cloud.</small></label></div>'
-            '<div class="panel p-wuji-claude">'
-            f'<label>Model <input name="wuji_claude_model" value="{escape(v["wuji_claude_model"])}" '
-            'placeholder="praxis-claude-sonnet" spellcheck="false"><small>Endpoint name from wuji, '
-            'e.g. praxis-claude-sonnet or praxis-claude-opus.</small></label></div>'
-            '<div class="panel p-wuji-opencode">'
-            f'<label>Model <input name="wuji_opencode_model" value="{escape(v["wuji_opencode_model"])}" '
-            'placeholder="praxis-xl" spellcheck="false"><small>Endpoint name from wuji, '
-            'e.g. praxis-small, praxis-fast, praxis-large, praxis-xl.</small></label></div>'
             '<div class="panel p-manual">'
             '<label>Environment <textarea name="env" rows="4" placeholder="ANTHROPIC_BASE_URL=http://ollama.lan:11434">'
             f'{escape(v["env"])}</textarea><small>One NAME=value per line. Shown on the agent page, so '
@@ -372,7 +351,7 @@ async def create(req: Request):
     try:
         env, secrets = preset_env(f)
         spec = ah.Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
-                       env=env, secrets=secrets)
+                       env=env, secrets=secrets, wuji=wuji_mode(f))
         await run_in_threadpool(ah.create_agent, spec)
     except HTTPException as e:
         if e.status_code == 502 and f.get("name") in ah.state:  # kept, with last_error: show it there
@@ -398,7 +377,7 @@ async def detail(req: Request, name: str):
     except HTTPException as e:
         return page("Not found", "", req, problem(e), status=e.status_code)
     cpu, mem = usage(v)
-    rows = [("Status", badge(v["status"])), ("Provider", escape(provider_of(v["env"], v["secrets"]))),
+    rows = [("Status", badge(v["status"])), ("Provider", escape(provider_of(v["env"], v["secrets"], v["wuji"]))),
             ("CPU", cpu), ("Memory", mem),
             ("Forgejo user", escape(v["forgejo_user"] or "–")),
             ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
@@ -486,8 +465,10 @@ input[type=radio]{position:absolute;opacity:0;width:auto}
 .tab{display:inline-block;margin:.4rem .3rem .6rem 0;padding:.25rem .7rem;border:1px solid #888;border-radius:3px;
 font-weight:400;cursor:pointer}input[type=radio]:checked+.tab{background:#1d1d1f;color:#fff;border-color:#1d1d1f}
 input[type=radio]:focus-visible+.tab{outline:2px solid #4a7fd6}
-.panel,.panel small.a-oauth,.panel small.a-api{display:none}
-#provider-claude:checked~.p-claude,#provider-ollama:checked~.p-ollama,#provider-wuji-claude:checked~.p-wuji-claude,#provider-wuji-opencode:checked~.p-wuji-opencode,#provider-manual:checked~.p-manual{display:block}
+.panel,.panel small.a-oauth,.panel small.a-api,.panel small.r-claude,.panel small.r-opencode{display:none}
+#provider-wuji:checked~.p-wuji,#provider-claude:checked~.p-claude,#provider-ollama:checked~.p-ollama,
+#provider-manual:checked~.p-manual{display:block}
 #claude_auth-oauth:checked~.a-oauth,#claude_auth-api:checked~.a-api{display:block}
+#wuji_runtime-claude:checked~.r-claude,#wuji_runtime-opencode:checked~.r-opencode{display:block}
 .s-running{background:#cdeccb}.s-exited,.s-missing,.s-dead{background:#f6d2cf}.s-restarting{background:#fbe8b5}
 """
