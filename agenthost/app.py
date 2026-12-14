@@ -8,6 +8,10 @@ Everything an auditor needs is in this file, images/ and .env:
   * Secrets are stored in the state file (mode 0600) and never returned or logged.
   * Each agent gets its own Forgejo user (`agenthost-<name>`), created here with
     the admin token. The admin token never enters an agent container.
+  * Agents that use wuji (the model proxy in front of MLflow) get their own wuji
+    token, issued here with wuji's admin token and revoked when the agent is
+    deleted. Claude Code agents on wuji also get the Claude subscription login
+    from .env. Neither admin token enters an agent container.
 """
 import base64
 import hashlib
@@ -24,12 +28,13 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import docker
 from docker.errors import DockerException, ImageNotFound, NotFound
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import PlainTextResponse, RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # --- Configuration (.env) ----------------------------------------------------
 E = os.environ
@@ -53,6 +58,24 @@ MULTICA_TOKEN = E.get("MULTICA_TOKEN", "")
 FORGEJO_URL = E.get("FORGEJO_URL", "").rstrip("/")
 FORGEJO_ADMIN_TOKEN = E.get("FORGEJO_ADMIN_TOKEN", "")
 FORGEJO_SSH_PORT = E.get("FORGEJO_SSH_PORT", "22")
+# wuji: the model proxy in front of MLflow's AI Gateway. Its admin token is used only here, to issue
+# and revoke one token per agent. WUJI_URL is how AgentHost reaches wuji; WUJI_AGENT_URL is how agents do.
+WUJI_URL = E.get("WUJI_URL", "").rstrip("/")
+WUJI_AGENT_URL = E.get("WUJI_AGENT_URL", WUJI_URL).rstrip("/")
+WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
+# MLflow endpoint names opencode may use through wuji; the first is the default model.
+WUJI_OPENCODE_MODELS = E.get("WUJI_OPENCODE_MODELS", "praxis-xl,praxis-large,praxis-fast,praxis-small")
+# The Claude subscription login (`claude setup-token`) given to Claude Code agents that use wuji.
+# There is no API key: MLflow cannot hold this login, so each Claude Code container sends it itself.
+CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+# Claude Code's model names must be MLflow endpoint names. The agent's env may override these defaults.
+WUJI_CLAUDE_MODELS = {"ANTHROPIC_MODEL": "praxis-claude-sonnet",
+                      "ANTHROPIC_DEFAULT_OPUS_MODEL": "praxis-claude-opus",
+                      "ANTHROPIC_DEFAULT_SONNET_MODEL": "praxis-claude-sonnet",
+                      "ANTHROPIC_DEFAULT_HAIKU_MODEL": "praxis-claude-sonnet"}
+# Set by AgentHost for Claude Code agents on wuji, so an agent's own env/secrets may not set them.
+WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
+                     "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 IMAGES_DIR = Path(__file__).parent / "images"
 IMAGE = f"{PREFIX}/agent:latest"  # one image for every agent: claude, codex, opencode, multica
 LABEL = f"{PREFIX}.managed"
@@ -62,7 +85,7 @@ CAP_DROP = ["NET_RAW", "MKNOD", "AUDIT_WRITE"]
 ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 # The second group is set by AgentHost itself (see run()).
 ENV_DENY = re.compile(r"^(LD_|DOCKER_|AGENTHOST_|PATH$|HOME$|USER$"
-                      r"|MULTICA_TOKEN$|MULTICA_SERVER_URL$|FORGEJO_|GIT_EMAIL$)")
+                      r"|MULTICA_TOKEN$|MULTICA_SERVER_URL$|FORGEJO_|GIT_EMAIL$|WUJI_)")
 # `env` is shown on the agent page and returned by the API, so names that look like credentials
 # must go in `secrets` instead.
 SECRET_NAME = re.compile(r"(_KEY|_TOKEN|_SECRET)$|PASSWORD")
@@ -71,7 +94,8 @@ log = logging.getLogger("agenthost")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 dk = docker.from_env()
 lock = threading.RLock()  # serialises every mutation of state and containers
-# name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None, "last_error": str | None}
+# name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None,
+#          "wuji": {"id", "token"} | None, "last_error": str | None}
 state: dict[str, dict] = {}
 
 
@@ -83,6 +107,9 @@ class Spec(BaseModel):
     secrets: dict[str, str] = {}
     cpus: float = Field(1.0, gt=0)
     memory_mb: int = Field(2048, ge=256)
+    # Send this agent's model calls through wuji, for this runtime. "claude" also hands the
+    # container the Claude subscription login from .env; "opencode" needs no provider key at all.
+    wuji: Literal["claude", "opencode"] | None = None
 
     @field_validator("env", "secrets")
     @classmethod
@@ -105,6 +132,14 @@ class Spec(BaseModel):
                                  "not env, which is shown on the agent page")
         return v
 
+    @model_validator(mode="after")
+    def _wuji_owns_claude_vars(self):
+        if self.wuji == "claude":
+            for k in [*self.env, *self.secrets]:
+                if k in WUJI_CLAUDE_OWNED:
+                    raise ValueError(f"variable not allowed: {k} is set by AgentHost for agents on wuji")
+        return self
+
 
 # --- State -------------------------------------------------------------------
 def load():
@@ -113,6 +148,7 @@ def load():
     for a in state.values():  # drop fields of older versions (runtime, provider_url, model)
         a["spec"] = {k: v for k, v in a["spec"].items() if k in Spec.model_fields}
         a.setdefault("forgejo", None)
+        a.setdefault("wuji", None)
 
 
 def save():
@@ -131,7 +167,8 @@ def get(name: str) -> dict:
 
 
 def redact(text: str, a: dict) -> str:
-    for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"), MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN]:
+    for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"), (a.get("wuji") or {}).get("token"),
+              MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN, WUJI_ADMIN_TOKEN, CLAUDE_CODE_OAUTH_TOKEN]:
         if v:
             text = text.replace(v, "[REDACTED]")
     return text
@@ -180,6 +217,81 @@ def forgejo_account(n: str) -> dict:
     return {"user": user, "email": email, "token": token}
 
 
+# --- wuji --------------------------------------------------------------------
+def wuji_configured() -> bool:
+    return bool(WUJI_URL and WUJI_ADMIN_TOKEN)
+
+
+def wuji(method: str, path: str, body=None):
+    """Call wuji's admin API. Errors become ValueError("wuji: ...") so they land in last_error."""
+    req = urllib.request.Request(
+        f"{WUJI_URL}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {WUJI_ADMIN_TOKEN}"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"wuji: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise ValueError(f"wuji: cannot reach {WUJI_URL}: {getattr(e, 'reason', e)}") from None
+
+
+def wuji_token(n: str) -> dict:
+    """Issue agent `n` its own wuji token. wuji shows the value only in this response."""
+    if not wuji_configured():
+        raise ValueError("wuji is not configured: set WUJI_URL and WUJI_ADMIN_TOKEN in .env")
+    t = wuji("POST", "/tokens", {"name": n})
+    return {"id": t["id"], "token": t["token"]}
+
+
+def wuji_revoke(n: str, a: dict):
+    """Revoke the agent's wuji token. A failure is audited and does not stop the delete."""
+    t = a.get("wuji")
+    if not t:
+        return
+    try:
+        wuji("DELETE", f"/tokens/{urllib.parse.quote(t['id'])}")
+    except ValueError as e:
+        if not str(e).startswith("wuji: 404"):  # already gone
+            audit("wuji-revoke", n, redact(f"token {t['id']} not revoked: {e}", a))
+
+
+def wuji_env(n: str, a: dict) -> dict:
+    """Environment for an agent on wuji: its address and token, plus Claude Code's settings for "claude".
+
+    opencode is configured by entrypoint.sh (a provider in its global config that reads WUJI_URL and
+    WUJI_TOKEN), because the Multica daemon sets OPENCODE_CONFIG_CONTENT itself. The token is sent as
+    X-Wuji-Token, and wuji strips it before forwarding. X-Multica-Agent labels each call's trace in MLflow.
+    """
+    mode, t = a["spec"].get("wuji"), a.get("wuji")
+    if not mode:
+        return {}
+    if not wuji_configured() or not t:
+        raise ValueError("wuji is not configured: set WUJI_URL and WUJI_ADMIN_TOKEN in .env")
+    env = {"WUJI_URL": WUJI_AGENT_URL, "WUJI_TOKEN": t["token"], "WUJI_OPENCODE_MODELS": WUJI_OPENCODE_MODELS}
+    if mode == "claude":
+        if not CLAUDE_CODE_OAUTH_TOKEN:
+            raise ValueError("CLAUDE_CODE_OAUTH_TOKEN is not set in .env: Claude Code agents on wuji need it")
+        env |= {"ANTHROPIC_BASE_URL": f"{WUJI_AGENT_URL}/gateway/anthropic",
+                "ANTHROPIC_CUSTOM_HEADERS": f"X-Wuji-Token: {t['token']}\nX-Multica-Agent: {n}",
+                "CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_CODE_OAUTH_TOKEN}
+    return env
+
+
+def container_env(n: str) -> dict:
+    """Everything an agent's container gets. AgentHost's own variables come last and win."""
+    a = state[n]
+    spec, fj = a["spec"], a.get("forgejo")
+    env = {**(WUJI_CLAUDE_MODELS if spec.get("wuji") == "claude" else {}),
+           **spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
+    if MULTICA_TOKEN:
+        env |= {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": MULTICA_TOKEN}
+    if fj:
+        env |= {"FORGEJO_URL": FORGEJO_URL, "FORGEJO_SSH_PORT": FORGEJO_SSH_PORT, "FORGEJO_USER": fj["user"],
+                "FORGEJO_TOKEN": fj["token"], "GIT_EMAIL": fj["email"]}
+    return env | wuji_env(n, a)
+
+
 # --- Docker ------------------------------------------------------------------
 def cname(n): return f"{PREFIX}-{n}"
 def vname(n): return f"{PREFIX}-{n}-home"
@@ -213,14 +325,8 @@ def run(n: str):
     changed, so anything an agent installed on the root filesystem survives
     stop/start and service restarts. The home volume lives as long as the agent.
     """
-    a = state[n]
-    spec, fj = a["spec"], a.get("forgejo")
-    env = {**spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
-    if MULTICA_TOKEN:
-        env |= {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": MULTICA_TOKEN}
-    if fj:
-        env |= {"FORGEJO_URL": FORGEJO_URL, "FORGEJO_SSH_PORT": FORGEJO_SSH_PORT, "FORGEJO_USER": fj["user"],
-                "FORGEJO_TOKEN": fj["token"], "GIT_EMAIL": fj["email"]}
+    spec = state[n]["spec"]
+    env = container_env(n)
     img = build()
     mem = f"{spec['memory_mb']}m"
     config = hashlib.sha256(json.dumps([env, img.id, mem, spec["cpus"], PIDS_LIMIT, NETWORK, CAP_DROP],
@@ -244,11 +350,14 @@ def run(n: str):
 
 
 def provision(n: str, action: str):
-    """Ensure the agent's Forgejo account, then `run(n)`. Raises 502 with a redacted error on failure."""
+    """Ensure the agent's Forgejo account and wuji token, then `run(n)`. Raises 502 with a redacted error on failure."""
     a = state[n]
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
             a["forgejo"] = forgejo_account(n)
+        if a["spec"].get("wuji") and not a.get("wuji"):
+            a["wuji"] = wuji_token(n)
+            save()  # wuji shows the token once: keep it even if starting the container fails
         run(n)
         a["last_error"] = None
     except urllib.error.HTTPError as e:
@@ -276,7 +385,8 @@ def usage(c) -> dict | None:
 def view(n: str) -> dict:
     a = state[n]
     c = container(n)
-    return {**a["spec"], "secrets": sorted(a["secrets"]), "forgejo_user": (a.get("forgejo") or {}).get("user"),
+    return {"wuji": None, **a["spec"], "secrets": sorted(a["secrets"]),
+            "forgejo_user": (a.get("forgejo") or {}).get("user"),
             "last_error": a["last_error"], "status": c.status if c else "missing",
             "usage": usage(c) if c and c.status == "running" else None}
 
@@ -344,9 +454,14 @@ def create_agent(spec: Spec):
         if spec.name in state:
             raise HTTPException(409, "agent already exists")
         check_capacity(spec)
+        if spec.wuji and not wuji_configured():
+            raise HTTPException(422, "wuji is not configured on this AgentHost: set WUJI_URL and WUJI_ADMIN_TOKEN")
+        if spec.wuji == "claude" and not CLAUDE_CODE_OAUTH_TOKEN:
+            raise HTTPException(422, "CLAUDE_CODE_OAUTH_TOKEN is not set on this AgentHost: "
+                                     "Claude Code agents on wuji need the subscription login")
         data = spec.model_dump(mode="json")
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
-                            "secrets": data["secrets"], "forgejo": None, "last_error": None}
+                            "secrets": data["secrets"], "forgejo": None, "wuji": None, "last_error": None}
         save()
         provision(spec.name, "create")
         return view(spec.name)
@@ -388,15 +503,16 @@ def stop_agent(name: str):
 
 @app.delete("/agents/{name}", status_code=204)
 def delete_agent(name: str):
-    """Remove the container and its home volume. The Forgejo user is always kept."""
+    """Remove the container and its home volume, and revoke its wuji token. The Forgejo user is always kept."""
     with lock:
-        get(name)
+        a = get(name)
         if c := container(name):
             c.remove(force=True)
         try:
             dk.volumes.get(vname(name)).remove()
         except NotFound:
             pass
+        wuji_revoke(name, a)
         del state[name]
         save()
         audit("delete", name)

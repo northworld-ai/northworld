@@ -11,6 +11,14 @@ services:
       # AgentHost is the only container that gets the Docker socket.
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       - data:/data
+    # `wuji` is a private network shared only with wuji (its compose joins it), so AgentHost can
+    # reach wuji's token API at http://wuji:8080. AgentHost does not join the agents' network, so
+    # agents can't reach its API.
+    networks: [default, wuji]
 
 volumes:
   data:
+
+networks:
+  wuji:
+    name: ${WUJI_CONTROL_NETWORK:-agenthost-wuji}
