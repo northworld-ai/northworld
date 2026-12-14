@@ -32,7 +32,7 @@ from typing import Literal
 
 import docker
 from docker.errors import DockerException, ImageNotFound, NotFound
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Form, Header, HTTPException
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -498,6 +498,26 @@ def stop_agent(name: str):
         if c := container(name):
             c.stop(timeout=10)
         audit("stop", name)
+        return view(name)
+
+
+@app.post("/agents/{name}/wuji")
+def set_wuji(name: str, mode: str = Form(default="")):
+    """Enable or disable wuji for an existing agent. The container is recreated on its next start/restart."""
+    with lock:
+        a = get(name)
+        if mode and mode not in ("claude", "opencode"):
+            raise HTTPException(422, "mode must be claude or opencode")
+        if mode and not wuji_configured():
+            raise HTTPException(422, "wuji is not configured: set WUJI_URL and WUJI_ADMIN_TOKEN")
+        if mode == "claude" and not CLAUDE_CODE_OAUTH_TOKEN:
+            raise HTTPException(422, "CLAUDE_CODE_OAUTH_TOKEN is not set")
+        # Revoke old token if disabling or switching away from wuji
+        if a["spec"].get("wuji") and a.get("wuji"):
+            wuji_revoke(name, a)
+            a["wuji"] = None
+        a["spec"]["wuji"] = mode or None
+        save()
         return view(name)
 
 

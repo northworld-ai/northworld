@@ -387,6 +387,15 @@ async def detail(req: Request, name: str):
            if v["last_error"] else "")
     body = (err + "<table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows) + "</table>"
             f"<p>{buttons(name, v['status'])}</p>")
+    # wuji mode toggle
+    if ah.wuji_configured():
+        current = v.get("wuji") or ""
+        opts = "".join(f'<option value="{m}"{" selected" if current == m else ""}>{m}</option>'
+                        for m in ("", "claude", "opencode"))
+        body += (f'<form method="post" action="{ROOT}/agents/{escape(name)}/wuji" class="card" style="margin-top:1rem">'
+                 f'<p><b>Wuji mode</b> (takes effect on next start/restart)</p>'
+                 f'<select name="mode">{opts}</select> '
+                 f'<button>Update</button></form>')
     return page(name, body, req, refresh=f"/agents/{name}")
 
 
