@@ -24,9 +24,40 @@ What `wuji` does:
   (connections, model definitions, endpoints). Only endpoints starting with `praxis-` are
   touched; anything else on the server (e.g. `jev-evaluator`) is left alone.
 - **Labels every call** in MLflow's audit log (see below).
-- `GET /health` (`/health?deep=1` also checks MLflow).
+- **Checks a token on every call** (see "Tokens" below). Calls without a valid
+  token get 401 and never reach MLflow.
+- `GET /health` (`/health?deep=1` also checks MLflow). Needs no token.
 
-Out of scope here: tokens (PRAX-10) and context rewriting.
+Out of scope here: context rewriting.
+
+## Tokens
+
+The forgejo pattern: the rookery asks `wuji` for a token, using `wuji`'s admin token, and
+hands that token to the agent. One token per agent. Tokens can be revoked one at a time.
+
+```
+# issue (the token is shown once, here only)
+curl -s -X POST http://wuji:8080/tokens -H "Authorization: Bearer $WUJI_ADMIN_TOKEN" \
+     -H 'content-type: application/json' -d '{"name": "bernard-north"}'
+# -> {"id": "8986ddd15ea46261", "name": "bernard-north", "created_at": "...", "token": "wuji_..."}
+
+# list (no token values)
+curl -s http://wuji:8080/tokens -H "Authorization: Bearer $WUJI_ADMIN_TOKEN"
+
+# revoke one
+curl -s -X DELETE http://wuji:8080/tokens/8986ddd15ea46261 -H "Authorization: Bearer $WUJI_ADMIN_TOKEN"
+```
+
+The agent sends its token as `X-Wuji-Token: wuji_...` on every call. On the OpenAI route
+it can also be the API key (`Authorization: Bearer wuji_...`), which is what opencode
+sends. `wuji` strips the token before forwarding, so it never reaches MLflow or a provider.
+Claude Code's own `Authorization` (its subscription login) is left alone, which is why
+Claude Code uses the header.
+
+The list is kept in `WUJI_TOKEN_FILE` (`/data/tokens.json` in the container, on the
+`wuji-data` volume). Only a SHA-256 hash of each token is stored. Each call's trace in
+MLflow also gets a `wuji.token` tag with the token's name, which unlike the
+`X-Multica-*` labels the agent cannot set for itself.
 
 ## Pointing an agent at wuji
 
@@ -44,7 +75,7 @@ opencode (`opencode.json`):
       "npm": "@ai-sdk/openai-compatible",
       "options": {
         "baseURL": "http://wuji:8080/gateway/openai/v1",
-        "apiKey": "unused",
+        "apiKey": "wuji_...",
         "headers": {"X-Multica-Agent": "bernard-north", "X-Multica-Run-Id": "<run id>"}
       },
       "models": {"praxis-xl": {}}
@@ -54,6 +85,8 @@ opencode (`opencode.json`):
 }
 ```
 
+`apiKey` is the agent's wuji token.
+
 Claude Code (keeps its own `CLAUDE_CODE_OAUTH_TOKEN`; no `x-api-key` setting needed):
 
 ```
@@ -62,7 +95,8 @@ ANTHROPIC_MODEL=praxis-claude-sonnet
 ANTHROPIC_DEFAULT_OPUS_MODEL=praxis-claude-opus
 ANTHROPIC_DEFAULT_SONNET_MODEL=praxis-claude-sonnet
 ANTHROPIC_DEFAULT_HAIKU_MODEL=praxis-claude-sonnet
-ANTHROPIC_CUSTOM_HEADERS="X-Multica-Agent: bernard-north
+ANTHROPIC_CUSTOM_HEADERS="X-Wuji-Token: wuji_...
+X-Multica-Agent: bernard-north
 X-Multica-Run-Id: <run id>
 X-Multica-Issue: PRAX-6"
 ```
@@ -77,7 +111,7 @@ client headers on to the provider) and sets them as **tags** on the call's MLflo
 | `X-Multica-Agent` | `multica.agent` |
 | `X-Multica-Run-Id` | `multica.run_id` |
 | `X-Multica-Issue` | `multica.issue` |
-| (always) | `wuji.call_id`, `wuji.client` (user-agent product, e.g. `claude-cli`) |
+| (always) | `wuji.call_id`, `wuji.token` (name of the token used), `wuji.client` (user-agent product, e.g. `claude-cli`) |
 
 How: MLflow 3.17's gateway does not copy request headers into its trace, except
 `X-MLflow-Gateway-Caller`, which it stores as trace metadata `mlflow.gateway.caller`. `wuji`
@@ -102,6 +136,8 @@ tags.`multica.issue` = 'PRAX-6'
 
 | Variable | Default | |
 |---|---|---|
+| `WUJI_ADMIN_TOKEN` | — | Required. Secret the rookery uses to issue and revoke tokens. At least 32 characters: `openssl rand -hex 32`. |
+| `WUJI_TOKEN_FILE` | `tokens.json` | Issued tokens, hashed. `/data/tokens.json` in the container. |
 | `OLLAMA_API_KEY` | — | Written into the `ollama-cloud` connection. If unset, the key already stored in MLflow is kept (required on an empty server). |
 | `WUJI_MLFLOW_URL` | `[mlflow].url` | |
 | `WUJI_CONFIG` | `wuji.toml` | |
@@ -123,8 +159,11 @@ Stale `praxis-*` endpoints not in the config are reported, not deleted, unless
 docker compose up -d --build
 ```
 
-`compose.yml` publishes no ports: `wuji` is reachable only by containers on the same Docker
-network as the agents (set `WUJI_AGENT_NETWORK` to the rookery's network name).
+`.env` needs `WUJI_ADMIN_TOKEN` and `OLLAMA_API_KEY`. `compose.yml` publishes no ports: `wuji`
+is reachable only by containers on the same Docker network as the agents (set
+`WUJI_AGENT_NETWORK` to the rookery's network name). If the rookery itself runs on the host
+rather than on that network, uncomment the loopback-only `ports:` entry so it can reach
+`/tokens`.
 
 ## Development
 

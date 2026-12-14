@@ -5,10 +5,19 @@ services:
     build: .
     container_name: wuji
     restart: unless-stopped
-    env_file: .env          # OLLAMA_API_KEY=...  (never commit this file)
+    env_file: .env          # OLLAMA_API_KEY=..., WUJI_ADMIN_TOKEN=...  (never commit this file)
     environment:
       WUJI_MLFLOW_URL: ${WUJI_MLFLOW_URL:-https://mlflow.lab.kpom.one}
+    volumes:
+      - wuji-data:/data     # issued agent tokens (hashed)
     networks: [agents]
+    # If the rookery runs on the host rather than in a container on the agents'
+    # network, publish wuji on loopback only so it can request tokens:
+    # ports:
+    #   - "127.0.0.1:18080:8080"
+
+volumes:
+  wuji-data:
 
 networks:
   agents:

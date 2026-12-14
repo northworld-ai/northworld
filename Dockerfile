@@ -9,8 +9,12 @@ RUN pip install --no-cache-dir .
 
 COPY wuji.toml ./
 
+# Issued agent tokens (hashed) live here; mount a volume so they survive rebuilds.
+RUN mkdir /data && chown wuji:wuji /data
+VOLUME /data
+
 USER wuji
-ENV WUJI_HOST=0.0.0.0 WUJI_PORT=8080 PYTHONUNBUFFERED=1
+ENV WUJI_HOST=0.0.0.0 WUJI_PORT=8080 WUJI_TOKEN_FILE=/data/tokens.json PYTHONUNBUFFERED=1
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
