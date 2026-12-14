@@ -106,6 +106,8 @@ cp .env.example .env          # set AGENTHOST_TOKEN (openssl rand -hex 32), limi
 docker compose up -d --build  # first start builds the agent image (a few minutes)
 ```
 
+After editing `.env`, run `docker compose up -d` again. `docker compose restart` keeps the old environment, so changed limits would not take effect. The effective limits are logged at startup (`docker compose logs agenthost | grep limits:`).
+
 On rootless Docker, set `DOCKER_SOCKET=/run/user/<uid>/docker.sock` and make sure cgroup v2 `cpu`/`memory` delegation is enabled. Without it, Docker can't enforce CPU and memory limits.
 
 ## Tests
