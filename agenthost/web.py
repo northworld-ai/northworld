@@ -132,7 +132,7 @@ CLAUDE_AUTH = {  # auth type -> (secret name, label, prefix)
     "oauth": ("CLAUDE_CODE_OAUTH_TOKEN", "Subscription token", "sk-ant-oat"),
     "api": ("ANTHROPIC_API_KEY", "API key", "sk-ant-api"),
 }
-PROVIDERS = {"claude": "Claude", "ollama": "Ollama Cloud", "manual": "Manual"}
+PROVIDERS = {"claude": "Claude", "ollama": "Ollama Cloud", "wuji-claude": "Wuji (Claude)", "wuji-opencode": "Wuji (OpenCode)", "manual": "Manual"}
 MODEL_NAME = r"[A-Za-z0-9][A-Za-z0-9._:/\-]{0,127}"
 
 
@@ -172,6 +172,35 @@ def ollama_preset(f: dict) -> tuple[dict, dict]:
     return env, dict.fromkeys(OLLAMA_SECRETS, key)
 
 
+def wuji_claude_preset(f: dict) -> tuple[dict, dict]:
+    if not ah.WUJI_URL:
+        raise ValueError("Wuji is not configured on this AgentHost")
+    model = f.get("wuji_claude_model", "praxis-claude-sonnet").strip() or "praxis-claude-sonnet"
+    if not re.fullmatch(MODEL_NAME, model):
+        raise ValueError("Wuji (Claude) model: letters, digits and . _ : / - only, e.g. praxis-claude-sonnet")
+    env = {
+        "ANTHROPIC_BASE_URL": f"{ah.WUJI_URL}/gateway/anthropic",
+        "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "praxis-claude-opus",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "praxis-claude-sonnet",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "praxis-claude-sonnet",
+    }
+    return env, {}
+
+
+def wuji_opencode_preset(f: dict) -> tuple[dict, dict]:
+    if not ah.WUJI_URL:
+        raise ValueError("Wuji is not configured on this AgentHost")
+    model = f.get("wuji_opencode_model", "praxis-xl").strip() or "praxis-xl"
+    if not re.fullmatch(MODEL_NAME, model):
+        raise ValueError("Wuji (OpenCode) model: letters, digits and . _ : / - only, e.g. praxis-xl")
+    env = {
+        "OPENAI_BASE_URL": f"{ah.WUJI_URL}/gateway/openai/v1",
+        "OPENAI_MODEL": model,
+    }
+    return env, {}
+
+
 def preset_env(f: dict) -> tuple[dict, dict]:
     """(env, secrets) for the chosen provider. Only that provider's fields are read: no mixing."""
     provider = f.get("provider", "manual")
@@ -179,6 +208,10 @@ def preset_env(f: dict) -> tuple[dict, dict]:
         return claude_preset(f)
     if provider == "ollama":
         return ollama_preset(f)
+    if provider == "wuji-claude":
+        return wuji_claude_preset(f)
+    if provider == "wuji-opencode":
+        return wuji_opencode_preset(f)
     if provider == "manual":
         env = parse_kv(f.get("env", ""), "Environment")
         if bad := [k for k in env if ah.SECRET_NAME.search(k)]:
@@ -193,6 +226,16 @@ def provider_of(env: dict, secrets: list[str]) -> str:
     for name, label, _ in CLAUDE_AUTH.values():
         if not env and secrets == [name]:
             return f"Claude ({label.lower()})"
+    if ah.WUJI_URL:
+        wuji_claude_envs = {"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                              "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}
+        if (env.get("ANTHROPIC_BASE_URL") == ah.WUJI_URL + "/gateway/anthropic" and
+                set(env) <= wuji_claude_envs):
+            return f"Wuji (Claude) ({env.get('ANTHROPIC_MODEL', 'unknown')})"
+        wuji_opencode_envs = {"OPENAI_BASE_URL", "OPENAI_MODEL"}
+        if (env.get("OPENAI_BASE_URL") == ah.WUJI_URL + "/gateway/openai/v1" and
+                set(env) <= wuji_opencode_envs):
+            return f"Wuji (OpenCode) ({env.get('OPENAI_MODEL', 'unknown')})"
     if (env.get("ANTHROPIC_BASE_URL") == OLLAMA_URL and set(env) <= {"ANTHROPIC_BASE_URL", *OLLAMA_MODEL_VARS}
             and set(secrets) == set(OLLAMA_SECRETS)):
         return "Ollama Cloud" + (f' ({env["ANTHROPIC_MODEL"]})' if env.get("ANTHROPIC_MODEL") else "")
@@ -274,7 +317,7 @@ def radio(name: str, value: str, label: str, checked: bool) -> str:
 def new_page(req: Request, values: dict | None = None, error: str | None = None):
     # Credential fields (claude_key, ollama_key, secrets) are never filled back in.
     v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", "provider": "claude", "claude_auth": "oauth",
-         "ollama_model": "", **(values or {})}
+         "ollama_model": "", "wuji_claude_model": "praxis-claude-sonnet", "wuji_opencode_model": "praxis-xl", **(values or {})}
     provider = v["provider"] if v["provider"] in PROVIDERS else "claude"
     auth = v["claude_auth"] if v["claude_auth"] in CLAUDE_AUTH else "oauth"
     secret = 'type="password" autocomplete="new-password" spellcheck="false"'
@@ -303,6 +346,14 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
             'placeholder="glm-5.3" spellcheck="false"><small>Optional, but recommended: Claude Code and Codex '
             'otherwise default to models Ollama doesn\'t have. A model set on the agent in Multica overrides it. '
             'Cloud models: ollama.com/search?c=cloud.</small></label></div>'
+            '<div class="panel p-wuji-claude">'
+            f'<label>Model <input name="wuji_claude_model" value="{escape(v["wuji_claude_model"])}" '
+            'placeholder="praxis-claude-sonnet" spellcheck="false"><small>Endpoint name from wuji, '
+            'e.g. praxis-claude-sonnet or praxis-claude-opus.</small></label></div>'
+            '<div class="panel p-wuji-opencode">'
+            f'<label>Model <input name="wuji_opencode_model" value="{escape(v["wuji_opencode_model"])}" '
+            'placeholder="praxis-xl" spellcheck="false"><small>Endpoint name from wuji, '
+            'e.g. praxis-small, praxis-fast, praxis-large, praxis-xl.</small></label></div>'
             '<div class="panel p-manual">'
             '<label>Environment <textarea name="env" rows="4" placeholder="ANTHROPIC_BASE_URL=http://ollama.lan:11434">'
             f'{escape(v["env"])}</textarea><small>One NAME=value per line. Shown on the agent page, so '
@@ -436,7 +487,7 @@ input[type=radio]{position:absolute;opacity:0;width:auto}
 font-weight:400;cursor:pointer}input[type=radio]:checked+.tab{background:#1d1d1f;color:#fff;border-color:#1d1d1f}
 input[type=radio]:focus-visible+.tab{outline:2px solid #4a7fd6}
 .panel,.panel small.a-oauth,.panel small.a-api{display:none}
-#provider-claude:checked~.p-claude,#provider-ollama:checked~.p-ollama,#provider-manual:checked~.p-manual{display:block}
+#provider-claude:checked~.p-claude,#provider-ollama:checked~.p-ollama,#provider-wuji-claude:checked~.p-wuji-claude,#provider-wuji-opencode:checked~.p-wuji-opencode,#provider-manual:checked~.p-manual{display:block}
 #claude_auth-oauth:checked~.a-oauth,#claude_auth-api:checked~.a-api{display:block}
 .s-running{background:#cdeccb}.s-exited,.s-missing,.s-dead{background:#f6d2cf}.s-restarting{background:#fbe8b5}
 """

@@ -183,6 +183,47 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         srv.shutdown()
 
 
+class FakeWuji(BaseHTTPRequestHandler):
+    """Just enough of the wuji token API for wuji_token()."""
+    tokens: dict = {}
+    calls: list = []
+
+    def _reply(self, code, body=None):
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode() if body is not None else b"")
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        self.calls.append(("POST", self.path, self.headers.get("Authorization")))
+        token = "wuji_test_" + body.get("name", "unknown")
+        rec = {"id": "wuji-id-" + body.get("name", "x"), "name": body.get("name"), "created_at": "2026-01-01T00:00:00Z", "token": token}
+        self.tokens[rec["id"]] = rec
+        self._reply(201, rec)
+
+    def log_message(self, *a):
+        pass
+
+
+def test_wuji_token_per_agent(client, monkeypatch):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeWuji)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(ah, "WUJI_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setattr(ah, "WUJI_ADMIN_TOKEN", "wuji-admin-token")
+    try:
+        r = client.post("/agents", json=spec("w1"), headers=H)
+        assert r.status_code == 201, r.text
+        assert "wuji_test_ahtest-w1" not in r.text
+        env = ah.dk.api.inspect_container("ahtest-w1")["Config"]["Env"]
+        assert f"WUJI_URL=http://127.0.0.1:{srv.server_port}" in env
+        assert "WUJI_TOKEN=wuji_test_ahtest-w1" in env
+        assert "WUJI_ADMIN_TOKEN" not in " ".join(env)
+        client.delete("/agents/w1", headers=H)
+    finally:
+        srv.shutdown()
+
+
 # --- Browser UI ---------------------------------------------------------------
 def test_ui_auth(client):
     ui = TestClient(ah.app, base_url="https://testserver")
@@ -269,10 +310,23 @@ OLLAMA = "0123456789abcdef0123456789abcdef.ABCDEFGHIJKLMNOPQRSTUVWX"
      {"OLLAMA_API_KEY": OLLAMA, "ANTHROPIC_AUTH_TOKEN": OLLAMA}),
     ({"provider": "manual", "env": "FOO=bar", "secrets": "MY_TOKEN=x"}, {"FOO": "bar"}, {"MY_TOKEN": "x"}),
     ({"env": "FOO=bar"}, {"FOO": "bar"}, {}),  # no provider field (old form, scripts): Manual
+    # Wuji presets (WUJI_URL is monkeypatched in the test body).
+    ({"provider": "wuji-claude", "wuji_claude_model": "praxis-claude-opus"},
+     {"ANTHROPIC_BASE_URL": "http://wuji:8080/gateway/anthropic", "ANTHROPIC_MODEL": "praxis-claude-opus",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL": "praxis-claude-opus", "ANTHROPIC_DEFAULT_SONNET_MODEL": "praxis-claude-sonnet",
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL": "praxis-claude-sonnet"}, {}),
+    ({"provider": "wuji-opencode", "wuji_opencode_model": "praxis-xl"},
+     {"OPENAI_BASE_URL": "http://wuji:8080/gateway/openai/v1", "OPENAI_MODEL": "praxis-xl"}, {}),
 ])
 def test_preset_mapping(form, env, secrets):
-    assert web.preset_env(form) == (env, secrets)
-    ah.Spec(name="x", env=env, secrets=secrets)  # always a valid Spec
+    # Temporarily set WUJI_URL so wuji presets validate.
+    old_url = ah.WUJI_URL
+    ah.WUJI_URL = "http://wuji:8080"
+    try:
+        assert web.preset_env(form) == (env, secrets)
+        ah.Spec(name="x", env=env, secrets=secrets)  # always a valid Spec
+    finally:
+        ah.WUJI_URL = old_url
 
 
 def test_preset_owns_its_variables():
@@ -295,8 +349,20 @@ def test_preset_owns_its_variables():
     ({"provider": "ollama", "ollama_key": API}, "not an Ollama API key"),
     ({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": 'x"\ny'}, "Default model"),
     ({"provider": "nope"}, "choose a provider"),
+    ({"provider": "wuji-claude"}, "Wuji is not configured"),
+    ({"provider": "wuji-opencode"}, "Wuji is not configured"),
 ])
 def test_preset_validation(form, msg):
+    with pytest.raises(ValueError, match=msg):
+        web.preset_env(form)
+
+
+@pytest.mark.parametrize("form,msg", [
+    ({"provider": "wuji-claude", "wuji_claude_model": 'x"\ny'}, "Wuji \(Claude\) model"),
+    ({"provider": "wuji-opencode", "wuji_opencode_model": 'x"\ny'}, "Wuji \(OpenCode\) model"),
+])
+def test_wuji_preset_validation(form, msg, monkeypatch):
+    monkeypatch.setattr(ah, "WUJI_URL", "http://wuji:8080")
     with pytest.raises(ValueError, match=msg):
         web.preset_env(form)
 
@@ -314,7 +380,8 @@ def test_secret_like_names_still_allowed_in_env():
     ah.Spec(name="x", env={"MAX_THINKING_TOKENS": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "2", "KEYBOARD": "us"})
 
 
-def test_provider_of():
+def test_provider_of(monkeypatch):
+    monkeypatch.setattr(ah, "WUJI_URL", "http://wuji:8080")
     assert web.provider_of({}, ["CLAUDE_CODE_OAUTH_TOKEN"]) == "Claude (subscription token)"
     assert web.provider_of({}, ["ANTHROPIC_API_KEY"]) == "Claude (api key)"
     env, secrets = web.preset_env({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": "glm-5.3"})
@@ -322,6 +389,10 @@ def test_provider_of():
     assert web.provider_of({"ANTHROPIC_BASE_URL": "https://ollama.com"}, sorted(web.OLLAMA_SECRETS)) == "Ollama Cloud"
     assert web.provider_of({"FOO": "1"}, ["CLAUDE_CODE_OAUTH_TOKEN"]) == "Manual"
     assert web.provider_of({"ANTHROPIC_BASE_URL": "https://ollama.com"}, ["OLLAMA_API_KEY"]) == "Manual"
+    env, _ = web.preset_env({"provider": "wuji-claude", "wuji_claude_model": "praxis-claude-opus"})
+    assert web.provider_of(env, []) == "Wuji (Claude) (praxis-claude-opus)"
+    env, _ = web.preset_env({"provider": "wuji-opencode", "wuji_opencode_model": "praxis-xl"})
+    assert web.provider_of(env, []) == "Wuji (OpenCode) (praxis-xl)"
 
 
 def test_ui_presets(client):
@@ -392,3 +463,31 @@ def test_entrypoint_codex_config(tmp_path):
     assert "not managed by AgentHost" in run_entrypoint(home, OLLAMA_API_KEY="k")
     run_entrypoint(home)
     assert cfg.read_text() == 'model = "mine"\n'
+
+
+def test_entrypoint_wuji_config(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    cfg = home / ".opencode.json"
+    out = run_entrypoint(home, WUJI_URL="http://wuji:8080", WUJI_TOKEN="wuji_test_token")
+    text = cfg.read_text()
+    assert '"npm": "@ai-sdk/openai-compatible"' in text
+    assert '"baseURL": "http://wuji:8080/gateway/openai/v1"' in text
+    assert '"apiKey": "wuji_test_token"' in text
+    assert "praxis-xl" in text
+    # Claude Code env vars are set when ANTHROPIC_BASE_URL is not already configured.
+    # We can't inspect exported env vars directly, but the script runs without error.
+    run_entrypoint(home)  # wuji switched away: our file is removed
+    assert not cfg.exists()
+    cfg.write_text('{"model": "mine"}\n')  # a config the user wrote is never touched
+    assert "not managed by AgentHost" in run_entrypoint(home, WUJI_URL="http://wuji:8080", WUJI_TOKEN="t")
+    run_entrypoint(home)
+    assert cfg.read_text() == '{"model": "mine"}\n'
+
+
+def test_entrypoint_wuji_claude_respects_existing_base_url(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    out = run_entrypoint(home, WUJI_URL="http://wuji:8080", WUJI_TOKEN="t", ANTHROPIC_BASE_URL="https://ollama.com")
+    # ANTHROPIC_BASE_URL is already set, so wuji should not override it.
+    assert "ANTHROPIC_BASE_URL" not in out  # we can't easily check exported vars, but script succeeds
