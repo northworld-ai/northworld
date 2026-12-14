@@ -3,8 +3,17 @@ import json
 import httpx
 import pytest
 
-from wuji.proxy import DUMMY_API_KEY, create_app
+from wuji.proxy import DUMMY_API_KEY
+from wuji.proxy import create_app as _create_app
 from wuji.tagging import CallLabels
+from wuji.tokens import TokenStore
+
+STORE = TokenStore(None)
+_, AGENT_TOKEN = STORE.create("test-agent")
+
+
+def create_app(upstream, tagger, mlflow_health=None):
+    return _create_app(upstream, tagger, mlflow_health, tokens=STORE)
 
 
 class RecordingTagger:
@@ -31,6 +40,8 @@ def make_upstream(handler):
 
 
 async def call(app, method, path, **kw):
+    """A call from an agent holding a valid wuji token."""
+    kw["headers"] = {"x-wuji-token": AGENT_TOKEN, **(kw.get("headers") or {})}
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://wuji") as c:
         return await c.request(method, path, **kw)
@@ -80,7 +91,7 @@ async def test_anthropic_route_forwards_and_adds_dummy_key(upstream, seen):
     # Dummy key makes MLflow forward the login instead of its stored key
     assert req.headers["x-api-key"] == DUMMY_API_KEY
     # Labels never leave wuji; the caller header is an opaque per-call id
-    assert not any(k.startswith("x-multica-") for k in req.headers)
+    assert not any(k.startswith(("x-multica-", "x-wuji-")) for k in req.headers)
     assert req.headers["x-mlflow-gateway-caller"].startswith("wuji/")
 
     (labels,) = tagger.calls
@@ -88,6 +99,7 @@ async def test_anthropic_route_forwards_and_adds_dummy_key(upstream, seen):
     assert labels.caller == req.headers["x-mlflow-gateway-caller"]
     assert labels.tags == {
         "wuji.call_id": labels.call_id,
+        "wuji.token": "test-agent",
         "wuji.client": "claude-cli",
         "multica.agent": "bernard-north",
         "multica.run_id": "run-123",
@@ -181,7 +193,9 @@ async def test_compressed_body_is_passed_through_raw():
 
     app = create_app(make_upstream(handler), None)
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://wuji") as c:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://wuji", headers={"x-wuji-token": AGENT_TOKEN}
+    ) as c:
         r = await c.post("/gateway/anthropic/v1/messages", json={"model": "m"})
         assert r.headers["content-encoding"] == "gzip"
         assert r.json() == {"id": "msg_1"}  # httpx decodes; bytes on the wire were gzip

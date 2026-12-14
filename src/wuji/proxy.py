@@ -10,10 +10,21 @@ Forwards agent model calls to the MLflow AI Gateway unchanged, on two routes:
 wuji adds no provider keys. On the Anthropic route it adds a dummy `x-api-key`
 when the caller sent none, which makes MLflow forward the caller's own Claude
 login instead of swapping in its stored key.
+
+Every forwarded call needs a wuji token (see tokens.py), sent as `X-Wuji-Token`
+or, on any route, as `Authorization: Bearer wuji_...`. Calls without a valid
+token get 401 and never reach MLflow. The token is never forwarded.
+
+Token admin API, for the rookery (needs `Authorization: Bearer <admin token>`):
+
+  POST   /tokens          {"name": "<agent>"} -> {"id", "name", "created_at", "token"}
+  GET    /tokens          list (no token values)
+  DELETE /tokens/{id}     revoke
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import re
@@ -28,6 +39,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from .tagging import CallLabels, Tagger, caller_for
+from .tokens import TOKEN_PREFIX, TokenError, TokenStore
 
 log = logging.getLogger("wuji.proxy")
 
@@ -37,6 +49,7 @@ ROUTE_PREFIXES = (ANTHROPIC_PREFIX, OPENAI_PREFIX)
 
 DUMMY_API_KEY = "wuji-passthrough"
 CALLER_HEADER = "x-mlflow-gateway-caller"
+TOKEN_HEADER = "x-wuji-token"
 
 # Labels the runtime sends; wuji turns them into trace tags and never forwards them
 # (MLflow passes client headers on to the provider).
@@ -65,12 +78,30 @@ TRACED_PATHS = re.compile(
 )
 
 
+def _bearer(value: str | None) -> str | None:
+    if value and value[:7].lower() == "bearer ":
+        return value[7:].strip()
+    return None
+
+
+def _wuji_token(request: Request) -> str | None:
+    """The wuji token the caller sent, if any."""
+    if token := request.headers.get(TOKEN_HEADER, "").strip():
+        return token
+    bearer = _bearer(request.headers.get("authorization"))
+    if bearer and bearer.startswith(TOKEN_PREFIX):
+        return bearer
+    return None
+
+
 def _request_headers(request: Request, call_id: str) -> tuple[dict[str, str], dict[str, str]]:
     """Headers to forward, and the label tags extracted from the request."""
     out: dict[str, str] = {}
     labels: dict[str, str] = {}
     for key, value in request.headers.items():
         k = key.lower()
+        if k == "authorization" and (_bearer(value) or "").startswith(TOKEN_PREFIX):
+            continue  # a wuji token, not a provider login
         if k in LABEL_HEADERS:
             v = value.strip()
             if v:
@@ -115,12 +146,63 @@ async def _schedule(tagger: Tagger, call: CallLabels) -> None:
     tagger.schedule(call)
 
 
+def _unauthorized(message: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": message}, status_code=401, headers={"www-authenticate": "Bearer"}
+    )
+
+
 def create_app(
     upstream: httpx.AsyncClient,
     tagger: Tagger | None,
     mlflow_health=None,
+    *,
+    tokens: TokenStore,
+    admin_token: str | None = None,
 ) -> Starlette:
-    """`upstream` must have base_url set to the MLflow server."""
+    """`upstream` must have base_url set to the MLflow server.
+
+    Without `admin_token` the token admin API is off (tokens can still be checked).
+    """
+
+    def is_admin(request: Request) -> bool:
+        given = _bearer(request.headers.get("authorization"))
+        return bool(admin_token and given) and hmac.compare_digest(
+            given.encode(), admin_token.encode()
+        )
+
+    def admin_guard(request: Request) -> Response | None:
+        if not admin_token:
+            return JSONResponse({"error": "token admin API is disabled"}, status_code=404)
+        if not is_admin(request):
+            return _unauthorized("admin token required")
+        return None
+
+    async def tokens_collection(request: Request) -> Response:
+        if denied := admin_guard(request):
+            return denied
+        if request.method == "GET":
+            return JSONResponse({"tokens": [r.public() for r in tokens.list()]})
+        try:
+            payload = await request.json()
+        except ValueError:
+            payload = None
+        name = payload.get("name") if isinstance(payload, dict) else None
+        try:
+            rec, token = tokens.create(name)
+        except TokenError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        log.info("token issued id=%s name=%s", rec.id, rec.name)
+        return JSONResponse({**rec.public(), "token": token}, status_code=201)
+
+    async def token_item(request: Request) -> Response:
+        if denied := admin_guard(request):
+            return denied
+        rec = tokens.revoke(request.path_params["token_id"])
+        if rec is None:
+            return JSONResponse({"error": "no such token"}, status_code=404)
+        log.info("token revoked id=%s name=%s", rec.id, rec.name)
+        return JSONResponse({**rec.public(), "revoked": True})
 
     async def health(request: Request) -> Response:
         body = {"status": "ok"}
@@ -141,6 +223,17 @@ def create_app(
         if not any(path == p or path.startswith(p + "/") for p in ROUTE_PREFIXES):
             return JSONResponse({"error": "not found"}, status_code=404)
 
+        token = _wuji_token(request)
+        caller = tokens.check(token)
+        if caller is None:
+            log.info(
+                "rejected %s %s: %s wuji token",
+                request.method,
+                path,
+                "invalid" if token else "no",
+            )
+            return _unauthorized("a valid wuji token is required (X-Wuji-Token header)")
+
         call_id = uuid.uuid4().hex
         headers, labels = _request_headers(request, call_id)
         body = await request.body()
@@ -158,7 +251,7 @@ def create_app(
         task = None
         model = _model_from_body(body) if request.method == "POST" else None
         if tagger is not None and model and TRACED_PATHS.match(path):
-            tags = {"wuji.call_id": call_id, **labels}
+            tags = {"wuji.call_id": call_id, "wuji.token": caller.name, **labels}
             if product := _client_product(request.headers.get("user-agent", "")):
                 tags["wuji.client"] = product
             call = CallLabels(call_id=call_id, endpoint=model, tags=tags)
@@ -166,12 +259,13 @@ def create_app(
             task = BackgroundTask(_schedule, tagger, call)
 
         log.info(
-            "%s %s model=%s status=%s call=%s agent=%s run=%s",
+            "%s %s model=%s status=%s call=%s token=%s agent=%s run=%s",
             request.method,
             path,
             model,
             resp.status_code,
             call_id,
+            caller.name,
             labels.get("multica.agent", "-"),
             labels.get("multica.run_id", "-"),
         )
@@ -194,6 +288,8 @@ def create_app(
     return Starlette(
         routes=[
             Route("/health", health, methods=["GET"]),
+            Route("/tokens", tokens_collection, methods=["GET", "POST"]),
+            Route("/tokens/{token_id}", token_item, methods=["DELETE"]),
             Route("/{path:path}", forward, methods=methods),
         ]
     )

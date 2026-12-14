@@ -10,6 +10,8 @@ Environment:
   WUJI_PORT         bind port (default 8080)
   WUJI_LOG_LEVEL    default INFO
   OLLAMA_API_KEY    Ollama Cloud key, written into the `ollama-cloud` connection
+  WUJI_ADMIN_TOKEN  secret the rookery uses to issue and revoke agent tokens (required to serve)
+  WUJI_TOKEN_FILE   where issued tokens are kept, hashed (default ./tokens.json)
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from .mlflow_api import MlflowApi, MlflowError
 from .proxy import create_app
 from .reconcile import ReconcileError, reconcile
 from .tagging import ExperimentLookup, Tagger
+from .tokens import TokenStore
 
 log = logging.getLogger("wuji")
 
@@ -59,7 +62,30 @@ async def _reconcile_with_retry(cfg, attempts: int = 10, dry_run: bool = False):
                 delay = min(delay * 2, 30)
 
 
-def _serve(cfg) -> None:
+MIN_ADMIN_TOKEN_LEN = 32
+
+
+def _admin_token() -> str:
+    token = os.environ.get("WUJI_ADMIN_TOKEN", "").strip()
+    if len(token) < MIN_ADMIN_TOKEN_LEN:
+        raise config_mod.ConfigError(
+            f"WUJI_ADMIN_TOKEN must be set to a random secret of at least {MIN_ADMIN_TOKEN_LEN} "
+            "characters (e.g. `openssl rand -hex 32`)"
+        )
+    return token
+
+
+def _token_store() -> TokenStore:
+    path = os.environ.get("WUJI_TOKEN_FILE", "tokens.json")
+    try:
+        store = TokenStore(path)
+    except (OSError, ValueError, TypeError) as e:
+        raise config_mod.ConfigError(f"cannot read token file {path}: {e}") from e
+    log.info("%d agent token(s) loaded from %s", len(store), path)
+    return store
+
+
+def _serve(cfg, tokens: TokenStore, admin_token: str) -> None:
     host = os.environ.get("WUJI_HOST", "0.0.0.0")
     port = int(os.environ.get("WUJI_PORT", "8080"))
 
@@ -67,7 +93,9 @@ def _serve(cfg) -> None:
     api_client = httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT)
     api = MlflowApi(api_client)
     tagger = Tagger(api, ExperimentLookup(api))
-    app = create_app(upstream, tagger, mlflow_health=api.health)
+    app = create_app(
+        upstream, tagger, mlflow_health=api.health, tokens=tokens, admin_token=admin_token
+    )
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
@@ -96,6 +124,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         cfg = config_mod.load(args.config)
+        if args.command == "serve":
+            # Checked before touching MLflow, so a bad setup fails fast.
+            admin_token = _admin_token()
+            tokens = _token_store()
         plan = asyncio.run(_reconcile_with_retry(cfg, dry_run=args.dry_run))
     except (config_mod.ConfigError, ReconcileError) as e:
         log.error("%s", e)
@@ -114,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             print("MLflow already matches config")
         return 0
 
-    _serve(cfg)
+    _serve(cfg, tokens, admin_token)
     return 0
 
 
