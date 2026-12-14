@@ -53,6 +53,10 @@ MULTICA_TOKEN = E.get("MULTICA_TOKEN", "")
 FORGEJO_URL = E.get("FORGEJO_URL", "").rstrip("/")
 FORGEJO_ADMIN_TOKEN = E.get("FORGEJO_ADMIN_TOKEN", "")
 FORGEJO_SSH_PORT = E.get("FORGEJO_SSH_PORT", "22")
+# Wuji: the rookery requests a token per agent and passes it into the container.
+WUJI_URL = E.get("WUJI_URL", "").rstrip("/")
+WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
+CLAUDE_SUBSCRIPTION_TOKEN = E.get("CLAUDE_SUBSCRIPTION_TOKEN", "")
 IMAGES_DIR = Path(__file__).parent / "images"
 IMAGE = f"{PREFIX}/agent:latest"  # one image for every agent: claude, codex, opencode, multica
 LABEL = f"{PREFIX}.managed"
@@ -62,7 +66,7 @@ CAP_DROP = ["NET_RAW", "MKNOD", "AUDIT_WRITE"]
 ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 # The second group is set by AgentHost itself (see run()).
 ENV_DENY = re.compile(r"^(LD_|DOCKER_|AGENTHOST_|PATH$|HOME$|USER$"
-                      r"|MULTICA_TOKEN$|MULTICA_SERVER_URL$|FORGEJO_|GIT_EMAIL$)")
+                      r"|MULTICA_TOKEN$|MULTICA_SERVER_URL$|FORGEJO_|GIT_EMAIL$|WUJI_TOKEN$|WUJI_URL$)")
 # `env` is shown on the agent page and returned by the API, so names that look like credentials
 # must go in `secrets` instead.
 SECRET_NAME = re.compile(r"(_KEY|_TOKEN|_SECRET)$|PASSWORD")
@@ -71,7 +75,7 @@ log = logging.getLogger("agenthost")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 dk = docker.from_env()
 lock = threading.RLock()  # serialises every mutation of state and containers
-# name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None, "last_error": str | None}
+# name -> {"spec": {...}, "secrets": {...}, "forgejo": {...} | None, "wuji": {...} | None, "last_error": str | None}
 state: dict[str, dict] = {}
 
 
@@ -113,6 +117,7 @@ def load():
     for a in state.values():  # drop fields of older versions (runtime, provider_url, model)
         a["spec"] = {k: v for k, v in a["spec"].items() if k in Spec.model_fields}
         a.setdefault("forgejo", None)
+        a.setdefault("wuji", None)
 
 
 def save():
@@ -131,7 +136,9 @@ def get(name: str) -> dict:
 
 
 def redact(text: str, a: dict) -> str:
-    for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"), MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN]:
+    for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"),
+              (a.get("wuji") or {}).get("token"), MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN,
+              WUJI_ADMIN_TOKEN, CLAUDE_SUBSCRIPTION_TOKEN]:
         if v:
             text = text.replace(v, "[REDACTED]")
     return text
@@ -180,6 +187,20 @@ def forgejo_account(n: str) -> dict:
     return {"user": user, "email": email, "token": token}
 
 
+def wuji_token(n: str) -> dict:
+    """Request a wuji token for agent `n` from the wuji token API."""
+    user = f"{PREFIX}-{n}"
+    req = urllib.request.Request(
+        f"{WUJI_URL}/tokens", method="POST",
+        data=json.dumps({"name": user}).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {WUJI_ADMIN_TOKEN}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        resp = json.loads(r.read())
+    if "token" not in resp:
+        raise ValueError(f"wuji token response missing 'token': {resp}")
+    return {"token": resp["token"]}
+
+
 # --- Docker ------------------------------------------------------------------
 def cname(n): return f"{PREFIX}-{n}"
 def vname(n): return f"{PREFIX}-{n}-home"
@@ -214,13 +235,17 @@ def run(n: str):
     stop/start and service restarts. The home volume lives as long as the agent.
     """
     a = state[n]
-    spec, fj = a["spec"], a.get("forgejo")
+    spec, fj, wj = a["spec"], a.get("forgejo"), a.get("wuji")
     env = {**spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
     if MULTICA_TOKEN:
         env |= {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": MULTICA_TOKEN}
     if fj:
         env |= {"FORGEJO_URL": FORGEJO_URL, "FORGEJO_SSH_PORT": FORGEJO_SSH_PORT, "FORGEJO_USER": fj["user"],
                 "FORGEJO_TOKEN": fj["token"], "GIT_EMAIL": fj["email"]}
+    if wj:
+        env |= {"WUJI_URL": WUJI_URL, "WUJI_TOKEN": wj["token"]}
+    if CLAUDE_SUBSCRIPTION_TOKEN:
+        env |= {"CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_SUBSCRIPTION_TOKEN}
     img = build()
     mem = f"{spec['memory_mb']}m"
     config = hashlib.sha256(json.dumps([env, img.id, mem, spec["cpus"], PIDS_LIMIT, NETWORK, CAP_DROP],
@@ -244,11 +269,13 @@ def run(n: str):
 
 
 def provision(n: str, action: str):
-    """Ensure the agent's Forgejo account, then `run(n)`. Raises 502 with a redacted error on failure."""
+    """Ensure the agent's Forgejo account and wuji token, then `run(n)`. Raises 502 with a redacted error on failure."""
     a = state[n]
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
             a["forgejo"] = forgejo_account(n)
+        if WUJI_URL and WUJI_ADMIN_TOKEN and not a.get("wuji"):
+            a["wuji"] = wuji_token(n)
         run(n)
         a["last_error"] = None
     except urllib.error.HTTPError as e:
@@ -346,7 +373,7 @@ def create_agent(spec: Spec):
         check_capacity(spec)
         data = spec.model_dump(mode="json")
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
-                            "secrets": data["secrets"], "forgejo": None, "last_error": None}
+                            "secrets": data["secrets"], "forgejo": None, "wuji": None, "last_error": None}
         save()
         provision(spec.name, "create")
         return view(spec.name)
