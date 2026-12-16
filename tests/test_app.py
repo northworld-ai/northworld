@@ -296,6 +296,44 @@ def test_wuji_spec_allowed():
     ah.Spec(name="x", wuji="claude", env={"ANTHROPIC_MODEL": "praxis-claude-opus"})
 
 
+def test_set_wuji_mode(client, fake_wuji):
+    """POST /agents/{name}/wuji toggles wuji on and off for an existing agent."""
+    r = client.post("/agents", json=spec("w8"), headers=H)
+    assert r.status_code == 201
+    assert ah.state["w8"]["spec"].get("wuji") is None
+
+    # Enable wuji (opencode)
+    r = client.post("/agents/w8/wuji", data={"mode": "opencode"}, headers=H)
+    assert r.status_code == 200
+    assert ah.state["w8"]["spec"]["wuji"] == "opencode"
+    assert ah.state["w8"]["wuji"] is not None  # token was issued
+
+    # Disable wuji
+    r = client.post("/agents/w8/wuji", data={"mode": ""}, headers=H)
+    assert r.status_code == 200
+    assert ah.state["w8"]["spec"].get("wuji") is None
+    assert ah.state["w8"]["wuji"] is None  # token was revoked
+
+    client.delete("/agents/w8", headers=H)
+
+
+def test_set_wuji_claude_needs_login(client, fake_wuji, monkeypatch):
+    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "")
+    r = client.post("/agents", json=spec("w9"), headers=H)
+    assert r.status_code == 201
+    r = client.post("/agents/w9/wuji", data={"mode": "claude"}, headers=H)
+    assert r.status_code == 422 and "CLAUDE_CODE_OAUTH_TOKEN" in r.text
+    client.delete("/agents/w9", headers=H)
+
+
+def test_set_wuji_invalid_mode(client, fake_wuji):
+    r = client.post("/agents", json=spec("w10"), headers=H)
+    assert r.status_code == 201
+    r = client.post("/agents/w10/wuji", data={"mode": "codex"}, headers=H)
+    assert r.status_code == 422 and "mode must be" in r.text
+    client.delete("/agents/w10", headers=H)
+
+
 # --- Browser UI ---------------------------------------------------------------
 def test_ui_auth(client):
     ui = TestClient(ah.app, base_url="https://testserver")
