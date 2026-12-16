@@ -32,7 +32,7 @@ Without `MULTICA_TOKEN` the container just idles, so you can `docker exec` in.
 - **Every agent** gets `WUJI_URL` (`WUJI_AGENT_URL`), `WUJI_TOKEN` and `WUJI_OPENCODE_MODELS`. `entrypoint.sh` writes an OpenCode provider `wuji` into `~/.config/opencode/opencode.json` (base URL `$WUJI_URL/gateway/openai/v1`, the token as the API key, `X-Multica-Agent` and `X-Multica-Run-Id` headers). The file reads both values from the environment, so it holds no secret. It goes there, not in `OPENCODE_CONFIG_CONTENT`, because the Multica daemon sets that variable itself. It only manages that file while it starts with its marker line, so a file you wrote yourself is never touched.
 - **Claude Code** in every agent is configured too: `ANTHROPIC_BASE_URL=$WUJI_URL/gateway/anthropic`, `ANTHROPIC_CUSTOM_HEADERS` (`X-Wuji-Token`, `X-Multica-Agent`), default models `praxis-claude-sonnet`/`praxis-claude-opus`, and, when set in AgentHost's `.env`, the Claude subscription login `CLAUDE_CODE_OAUTH_TOKEN`. Without it, Claude Code can't make calls but OpenCode still works. There is no API key: MLflow cannot hold a subscription login, so the container sends it and MLflow forwards it unchanged. The login is never shown in the UI or API. The agent's env may override the model variables but not the others.
 - **Model names are MLflow endpoint names.** In Multica, set a Claude Code agent's model to `praxis-claude-sonnet` / `praxis-claude-opus` (or leave it empty), and an OpenCode agent's to `wuji/praxis-xl` etc. A vendor name like `claude-opus-5-5` has no endpoint and fails.
-- **Networking.** Agents reach wuji on the agents' network. AgentHost reaches wuji's token API on a private network, `agenthost-wuji` (`WUJI_CONTROL_NETWORK`), which wuji's compose joins; AgentHost does not join the agents' network, so agents can't reach its API.
+- **Networking.** Agents reach wuji on the agents' network. AgentHost reaches wuji's token API on the control plane, `agenthost-control` (`WUJI_CONTROL_NETWORK`), which wuji's compose also joins; AgentHost does not join the agents' network, so agents can't reach its API.
 - **Changing the login** in `.env` takes effect on each agent's next start or restart (its container is recreated with the new value).
 
 Which model an agent uses is otherwise chosen in Multica.
@@ -97,6 +97,13 @@ To work inside an agent, SSH to the host and run `docker exec -it agenthost-<nam
 ```sh
 cp .env.example .env          # set AGENTHOST_TOKEN (openssl rand -hex 32), limits, MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN
 docker compose up -d --build  # first start builds the agent image (a few minutes)
+```
+
+wuji deploys from its own repo and joins both networks. Start it **after** this compose,
+which creates the `agenthost-control` network (the rookery creates the agents' network):
+
+```sh
+cd ../wuji && docker compose up -d --build
 ```
 
 After editing `.env`, run `docker compose up -d` again. `docker compose restart` keeps the old environment, so changed limits would not take effect. The effective limits are logged at startup (`docker compose logs agenthost | grep limits:`).
