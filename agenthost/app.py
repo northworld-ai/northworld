@@ -8,10 +8,10 @@ Everything an auditor needs is in this file, images/ and .env:
   * Secrets are stored in the state file (mode 0600) and never returned or logged.
   * Each agent gets its own Forgejo user (`agenthost-<name>`), created here with
     the admin token. The admin token never enters an agent container.
-  * Agents that use wuji (the model proxy in front of MLflow) get their own wuji
-    token, issued here with wuji's admin token and revoked when the agent is
-    deleted. Claude Code agents on wuji also get the Claude subscription login
-    from .env. Neither admin token enters an agent container.
+  * Every agent's model calls go through wuji (the model proxy in front of
+    MLflow). Each agent gets its own wuji token, issued here with wuji's admin
+    token and revoked when the agent is deleted, plus the Claude subscription
+    login from .env for Claude Code. Neither admin token enters an agent container.
 """
 import base64
 import hashlib
@@ -28,11 +28,10 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
 
 import docker
 from docker.errors import DockerException, ImageNotFound, NotFound
-from fastapi import Depends, FastAPI, Form, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -65,7 +64,7 @@ WUJI_AGENT_URL = E.get("WUJI_AGENT_URL", WUJI_URL).rstrip("/")
 WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
 # MLflow endpoint names opencode may use through wuji; the first is the default model.
 WUJI_OPENCODE_MODELS = E.get("WUJI_OPENCODE_MODELS", "praxis-xl,praxis-large,praxis-fast,praxis-small")
-# The Claude subscription login (`claude setup-token`) given to Claude Code agents that use wuji.
+# The Claude subscription login (`claude setup-token`) given to every agent's Claude Code.
 # There is no API key: MLflow cannot hold this login, so each Claude Code container sends it itself.
 CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
 # Claude Code's model names must be MLflow endpoint names. The agent's env may override these defaults.
@@ -73,7 +72,7 @@ WUJI_CLAUDE_MODELS = {"ANTHROPIC_MODEL": "praxis-claude-sonnet",
                       "ANTHROPIC_DEFAULT_OPUS_MODEL": "praxis-claude-opus",
                       "ANTHROPIC_DEFAULT_SONNET_MODEL": "praxis-claude-sonnet",
                       "ANTHROPIC_DEFAULT_HAIKU_MODEL": "praxis-claude-sonnet"}
-# Set by AgentHost for Claude Code agents on wuji, so an agent's own env/secrets may not set them.
+# Set by AgentHost for Claude Code, so an agent's own env/secrets may not set them.
 WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
                      "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 IMAGES_DIR = Path(__file__).parent / "images"
@@ -253,15 +252,14 @@ def wuji_revoke(n: str, a: dict):
 
 
 def wuji_env(n: str, a: dict) -> dict:
-    """Environment for an agent on wuji: its address and token, plus Claude Code's settings for "claude".
+    """Environment that sends every runtime's model calls through wuji: its address and token for opencode,
+    and Claude Code's base URL, token header and subscription login.
 
     opencode is configured by entrypoint.sh (a provider in its global config that reads WUJI_URL and
     WUJI_TOKEN), because the Multica daemon sets OPENCODE_CONFIG_CONTENT itself. The token is sent as
     X-Wuji-Token, and wuji strips it before forwarding. X-Multica-Agent labels each call's trace in MLflow.
     """
-    mode, t = a["spec"].get("wuji"), a.get("wuji")
-    if not mode:
-        return {}
+    t = a.get("wuji")
     if not wuji_configured() or not t:
         raise ValueError("wuji is not configured: set WUJI_URL and WUJI_ADMIN_TOKEN in .env")
     env = {"WUJI_URL": WUJI_AGENT_URL, "WUJI_TOKEN": t["token"], "WUJI_OPENCODE_MODELS": WUJI_OPENCODE_MODELS}
@@ -349,7 +347,7 @@ def provision(n: str, action: str):
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
             a["forgejo"] = forgejo_account(n)
-        if wuji_configured() and not a.get("wuji"):
+        if not a.get("wuji"):  # wuji is the only way agents reach a model; wuji_token says if it isn't set up
             a["wuji"] = wuji_token(n)
             save()  # wuji shows the token once: keep it even if starting the container fails
         run(n)
@@ -379,7 +377,7 @@ def usage(c) -> dict | None:
 def view(n: str) -> dict:
     a = state[n]
     c = container(n)
-    return {**a["spec"], "secrets": sorted(a["secrets"]),
+    return {**a["spec"], "secrets": sorted(a["secrets"]), "wuji": bool(a.get("wuji")),
             "forgejo_user": (a.get("forgejo") or {}).get("user"),
             "last_error": a["last_error"], "status": c.status if c else "missing",
             "usage": usage(c) if c and c.status == "running" else None}
@@ -448,6 +446,8 @@ def create_agent(spec: Spec):
         if spec.name in state:
             raise HTTPException(409, "agent already exists")
         check_capacity(spec)
+        if not wuji_configured():
+            raise HTTPException(422, "wuji is not configured on this AgentHost: set WUJI_URL and WUJI_ADMIN_TOKEN")
         data = spec.model_dump(mode="json")
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
                             "secrets": data["secrets"], "forgejo": None, "wuji": None, "last_error": None}
@@ -487,26 +487,6 @@ def stop_agent(name: str):
         if c := container(name):
             c.stop(timeout=10)
         audit("stop", name)
-        return view(name)
-
-
-@app.post("/agents/{name}/wuji")
-def set_wuji(name: str, mode: str = Form(default="")):
-    """Enable or disable wuji for an existing agent. The container is recreated on its next start/restart."""
-    with lock:
-        a = get(name)
-        if mode and mode not in ("claude", "opencode"):
-            raise HTTPException(422, "mode must be claude or opencode")
-        if mode and not wuji_configured():
-            raise HTTPException(422, "wuji is not configured: set WUJI_URL and WUJI_ADMIN_TOKEN")
-        if mode == "claude" and not CLAUDE_CODE_OAUTH_TOKEN:
-            raise HTTPException(422, "CLAUDE_CODE_OAUTH_TOKEN is not set")
-        # Revoke old token if disabling or switching away from wuji
-        if a["spec"].get("wuji") and a.get("wuji"):
-            wuji_revoke(name, a)
-            a["wuji"] = None
-        a["spec"]["wuji"] = mode or None
-        save()
         return view(name)
 
 
