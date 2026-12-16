@@ -159,11 +159,15 @@ Stale `praxis-*` endpoints not in the config are reported, not deleted, unless
 docker compose up -d --build
 ```
 
-`.env` needs `WUJI_ADMIN_TOKEN` and `OLLAMA_API_KEY`. `compose.yml` publishes no ports: `wuji`
-is reachable only by containers on the same Docker network as the agents (set
-`WUJI_AGENT_NETWORK` to the rookery's network name). If the rookery itself runs on the host
-rather than on that network, uncomment the loopback-only `ports:` entry so it can reach
-`/tokens`.
+`.env` needs `WUJI_ADMIN_TOKEN` and `OLLAMA_API_KEY`. `compose.yml` publishes no ports:
+`wuji` is reached by container name on two networks — `agents` (`WUJI_AGENT_NETWORK`,
+default `agenthost`) for agent model calls, and `control` (`WUJI_CONTROL_NETWORK`,
+default `agenthost-control`) for the rookery's token API. Both are external: start the
+rookery's compose first — it creates `control`, and the rookery creates `agents` once it
+is up.
+
+If the rookery runs on the host instead of in a container, it cannot join `control`:
+uncomment the loopback-only `ports:` entry and set `WUJI_URL=http://127.0.0.1:18080`.
 
 ## Development
 
