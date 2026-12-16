@@ -8,8 +8,7 @@
 #                                        this agent's own Forgejo account (optional)
 #   MULTICA_SERVER_URL MULTICA_TOKEN     where to register the daemon (optional)
 #   OLLAMA_API_KEY ANTHROPIC_MODEL       from the agent's own env/secrets: Ollama Cloud for Codex (optional)
-#   WUJI_URL WUJI_TOKEN WUJI_OPENCODE_MODELS
-#                                        this agent's own wuji token: OpenCode through wuji (optional)
+#   WUJI_URL WUJI_TOKEN                  this agent's own wuji token: OpenCode through wuji (optional)
 set -euo pipefail
 log() { echo "[agenthost] $*"; }
 name=${AGENTHOST_NAME:?}
@@ -69,24 +68,33 @@ fi
 #    needs a provider, and the Multica daemon sets OPENCODE_CONFIG_CONTENT itself, so it goes in
 #    OpenCode's global config, which OpenCode merges with the daemon's. The file holds no secret: it
 #    reads WUJI_URL and WUJI_TOKEN from the environment. Same ownership rule as the Codex file above.
+#    The models are whatever wuji serves (GET /gateway/openai/v1/models), so nothing here names a
+#    model; the first one wuji lists is the default. If wuji can't be asked, a file written on an
+#    earlier boot is kept as it is.
 oc_cfg=~/.config/opencode/opencode.json
 oc_marker="// Managed by AgentHost (wuji). Delete this line to edit this file yourself."
 if [ -n "${WUJI_TOKEN:-}" ]; then
   if [ ! -e "$oc_cfg" ] || [ "$(head -n1 "$oc_cfg")" = "$oc_marker" ]; then
-    mkdir -p ~/.config/opencode
-    {
-      echo "$oc_marker"
-      jq -n --arg models "${WUJI_OPENCODE_MODELS:-}" '
-        ($models | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(test("^[A-Za-z0-9][A-Za-z0-9._:-]*$")))) as $m
-        | (if $m == [] then ["praxis-xl"] else $m end) as $m
-        | {"$schema": "https://opencode.ai/config.json",
+    if models=$(curl -fsS -m 10 --retry 3 --retry-connrefused --retry-delay 2 \
+                  -H "X-Wuji-Token: $WUJI_TOKEN" "${WUJI_URL%/}/gateway/openai/v1/models" \
+                | jq -ce '[.data[].id | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._:/-]*$"))]'); then
+      mkdir -p ~/.config/opencode
+      {
+        echo "$oc_marker"
+        jq -n --argjson m "$models" '
+          {"$schema": "https://opencode.ai/config.json",
            provider: {wuji: {npm: "@ai-sdk/openai-compatible", name: "wuji (MLflow)",
              options: {baseURL: "{env:WUJI_URL}/gateway/openai/v1", apiKey: "{env:WUJI_TOKEN}",
                        headers: {"X-Multica-Agent": "{env:AGENTHOST_NAME}", "X-Multica-Run-Id": "{env:MULTICA_TASK_ID}"}},
-             models: ($m | map({key: ., value: {}}) | from_entries)}},
-           model: ("wuji/" + $m[0]),
-           small_model: ("wuji/" + (if ($m | index("praxis-small")) then "praxis-small" else $m[0] end))}'
-    } > "$oc_cfg.tmp" && mv "$oc_cfg.tmp" "$oc_cfg"
+             models: ($m | map({key: ., value: {}}) | from_entries)}}}
+          + (if $m == [] then {} else {model: ("wuji/" + $m[0])} end)'
+      } > "$oc_cfg.tmp" && mv "$oc_cfg.tmp" "$oc_cfg"
+      log "OpenCode: $(jq length <<<"$models") models from wuji"
+    elif [ -e "$oc_cfg" ]; then
+      log "WARNING: could not list models from wuji at $WUJI_URL; keeping OpenCode's model list from an earlier start"
+    else
+      log "WARNING: could not list models from wuji at $WUJI_URL; OpenCode is not configured for wuji until the next start"
+    fi
   else
     log "WARNING: $oc_cfg is not managed by AgentHost; OpenCode is not configured for wuji"
   fi

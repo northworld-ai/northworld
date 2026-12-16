@@ -238,7 +238,9 @@ def test_wuji_token_per_agent(client, fake_wuji):
     assert env["WUJI_URL"] == "http://wuji:8080" and env["WUJI_TOKEN"] == "wuji_secret_id1"
     assert env["ANTHROPIC_BASE_URL"] == "http://wuji:8080/gateway/anthropic"
     assert env["ANTHROPIC_CUSTOM_HEADERS"] == "X-Wuji-Token: wuji_secret_id1\nX-Multica-Agent: w1"
-    assert env["ANTHROPIC_MODEL"] == "praxis-claude-sonnet" and env["WUJI_OPENCODE_MODELS"]
+    # No model names: Claude Code's own defaults work, and opencode asks wuji (entrypoint.sh).
+    assert not any(k.startswith("ANTHROPIC_") and k.endswith("_MODEL") for k in env)
+    assert "WUJI_OPENCODE_MODELS" not in env
     assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-rookery-login"
     assert not any("wuji-admin-token" in v for v in env.values())  # the admin token never reaches an agent
     assert "wuji_secret" not in client.get("/agents", headers=H).text
@@ -398,6 +400,11 @@ def run_entrypoint(home: Path, **env) -> str:
     stub.mkdir(exist_ok=True)
     (stub / "sleep").write_text("#!/bin/sh\nexit 0\n")
     (stub / "sleep").chmod(0o755)
+    # wuji's model list: FAKE_WUJI_MODELS is the response body; unset means wuji is unreachable.
+    # The arguments are recorded, so tests can check what was asked for.
+    (stub / "curl").write_text('#!/bin/sh\necho "$@" >> "$HOME/../curl-args"\n'
+                               '[ -n "$FAKE_WUJI_MODELS" ] || exit 7\nprintf %s "$FAKE_WUJI_MODELS"\n')
+    (stub / "curl").chmod(0o755)
     script = Path(ah.__file__).parent / "images" / "entrypoint.sh"
     return subprocess.run(["bash", str(script)], env={"HOME": str(home), "AGENTHOST_NAME": "t",
                                                       "PATH": f"{stub}:/usr/bin:/bin", **env},
@@ -429,8 +436,13 @@ def test_entrypoint_opencode_wuji_config(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     cfg = home / ".config" / "opencode" / "opencode.json"
-    run_entrypoint(home, WUJI_URL="http://wuji:8080", WUJI_TOKEN="wuji_tok",
-                   WUJI_OPENCODE_MODELS=" praxis-large, praxis-small ,bad name,")
+    listing = {"object": "list", "data": [{"id": "praxis-xl"}, {"id": "glm-5.3"}, {"id": "gpt-oss:20b"},
+                                          {"id": "bad name"}, {"id": 7}]}
+    out = run_entrypoint(home, WUJI_URL="http://wuji:8080/", WUJI_TOKEN="wuji_tok",
+                         FAKE_WUJI_MODELS=json.dumps(listing))
+    assert "3 models from wuji" in out
+    args = (tmp_path / "curl-args").read_text()
+    assert "http://wuji:8080/gateway/openai/v1/models" in args and "X-Wuji-Token: wuji_tok" in args
     lines = cfg.read_text().splitlines()
     assert lines[0].startswith("// Managed by AgentHost")
     c = json.loads("\n".join(lines[1:]))
@@ -438,10 +450,18 @@ def test_entrypoint_opencode_wuji_config(tmp_path):
     p = c["provider"]["wuji"]
     assert p["options"]["baseURL"] == "{env:WUJI_URL}/gateway/openai/v1" and p["options"]["apiKey"] == "{env:WUJI_TOKEN}"
     assert p["options"]["headers"]["X-Multica-Agent"] == "{env:AGENTHOST_NAME}"
-    assert list(p["models"]) == ["praxis-large", "praxis-small"]
-    assert c["model"] == "wuji/praxis-large" and c["small_model"] == "wuji/praxis-small"
+    assert list(p["models"]) == ["praxis-xl", "glm-5.3", "gpt-oss:20b"]  # wuji's list, in its order
+    assert c["model"] == "wuji/praxis-xl" and "small_model" not in c
+    # wuji unreachable on a later start: the list from before is kept
+    before = cfg.read_text()
+    assert "keeping OpenCode's model list" in run_entrypoint(home, WUJI_URL="http://wuji:8080", WUJI_TOKEN="wuji_tok")
+    assert cfg.read_text() == before
     run_entrypoint(home)  # no token any more: our file is removed
     assert not cfg.exists()
+    # unreachable on first start: nothing written, and the start goes on
+    assert "not configured for wuji until the next start" in run_entrypoint(home, WUJI_URL="http://x", WUJI_TOKEN="t")
+    assert not cfg.exists()
+    cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text("{}")  # a config the user wrote is never touched
-    assert "not managed by AgentHost" in run_entrypoint(home, WUJI_TOKEN="wuji_tok")
+    assert "not managed by AgentHost" in run_entrypoint(home, WUJI_TOKEN="wuji_tok", FAKE_WUJI_MODELS="{}")
     assert cfg.read_text() == "{}"

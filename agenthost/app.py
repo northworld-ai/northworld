@@ -62,16 +62,9 @@ FORGEJO_SSH_PORT = E.get("FORGEJO_SSH_PORT", "22")
 WUJI_URL = E.get("WUJI_URL", "").rstrip("/")
 WUJI_AGENT_URL = E.get("WUJI_AGENT_URL", WUJI_URL).rstrip("/")
 WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
-# MLflow endpoint names opencode may use through wuji; the first is the default model.
-WUJI_OPENCODE_MODELS = E.get("WUJI_OPENCODE_MODELS", "praxis-xl,praxis-large,praxis-fast,praxis-small")
 # The Claude subscription login (`claude setup-token`) given to every agent's Claude Code.
 # There is no API key: MLflow cannot hold this login, so each Claude Code container sends it itself.
 CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
-# Claude Code's model names must be MLflow endpoint names. The agent's env may override these defaults.
-WUJI_CLAUDE_MODELS = {"ANTHROPIC_MODEL": "praxis-claude-sonnet",
-                      "ANTHROPIC_DEFAULT_OPUS_MODEL": "praxis-claude-opus",
-                      "ANTHROPIC_DEFAULT_SONNET_MODEL": "praxis-claude-sonnet",
-                      "ANTHROPIC_DEFAULT_HAIKU_MODEL": "praxis-claude-sonnet"}
 # Set by AgentHost for Claude Code, so an agent's own env/secrets may not set them.
 WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
                      "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
@@ -262,7 +255,7 @@ def wuji_env(n: str, a: dict) -> dict:
     t = a.get("wuji")
     if not wuji_configured() or not t:
         raise ValueError("wuji is not configured: set WUJI_URL and WUJI_ADMIN_TOKEN in .env")
-    env = {"WUJI_URL": WUJI_AGENT_URL, "WUJI_TOKEN": t["token"], "WUJI_OPENCODE_MODELS": WUJI_OPENCODE_MODELS}
+    env = {"WUJI_URL": WUJI_AGENT_URL, "WUJI_TOKEN": t["token"]}
     if CLAUDE_CODE_OAUTH_TOKEN:
         env |= {"CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_CODE_OAUTH_TOKEN}
     env |= {"ANTHROPIC_BASE_URL": f"{WUJI_AGENT_URL}/gateway/anthropic",
@@ -274,8 +267,7 @@ def container_env(n: str) -> dict:
     """Everything an agent's container gets. AgentHost's own variables come last and win."""
     a = state[n]
     spec, fj = a["spec"], a.get("forgejo")
-    env = {**WUJI_CLAUDE_MODELS,
-           **spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
+    env = {**spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
     if MULTICA_TOKEN:
         env |= {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": MULTICA_TOKEN}
     if fj:
