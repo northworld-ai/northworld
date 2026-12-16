@@ -208,8 +208,9 @@ class FakeWuji(BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def fake_wuji(monkeypatch):
+    """wuji is required, so every test runs against a fake one. Tests that need it unset monkeypatch it away."""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeWuji)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     FakeWuji.tokens.clear()
@@ -236,7 +237,8 @@ def test_wuji_token_per_agent(client, fake_wuji):
     env = container_env_of("w1")
     assert env["WUJI_URL"] == "http://wuji:8080" and env["WUJI_TOKEN"] == "wuji_secret_id1"
     assert env["ANTHROPIC_BASE_URL"] == "http://wuji:8080/gateway/anthropic"
-    assert "X-Wuji-Token" in env["ANTHROPIC_CUSTOM_HEADERS"]
+    assert env["ANTHROPIC_CUSTOM_HEADERS"] == "X-Wuji-Token: wuji_secret_id1\nX-Multica-Agent: w1"
+    assert env["ANTHROPIC_MODEL"] == "praxis-claude-sonnet" and env["WUJI_OPENCODE_MODELS"]
     assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-rookery-login"
     assert not any("wuji-admin-token" in v for v in env.values())  # the admin token never reaches an agent
     assert "wuji_secret" not in client.get("/agents", headers=H).text
@@ -274,29 +276,7 @@ def test_wuji_spec_refused(bad):
 
 
 def test_wuji_spec_allowed():
-    ah.Spec(name="x", env={"ANTHROPIC_BASE_URL": "x"})
     ah.Spec(name="x", env={"ANTHROPIC_MODEL": "praxis-claude-opus"})
-
-
-def test_set_wuji_mode(client, fake_wuji):
-    """POST /agents/{name}/wuji toggles wuji on and off for an existing agent."""
-    r = client.post("/agents", json=spec("w8"), headers=H)
-    assert r.status_code == 201
-    assert ah.state["w8"]["spec"].get("wuji") is None
-
-    # Enable wuji (opencode)
-    r = client.post("/agents/w8/wuji", data={"mode": "opencode"}, headers=H)
-    assert r.status_code == 200
-    assert ah.state["w8"]["spec"]["wuji"] == "opencode"
-    assert ah.state["w8"]["wuji"] is not None  # token was issued
-
-    # Disable wuji
-    r = client.post("/agents/w8/wuji", data={"mode": ""}, headers=H)
-    assert r.status_code == 200
-    assert ah.state["w8"]["spec"].get("wuji") is None
-    assert ah.state["w8"]["wuji"] is None  # token was revoked
-
-    client.delete("/agents/w8", headers=H)
 
 
 # --- Browser UI ---------------------------------------------------------------
@@ -364,94 +344,29 @@ def test_ui_lifecycle(client):
     assert ui.post("/ui/logout", follow_redirects=False).headers["location"] == "/ui/login"
 
 
-# --- Provider presets -----------------------------------------------------------
 from agenthost import web  # noqa: E402
-
-OAT = "sk-ant-oat01-" + "a" * 40
-API = "sk-ant-api03-" + "b" * 40
-OLLAMA = "0123456789abcdef0123456789abcdef.ABCDEFGHIJKLMNOPQRSTUVWX"
-
-
-@pytest.mark.parametrize("form,env,secrets", [
-    ({"provider": "claude", "claude_auth": "oauth", "claude_key": OAT}, {}, {"CLAUDE_CODE_OAUTH_TOKEN": OAT}),
-    ({"provider": "claude", "claude_auth": "api", "claude_key": API}, {}, {"ANTHROPIC_API_KEY": API}),
-    # Surrounding whitespace and a token wrapped over two lines are cleaned up.
-    ({"provider": "claude", "claude_key": f"  {OAT[:20]}\n{OAT[20:]}\r\n"}, {}, {"CLAUDE_CODE_OAUTH_TOKEN": OAT}),
-    ({"provider": "ollama", "ollama_key": f" {OLLAMA}\n"}, {"ANTHROPIC_BASE_URL": "https://ollama.com"},
-     {"OLLAMA_API_KEY": OLLAMA, "ANTHROPIC_AUTH_TOKEN": OLLAMA}),
-    ({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": " glm-5.3 "},
-     {"ANTHROPIC_BASE_URL": "https://ollama.com", "ANTHROPIC_MODEL": "glm-5.3", "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.3",
-      "ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.3", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-5.3"},
-     {"OLLAMA_API_KEY": OLLAMA, "ANTHROPIC_AUTH_TOKEN": OLLAMA}),
-    ({"provider": "manual", "env": "FOO=bar", "secrets": "MY_TOKEN=x"}, {"FOO": "bar"}, {"MY_TOKEN": "x"}),
-    ({"env": "FOO=bar"}, {"FOO": "bar"}, {}),  # no provider field (old form, scripts): Manual
-])
-def test_preset_mapping(form, env, secrets):
-    assert web.preset_env(form) == (env, secrets)
-    ah.Spec(name="x", env=env, secrets=secrets)  # always a valid Spec
-
-
-def test_preset_owns_its_variables():
-    """Leftovers from another provider's panel are ignored, so a stale base URL can't redirect a Claude agent."""
-    form = {"provider": "claude", "claude_key": OAT, "env": "ANTHROPIC_BASE_URL=https://ollama.com",
-            "secrets": "OLLAMA_API_KEY=x", "ollama_key": OLLAMA, "ollama_model": "glm-5.3"}
-    assert web.preset_env(form) == ({}, {"CLAUDE_CODE_OAUTH_TOKEN": OAT})
-    form |= {"provider": "ollama", "claude_key": OAT}
-    assert set(web.preset_env(form)[0]) == {"ANTHROPIC_BASE_URL", *web.OLLAMA_MODEL_VARS}
-
-
-@pytest.mark.parametrize("form,msg", [
-    ({"provider": "claude", "claude_auth": "oauth", "claude_key": API}, "looks like a Claude api key"),
-    ({"provider": "claude", "claude_auth": "api", "claude_key": OAT}, "looks like a Claude subscription token"),
-    ({"provider": "claude", "claude_auth": "oauth", "claude_key": "hello"}, "should start with sk-ant-oat"),
-    ({"provider": "claude", "claude_auth": "api", "claude_key": "sk-proj-123"}, "should start with sk-ant-api"),
-    ({"provider": "claude", "claude_key": " \n\t "}, "paste a key"),
-    ({"provider": "claude", "claude_auth": "other", "claude_key": OAT}, "choose an auth type"),
-    ({"provider": "ollama", "ollama_key": ""}, "paste a key"),
-    ({"provider": "ollama", "ollama_key": API}, "not an Ollama API key"),
-    ({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": 'x"\ny'}, "Default model"),
-    ({"provider": "nope"}, "choose a provider"),
-])
-def test_preset_validation(form, msg):
-    with pytest.raises(ValueError, match=msg):
-        web.preset_env(form)
 
 
 @pytest.mark.parametrize("name", ["OPENAI_API_KEY", "GH_TOKEN", "AWS_SECRET", "DB_PASSWORD", "PASSWORD_FILE"])
 def test_secret_names_refused_in_env(client, name):
-    with pytest.raises(ValueError, match="Put this under Credentials"):
-        web.preset_env({"provider": "manual", "env": f"{name}=x"})
+    ui = TestClient(ah.app, base_url="https://testserver")
+    ui.post("/ui/login", data={"token": "t" * 32})
+    r = ui.post("/ui/new", data={"name": "s1", "cpus": "0.5", "memory_mb": "256", "env": f"{name}={SECRET}"})
+    assert r.status_code == 422 and "Put this under Credentials" in r.text and SECRET not in r.text
     r = client.post("/agents", json=spec(env={name: "x"}), headers=H)  # the API refuses it too
     assert r.status_code == 422 and "put it under secrets" in r.text
-    assert web.preset_env({"provider": "manual", "secrets": f"{name}=x"})[1] == {name: "x"}  # fine as a secret
+    ah.Spec(name="x", secrets={name: "x"})  # fine as a secret
 
 
 def test_secret_like_names_still_allowed_in_env():
     ah.Spec(name="x", env={"MAX_THINKING_TOKENS": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "2", "KEYBOARD": "us"})
 
 
-def test_provider_of():
-    assert web.provider_of({}, ["CLAUDE_CODE_OAUTH_TOKEN"]) == "Claude (subscription token)"
-    assert web.provider_of({}, ["ANTHROPIC_API_KEY"]) == "Claude (api key)"
-    env, secrets = web.preset_env({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": "glm-5.3"})
-    assert web.provider_of(env, sorted(secrets)) == "Ollama Cloud (glm-5.3)"
-    assert web.provider_of({"ANTHROPIC_BASE_URL": "https://ollama.com"}, sorted(web.OLLAMA_SECRETS)) == "Ollama Cloud"
-    assert web.provider_of({"FOO": "1"}, ["CLAUDE_CODE_OAUTH_TOKEN"]) == "Manual"
-    assert web.provider_of({"ANTHROPIC_BASE_URL": "https://ollama.com"}, ["OLLAMA_API_KEY"]) == "Manual"
-    assert web.provider_of({}, [], "claude") == "wuji → MLflow (Claude Code)"
-    assert web.provider_of({}, [], "opencode") == "wuji → MLflow (OpenCode)"
-
-
-def test_wuji_mode():
-    assert web.wuji_mode({"provider": "wuji"}) is True
-    assert web.wuji_mode({"provider": "claude"}) is False
-
-
 def test_ui_wuji(client, fake_wuji):
     ui = TestClient(ah.app, base_url="https://testserver")
     ui.post("/ui/login", data={"token": "t" * 32})
     page = ui.get("/ui/new").text
-    assert "wuji" in page and "not configured" not in page  # the default once configured
+    assert "wuji" in page and "not configured" not in page
     r = ui.post("/ui/new", data={"name": "pw", "cpus": "0.5", "memory_mb": "256"})
     assert "Agent created." in r.text and "wuji → MLflow" in r.text and "wuji_secret" not in r.text
     assert container_env_of("pw")["WUJI_TOKEN"].startswith("wuji_secret_")
@@ -459,37 +374,18 @@ def test_ui_wuji(client, fake_wuji):
     assert fake_wuji.calls[-1][0] == "DELETE"
 
 
-def test_ui_presets(client):
+def test_parse_kv():
+    assert web.parse_kv("A=1\n\n B = x=y\n", "Environment") == {"A": "1", "B": " x=y"}
+    with pytest.raises(ValueError, match="line 1: expected NAME=value"):
+        web.parse_kv("nope", "Environment")
+
+
+def test_ui_new_has_no_provider_choice(client):
     ui = TestClient(ah.app, base_url="https://testserver")
     ui.post("/ui/login", data={"token": "t" * 32})
     page = ui.get("/ui/new").text
-    assert 'id="provider-claude" checked' in page and 'name="claude_key" type="password"' in page
-    assert 'name="ollama_key" type="password"' in page and "<script" not in page
-    # Errors keep the chosen provider and non-secret fields, but never echo a key.
-    for form in ({"provider": "claude", "claude_auth": "oauth", "claude_key": API},
-                 {"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": "glm-5.3", "cpus": "9"},
-                 {"provider": "manual", "env": "OPENAI_API_KEY=" + SECRET, "secrets": "S=" + SECRET}):
-        r = ui.post("/ui/new", data={"name": "p1", "cpus": "0.5", "memory_mb": "256", **form})
-        assert r.status_code == 422, r.text
-        assert API not in r.text and OLLAMA not in r.text and SECRET not in r.text
-        assert f'id="provider-{form["provider"]}" checked' in r.text
-    assert "looks like a Claude api key" in ui.post("/ui/new", data={
-        "name": "p1", "cpus": "0.5", "memory_mb": "256", "provider": "claude", "claude_key": API}).text
-    # Create with each preset; the agent page names the provider and never shows a key.
-    r = ui.post("/ui/new", data={"name": "p1", "cpus": "0.5", "memory_mb": "256", "provider": "claude",
-                                 "claude_auth": "oauth", "claude_key": OAT + "\n", "env": "ANTHROPIC_BASE_URL=x"})
-    assert "Agent created." in r.text and "Claude (subscription token)" in r.text and OAT not in r.text
-    env = ah.dk.api.inspect_container("ahtest-p1")["Config"]["Env"]
-    assert f"CLAUDE_CODE_OAUTH_TOKEN={OAT}" in env and not any(e.startswith("ANTHROPIC_BASE_URL") for e in env)
-    assert ui.post("/ui/agents/p1/delete", data={"confirm": "p1"}).status_code == 200
-    r = ui.post("/ui/new", data={"name": "p2", "cpus": "0.5", "memory_mb": "256", "provider": "ollama",
-                                 "ollama_key": OLLAMA, "ollama_model": "glm-5.3"})
-    assert "Agent created." in r.text and "Ollama Cloud (glm-5.3)" in r.text and OLLAMA not in r.text
-    assert "ANTHROPIC_BASE_URL=https://ollama.com" in r.text  # non-secret env is shown, as before
-    assert OLLAMA not in ui.get("/ui/").text and OLLAMA not in client.get("/agents", headers=H).text
-    env = ah.dk.api.inspect_container("ahtest-p2")["Config"]["Env"]
-    assert f"OLLAMA_API_KEY={OLLAMA}" in env and f"ANTHROPIC_AUTH_TOKEN={OLLAMA}" in env
-    assert ui.post("/ui/agents/p2/delete", data={"confirm": "p2"}).status_code == 200
+    assert "provider" not in page.lower() and "<script" not in page
+    assert 'name="secrets"' in page
 
 
 def run_entrypoint(home: Path, **env) -> str:

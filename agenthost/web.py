@@ -27,91 +27,152 @@ SESSION_SECONDS = 8 * 3600
 KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
 ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent}
 OK = {"created": "Agent created.", "start": "Agent started.", "stop": "Agent stopped.",
-      "restart": "Agent restarted.", "delete": "Agent deleted.", "rebuild": "Image rebuilt.",
-      "wuji": "Wuji updated."}
+      "restart": "Agent restarted.", "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
 
-ui = FastAPI()
+ui = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# --- Session -----------------------------------------------------------------
 def sign(expires: int) -> str:
-    msg = expires.to_bytes(8, "big")
-    return hmac.new(KEY, msg, hashlib.sha256).hexdigest()[:16]
+    return f"{expires}.{hmac.new(KEY, str(expires).encode(), hashlib.sha256).hexdigest()}"
 
 
 def logged_in(req: Request) -> bool:
-    try:
-        s = urllib.parse.unquote(req.cookies.get(COOKIE, ""))
-        expires, sig = s.rsplit(":", 1)
-        return int(expires) > time.time() and hmac.compare_digest(sign(int(expires)), sig)
-    except (ValueError, KeyError):
-        return False
+    expires, _, _ = req.cookies.get(COOKIE, "").partition(".")
+    return expires.isdigit() and int(expires) > time.time() and \
+        hmac.compare_digest(req.cookies[COOKIE], sign(int(expires)))
 
 
+@ui.middleware("http")
 async def guard(req: Request, call_next):
-    if req.method == "POST" and (not logged_in(req) or req.headers.get("origin") not in (None, str(req.base_url)[:-1])):
-        return PlainTextResponse("Unauthorized", status_code=403)
-    return await call_next(req)
-
-
-ui.middleware("http")(guard)
+    if req.method == "POST":  # SameSite=Strict already blocks cross-site cookies; this is belt and braces
+        origin = req.headers.get("origin")
+        if origin and urllib.parse.urlsplit(origin).netloc != req.headers.get("host"):
+            return PlainTextResponse("cross-origin request refused", 403)
+    if req.url.path.removeprefix(ROOT) not in ("/login", "/style.css") and not logged_in(req):
+        return RedirectResponse(f"{ROOT}/login", 303)
+    resp = await call_next(req)
+    resp.headers.update({"Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; "
+                                                    "frame-ancestors 'none'; base-uri 'none'",
+                         # Not no-referrer: with it, browsers send `Origin: null` on our own forms.
+                         "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
+                         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+    return resp
 
 
 async def form(req: Request) -> dict[str, str]:
-    """Parse application/x-www-form-urlencoded. Empty values are kept (checkbox unchecked)."""
-    return dict((await req.form()).multi_items())
+    body = (await req.body())[:200_000].decode(errors="replace")
+    return {k: v[0] for k, v in urllib.parse.parse_qs(body, keep_blank_values=True).items()}
+
+
+def https(req: Request) -> bool:
+    return req.url.scheme == "https"
 
 
 def go(path: str, ok: str | None = None) -> RedirectResponse:
-    dest = f"{ROOT}{path}"
-    if ok:
-        dest += f"?ok={ok}"
-    return RedirectResponse(dest, status_code=303)
+    return RedirectResponse(f"{ROOT}{path}" + (f"?ok={ok}" if ok else ""), 303)
 
 
 def problem(e: Exception) -> str:
     if isinstance(e, ValidationError):
-        return "; ".join(f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in e.errors())
+        return "; ".join(f"{'.'.join(map(str, x['loc'])) or 'spec'}: {x['msg']}" for x in e.errors())
+    if isinstance(e, HTTPException):
+        return str(e.detail)
     return str(e)
 
 
+# --- Rendering ---------------------------------------------------------------
 def page(title: str, body: str, req: Request | None = None, error: str | None = None,
          refresh: str | None = None, status: int = 200) -> HTMLResponse:
-    nav = (f'<nav><a href="{ROOT}/">Agents</a> <form method="post" action="{ROOT}/logout" class="inline">'
-           f'<button>Logout</button></form></nav>' if req and logged_in(req) else "")
-    flash = f'<div class="ok">{escape(OK.get(error, "Done."))}</div>' if error and error in OK else ""
-    err = f'<div class="err">{escape(error)}</div>' if error and error not in OK else ""
-    meta = f'<meta http-equiv="refresh" content="10;url={ROOT}{refresh}">' if refresh else ""
-    return HTMLResponse(f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{escape(title)} – AgentHost</title>'
-                        f'<style>{CSS}</style>{meta}</head><body><header><b>AgentHost</b>{nav}</header>'
-                        f'<main>{flash}{err}{body}</main></body></html>', status=status)
+    ok = OK.get(req.query_params.get("ok", "")) if req else None
+    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">New agent</a>'
+           f'<form method="post" action="{ROOT}/logout"><button>Log out</button></form></nav>'
+           if req and logged_in(req) else "")
+    return HTMLResponse(
+        f'<!doctype html><html><head><meta charset="utf-8"><title>{escape(title)} · AgentHost</title>'
+        f'<meta name="viewport" content="width=device-width">'
+        + (f'<meta http-equiv="refresh" content="10;url={ROOT}{escape(refresh)}">' if refresh else "")
+        + f'<link rel="stylesheet" href="{ROOT}/style.css"></head><body><header><b>AgentHost</b>{nav}</header><main>'
+        + (f'<p class="ok">{escape(ok)}</p>' if ok else "")
+        + (f'<p class="err">{escape(error)}</p>' if error else "")
+        + f"<h1>{escape(title)}</h1>{body}</main></body></html>", status)
 
 
 def badge(status: str) -> str:
-    return f'<span class="s s-{status}">{status}</span>'
+    return f'<span class="s s-{escape(status)}">{escape(status)}</span>'
 
 
 def usage(v: dict) -> tuple[str, str]:
-    u = v.get("usage")
-    return (f"{u['cpu_percent']:.0f}%" if u else "–", f"{u['memory_mb']:.0f} MB" if u else "–")
+    u = v["usage"]
+    cpu = f'{u["cpu_percent"]}% of {v["cpus"]:g}' if u else f'– of {v["cpus"]:g}'
+    mem = f'{u["memory_mb"]:.0f} / {v["memory_mb"]} MB' if u else f'– / {v["memory_mb"]} MB'
+    return cpu, mem
 
 
 def buttons(name: str, status: str) -> str:
-    return " ".join(f'<a class="btn" href="{ROOT}/agents/{escape(name)}/{a}">{a.capitalize()}</a>' for a in ACTIONS)
+    acts = ["stop", "restart"] if status == "running" else ["start"]
+    n = escape(name)
+    return " ".join(f'<a class="btn" href="{ROOT}/agents/{n}/{a}">{a}</a>' for a in [*acts, "delete"])
 
 
 def kv_lines(d: dict) -> str:
     return "\n".join(f"{k}={v}" for k, v in d.items())
 
 
+def parse_kv(text: str, what: str) -> dict[str, str]:
+    out = {}
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.strip():
+            k, sep, v = line.partition("=")
+            if not sep:
+                raise ValueError(f"{what} line {i}: expected NAME=value")
+            out[k.strip()] = v
+    return out
+
+
+# --- Pages -------------------------------------------------------------------
+@ui.get("/style.css")
+def style():
+    return Response(CSS, media_type="text/css")
+
+
+@ui.get("/login")
+def login_page(req: Request, error: str | None = None):
+    return page("Log in", f'<form method="post" action="{ROOT}/login" class="card">'
+                          '<label>Token <input type="password" name="token" autofocus required '
+                          'autocomplete="current-password"></label><button>Log in</button></form>',
+                req, error, status=401 if error else 200)
+
+
+@ui.post("/login")
+async def login(req: Request):
+    if not hmac.compare_digest((await form(req)).get("token", "").encode(), ah.TOKEN.encode()):
+        ah.audit("ui-login-failed", None, "bad token")
+        return login_page(req, "Wrong token.")
+    ah.audit("ui-login", None)
+    resp = go("/")
+    # Secure only over HTTPS: browsers drop Secure cookies set over plain http (except localhost),
+    # which made a successful login bounce straight back to the login page.
+    resp.set_cookie(COOKIE, sign(int(time.time()) + SESSION_SECONDS), max_age=SESSION_SECONDS,
+                    path=ROOT, secure=https(req), httponly=True, samesite="strict")
+    return resp
+
+
+@ui.post("/logout")
+def logout(req: Request):
+    resp = RedirectResponse(f"{ROOT}/login", 303)
+    resp.delete_cookie(COOKIE, path=ROOT, secure=https(req), httponly=True, samesite="strict")
+    return resp
+
+
 @ui.get("/")
 async def inventory(req: Request):
-    if not logged_in(req):
-        return login_page(req)
     agents = await run_in_threadpool(ah.list_agents)
     rows = "".join(
         f'<tr><td><a href="{ROOT}/agents/{escape(v["name"])}">{escape(v["name"])}</a></td>'
-        f'<td>{badge(v["status"])}</td><td>{v["cpus"]}g</td><td>{v["memory_mb"]} MB</td>'
-        f'<td>{escape(v.get("forgejo_user") or "–")}</td><td>{buttons(v["name"], v["status"])}</td></tr>'
+        f'<td>{badge(v["status"])}{" ⚠" if v["last_error"] else ""}</td>'
+        + "".join(f"<td>{c}</td>" for c in usage(v))
+        + f'<td>{escape(v["forgejo_user"] or "–")}</td><td>{buttons(v["name"], v["status"])}</td></tr>'
         for v in agents)
     used_cpu = sum(v["cpus"] for v in agents)
     used_mem = sum(v["memory_mb"] for v in agents)
@@ -126,17 +187,29 @@ async def inventory(req: Request):
 
 @ui.get("/new")
 def new_page(req: Request, values: dict | None = None, error: str | None = None):
+    # Credentials are never filled back in.
     v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", **(values or {})}
-    body = (f'<form method="post" action="{ROOT}/new" class="card">'
+    wuji_note = ("" if ah.wuji_configured() else
+                 '<p class="err">wuji is not configured on this AgentHost: set <code>WUJI_URL</code> and '
+                 '<code>WUJI_ADMIN_TOKEN</code> in its <code>.env</code>. Agents cannot start without it.</p>')
+    body = (wuji_note + f'<form method="post" action="{ROOT}/new" class="card">'
             f'<label>Name <input name="name" value="{escape(v["name"])}" required pattern="[a-z0-9][a-z0-9\\-]{{0,30}}">'
             '<small>Lowercase letters, digits and dashes. Also names its Forgejo user.</small></label>'
             f'<label>CPUs <input name="cpus" type="number" step="0.25" min="0.25" max="{ah.MAX_CPUS:g}" '
             f'value="{escape(v["cpus"])}" required><small>Max {ah.MAX_CPUS:g} per agent.</small></label>'
             f'<label>Memory (MB) <input name="memory_mb" type="number" step="256" min="256" max="{ah.MAX_MEMORY_MB}" '
             f'value="{escape(v["memory_mb"])}" required><small>Max {ah.MAX_MEMORY_MB} per agent.</small></label>'
+            '<p class="muted">Every model call (Claude Code, OpenCode) goes through wuji to MLflow. AgentHost '
+            'issues this agent its own wuji token, revokes it on delete, and hands Claude Code the subscription '
+            'login from its <code>.env</code>. In Multica, set Claude Code models to '
+            '<code>praxis-claude-sonnet</code> / <code>praxis-claude-opus</code> (or leave empty), and OpenCode '
+            'models to e.g. <code>wuji/praxis-xl</code>.</p>'
             '<label>Environment <textarea name="env" rows="3" placeholder="FOO=bar">'
-            f'{escape(v.get("env", ""))}</textarea><small>One NAME=value per line. '
-            'Shown on the agent page, so no credentials here.</small></label>'
+            f'{escape(v["env"])}</textarea><small>Optional. One NAME=value per line. Shown on the agent page, so '
+            'keys, tokens and passwords are refused here.</small></label>'
+            '<label>Credentials <textarea name="secrets" rows="3" placeholder="OPENAI_API_KEY=…" '
+            'autocomplete="off"></textarea><small>Optional. One NAME=value per line. Write-only: after saving, '
+            'only the names are ever shown.</small></label>'
             '<button>Create and start</button></form>')
     return page("New agent", body, req, error, status=422 if error else 200)
 
@@ -145,16 +218,28 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
 async def create(req: Request):
     f = await form(req)
     try:
+        env = parse_kv(f.get("env", ""), "Environment")
+        if bad := [k for k in env if ah.SECRET_NAME.search(k)]:
+            raise ValueError(f"Environment: {bad[0]} looks like a credential. Put this under Credentials: "
+                             "Environment is shown on the agent page.")
         spec = ah.Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
-                       env=ah.parse_kv(f.get("env", ""), "Environment"))
+                       env=env, secrets=parse_kv(f.get("secrets", ""), "Credentials"))
         await run_in_threadpool(ah.create_agent, spec)
     except HTTPException as e:
-        if e.status_code == 502 and f.get("name") in ah.state:
+        if e.status_code == 502 and f.get("name") in ah.state:  # kept, with last_error: show it there
             return go(f"/agents/{f['name']}")
-        return new_page(req, f, problem(e))
+        return new_page(req, redisplay(f), problem(e))
     except (ValidationError, ValueError) as e:
-        return new_page(req, f, problem(e))
+        return new_page(req, redisplay(f), problem(e))
     return go(f"/agents/{spec.name}", "created")
+
+
+def redisplay(f: dict) -> dict:
+    """Form values safe to send back with an error: no credential fields, and no Environment line whose
+    name looks secret (the guard above refuses those, so they'd otherwise be echoed right back)."""
+    env = "\n".join(line for line in f.get("env", "").splitlines()
+                    if not ah.SECRET_NAME.search(line.partition("=")[0].strip()))
+    return {k: v for k, v in f.items() if k != "secrets"} | {"env": env}
 
 
 @ui.get("/agents/{name}")
@@ -164,8 +249,9 @@ async def detail(req: Request, name: str):
     except HTTPException as e:
         return page("Not found", "", req, problem(e), status=e.status_code)
     cpu, mem = usage(v)
-    rows = [("Status", badge(v["status"])), ("CPU", cpu), ("Memory", mem),
-            ("Forgejo user", escape(v.get("forgejo_user") or "–")),
+    rows = [("Status", badge(v["status"])), ("Model calls", "wuji → MLflow" if v["wuji"] else "– (no wuji token yet)"),
+            ("CPU", cpu), ("Memory", mem),
+            ("Forgejo user", escape(v["forgejo_user"] or "–")),
             ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
             ("Credentials", escape(", ".join(v["secrets"])) or "–")]
     err = (f'<div class="err"><b>Last error</b><pre>{escape(v["last_error"])}</pre>'
@@ -205,7 +291,7 @@ async def act(req: Request, name: str, action: str):
             raise HTTPException(404, "no such action")
         await run_in_threadpool(ACTIONS[action], name)
     except HTTPException as e:
-        if e.status_code == 502:
+        if e.status_code == 502:  # recorded as last_error on the agent page
             return go(f"/agents/{name}")
         return page("Error", f'<p><a href="{ROOT}/">Back</a></p>', req, problem(e), status=e.status_code)
     return go(f"/agents/{name}", action)
@@ -224,37 +310,9 @@ def rebuild_confirm(req: Request):
 async def rebuild(req: Request):
     try:
         await run_in_threadpool(ah.rebuild_image)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - shown to the operator, nothing secret in a build error
         return page("Rebuild failed", "", req, problem(e), status=502)
     return go("/", "rebuild")
-
-
-# --- Login / Logout --------------------------------------------------------
-def login_page(req: Request, error: str | None = None) -> HTMLResponse:
-    body = (f'<form method="post" action="{ROOT}/login" class="card">'
-            f'<label>Token <input name="token" type="password" required autocomplete="off"></label>'
-            f'<button>Log in</button></form>')
-    return page("Log in", body, req, error)
-
-
-@ui.post("/login")
-async def login(req: Request):
-    token = (await form(req)).get("token", "")
-    if not hmac.compare_digest(token.encode(), ah.TOKEN.encode()):
-        return login_page(req, "Wrong token.")
-    expires = int(time.time()) + SESSION_SECONDS
-    sig = sign(expires)
-    resp = go("/")
-    resp.set_cookie(COOKIE, f"{expires}:{sig}", max_age=SESSION_SECONDS, httponly=True, samesite="strict",
-                    secure=req.url.scheme == "https")
-    return resp
-
-
-@ui.post("/logout")
-def logout(req: Request):
-    resp = go("/")
-    resp.delete_cookie(COOKIE)
-    return resp
 
 
 CSS = """
@@ -265,21 +323,14 @@ main{max-width:960px;margin:1.5rem auto;padding:0 1.5rem}h1{font-size:1.4rem}
 table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:.45rem .7rem;
 border-bottom:1px solid #e4e4e0;vertical-align:top}th{font-weight:600;color:#555}
 pre{margin:0;white-space:pre-wrap;word-break:break-all;font-size:13px}
-.err{background:#f6d2cf;padding:.6rem 1rem;margin-bottom:1rem;border-left:3px solid #c41}
-.ok{background:#cdeccb;padding:.6rem 1rem;margin-bottom:1rem;border-left:3px solid #2a4}
+.card{background:#fff;padding:1.2rem;border:1px solid #e4e4e0;max-width:560px}
+label{display:block;margin-bottom:1rem;font-weight:600}small{display:block;font-weight:400;color:#666}
+input,textarea{display:block;width:100%;box-sizing:border-box;font:inherit;padding:.35rem;margin-top:.2rem}
+textarea{font-family:ui-monospace,monospace;font-size:13px}
+button,.btn{font:inherit;padding:.3rem .8rem;border:1px solid #888;background:#fff;color:#1d1d1f;
+cursor:pointer;text-decoration:none;display:inline-block;border-radius:3px}
+.danger{background:#b3261e;color:#fff;border-color:#b3261e}
+.ok{background:#e3f4e1;padding:.6rem}.err{background:#fbe4e2;padding:.6rem;margin-bottom:1rem}
 .muted{color:#666}.s{padding:.05rem .45rem;border-radius:3px;background:#ddd;font-size:13px}
-.btn{display:inline-block;padding:.35rem .7rem;background:#1d1d1f;color:#fff;text-decoration:none;
-border:none;border-radius:3px;cursor:pointer;font-size:14px}
-button:not(.inline){display:inline-block;padding:.35rem .7rem;background:#1d1d1f;color:#fff;
-border:none;border-radius:3px;cursor:pointer;font-size:14px}
-.danger{background:#c41}.inline{display:inline}
-card{background:#fff;padding:1.2rem 1.5rem;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
-label{display:block;margin:.8rem 0}label input,label textarea,label select{width:100%;padding:.35rem .5rem;
-font-size:14px;border:1px solid #ccc;border-radius:3px;box-sizing:border-box}
-small{display:block;color:#555;font-size:13px;margin-top:.15rem}
-input[type=radio]{position:absolute;opacity:0;width:auto}
-.tab{display:inline-block;margin:.4rem .3rem .6rem 0;padding:.25rem .7rem;border:1px solid #888;border-radius:3px;
-font-weight:400;cursor:pointer}input[type=radio]:checked+.tab{background:#1d1d1f;color:#fff;border-color:#1d1d1f}
-input[type=radio]:focus-visible+.tab{outline:2px solid #4a7fd6}
 .s-running{background:#cdeccb}.s-exited,.s-missing,.s-dead{background:#f6d2cf}.s-restarting{background:#fbe8b5}
 """
