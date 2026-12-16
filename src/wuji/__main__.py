@@ -1,7 +1,8 @@
 """wuji entrypoint.
 
-  wuji serve      apply wuji.toml to MLflow, then serve the proxy (default)
-  wuji reconcile  apply wuji.toml to MLflow and exit (--dry-run to only print the plan)
+  wuji serve      sync MLflow's endpoints with the providers' model catalogs, then serve
+                  the proxy and keep syncing (default)
+  wuji reconcile  sync once and exit (--dry-run to only print the plan)
 
 Environment:
   WUJI_CONFIG       path to the config file (default: ./wuji.toml)
@@ -12,6 +13,9 @@ Environment:
   OLLAMA_API_KEY    Ollama Cloud key, written into the `ollama-cloud` connection
   WUJI_ADMIN_TOKEN  secret the rookery uses to issue and revoke agent tokens (required to serve)
   WUJI_TOKEN_FILE   where issued tokens are kept, hashed (default ./tokens.json)
+  WUJI_SYNC_INTERVAL  seconds between catalog syncs while serving (overrides
+                    [mlflow].sync_interval; 0 = only at startup and on unknown models)
+  CLAUDE_CODE_OAUTH_TOKEN  optional: lets wuji list Anthropic's models (catalog_key_env)
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from . import config as config_mod
 from .mlflow_api import MlflowApi, MlflowError
 from .proxy import create_app
 from .reconcile import ReconcileError, reconcile
+from .sync import Syncer
 from .tagging import ExperimentLookup, Tagger
 from .tokens import TokenStore
 
@@ -85,7 +90,7 @@ def _token_store() -> TokenStore:
     return store
 
 
-def _serve(cfg, tokens: TokenStore, admin_token: str) -> None:
+def _serve(cfg, plan, tokens: TokenStore, admin_token: str) -> None:
     host = os.environ.get("WUJI_HOST", "0.0.0.0")
     port = int(os.environ.get("WUJI_PORT", "8080"))
 
@@ -93,13 +98,23 @@ def _serve(cfg, tokens: TokenStore, admin_token: str) -> None:
     api_client = httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT)
     api = MlflowApi(api_client)
     tagger = Tagger(api, ExperimentLookup(api))
+    syncer = Syncer(api, cfg, plan)
     app = create_app(
-        upstream, tagger, mlflow_health=api.health, tokens=tokens, admin_token=admin_token
+        upstream,
+        tagger,
+        mlflow_health=api.health,
+        tokens=tokens,
+        admin_token=admin_token,
+        syncer=syncer,
     )
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
+        periodic = asyncio.create_task(syncer.run_forever())
         yield
+        periodic.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await periodic
         await tagger.drain()
         await upstream.aclose()
         await api_client.aclose()
@@ -143,10 +158,18 @@ def main(argv: list[str] | None = None) -> int:
         for w in plan.warnings:
             print(f"warning: {w}")
         if not plan.actions:
-            print("MLflow already matches config")
+            print("MLflow already up to date")
+        print(f"{len(plan.index)} models{' would be' if args.dry_run else ''} served:")
+        for e in plan.index.entries:
+            via = f" -> endpoint {e.endpoint}" if e.endpoint != e.name else ""
+            what = f"alias for {e.model}" if e.alias else e.connection
+            print(f"  {e.name}{via} ({what})")
         return 0
 
-    _serve(cfg, tokens, admin_token)
+    for w in plan.warnings:
+        log.warning("%s", w)
+    log.info("serving %d models", len(plan.index))
+    _serve(cfg, plan, tokens, admin_token)
     return 0
 
 

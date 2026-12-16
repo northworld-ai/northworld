@@ -224,3 +224,144 @@ async def test_health():
     app = create_app(make_upstream(lambda r: streamed(200)), None, mlflow_health=down)
     r = await call(app, "GET", "/health?deep=1")
     assert r.status_code == 503
+
+
+# --- models: listing, provider names, unknown models ------------------------------
+
+from wuji.reconcile import Entry, ModelIndex  # noqa: E402
+
+UNKNOWN = {"detail": {"error_code": "RESOURCE_DOES_NOT_EXIST",
+                      "message": "GatewayEndpoint not found (name='x')"}}
+
+
+class FakeSyncer:
+    def __init__(self, entries, found=None, on_demand=False):
+        self.index = ModelIndex(entries)
+        self.found = found  # what ensure() turns up
+        self.on_demand = on_demand
+        self.ensured: list[tuple[str, bool]] = []
+        self.discarded: list[Entry] = []
+
+    async def ensure(self, model, anthropic):
+        self.ensured.append((model, anthropic))
+        if self.found is not None:
+            self.index = self.index.with_entry(self.found)
+        return self.found, self.on_demand
+
+    async def discard(self, entry):
+        self.discarded.append(entry)
+
+
+ENTRIES = [
+    Entry("praxis-xl", "praxis-xl", "glm-5.3", "ollama-cloud", "ollama", alias=True),
+    Entry("gpt-oss:20b", "gpt-oss_20b", "gpt-oss:20b", "ollama-cloud", "ollama"),
+    Entry("glm-5.3", "glm-5.3", "glm-5.3", "ollama-cloud", "ollama"),
+    Entry("claude-sonnet-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5", "anthropic-placeholder", "anthropic"),
+]
+
+
+def app_with(upstream, syncer, tagger=None):
+    return _create_app(upstream, tagger, None, tokens=STORE, syncer=syncer)
+
+
+async def test_model_lists(upstream, seen):
+    app = app_with(upstream, FakeSyncer(ENTRIES))
+    r = await call(app, "GET", "/gateway/openai/v1/models")
+    assert r.status_code == 200
+    assert r.json() == {"object": "list", "data": [
+        {"id": "praxis-xl", "object": "model", "created": 0, "owned_by": "ollama-cloud"},
+        {"id": "gpt-oss:20b", "object": "model", "created": 0, "owned_by": "ollama-cloud"},
+        {"id": "glm-5.3", "object": "model", "created": 0, "owned_by": "ollama-cloud"},
+    ]}
+    r = await call(app, "GET", "/gateway/anthropic/v1/models")
+    assert [m["id"] for m in r.json()["data"]] == ["claude-sonnet-5-5"]
+    assert r.json()["has_more"] is False and r.json()["first_id"] == "claude-sonnet-5-5"
+    assert seen == []  # answered by wuji; MLflow's gateway has no such route
+
+
+async def test_model_lists_need_a_token(upstream):
+    app = app_with(upstream, FakeSyncer(ENTRIES))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://wuji") as c:
+        assert (await c.get("/gateway/openai/v1/models")).status_code == 401
+        r = await c.get("/gateway/openai/v1/models", headers={"authorization": f"Bearer {AGENT_TOKEN}"})
+        assert r.status_code == 200  # opencode sends the token as its API key
+
+
+async def test_provider_name_is_rewritten_to_endpoint(upstream, seen):
+    tagger = RecordingTagger()
+    app = app_with(upstream, FakeSyncer(ENTRIES), tagger)
+    body = {"model": "gpt-oss:20b", "messages": [{"role": "user", "content": "héllo"}], "temperature": 0.25}
+    r = await call(app, "POST", "/gateway/openai/v1/chat/completions", json=body)
+    assert r.status_code == 200
+    sent = json.loads(seen[0].content)
+    assert sent == {**body, "model": "gpt-oss_20b"}
+    assert tagger.calls[0].endpoint == "gpt-oss_20b"  # traces live under the endpoint's experiment
+
+
+async def test_endpoint_names_and_unknown_names_pass_unchanged(upstream, seen):
+    app = app_with(upstream, FakeSyncer(ENTRIES))
+    for model in ("glm-5.3", "praxis-xl", "jev-evaluator"):
+        raw = json.dumps({"model": model, "messages": []}, indent=2).encode()
+        await call(app, "POST", "/gateway/openai/v1/chat/completions", content=raw,
+                   headers={"content-type": "application/json"})
+        assert seen[-1].content == raw  # byte for byte
+
+
+def unknown_then_ok(seen):
+    def handler(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return streamed(404, json_body=UNKNOWN)
+        return streamed(200, json_body={"ok": True})
+    return make_upstream(handler)
+
+
+async def test_unknown_model_syncs_and_retries(seen):
+    new = Entry("glm-6:big", "glm-6_big", "glm-6:big", "ollama-cloud", "ollama")
+    syncer = FakeSyncer(ENTRIES, found=new)
+    tagger = RecordingTagger()
+    app = app_with(unknown_then_ok(seen), syncer, tagger)
+    r = await call(app, "POST", "/gateway/openai/v1/chat/completions", json={"model": "glm-6:big"})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert syncer.ensured == [("glm-6:big", False)]
+    assert [json.loads(s.content)["model"] for s in seen] == ["glm-6:big", "glm-6_big"]
+    assert len({s.headers["x-mlflow-gateway-caller"] for s in seen}) == 1
+    assert tagger.calls[0].endpoint == "glm-6_big"
+
+
+async def test_still_unknown_model_returns_mlflows_404(seen):
+    def handler(request):
+        seen.append(request)
+        return streamed(404, json_body=UNKNOWN, headers={"x-request-id": "r1"})
+    syncer = FakeSyncer(ENTRIES)
+    app = app_with(make_upstream(handler), syncer)
+    r = await call(app, "POST", "/gateway/anthropic/v1/messages", json={"model": "claude-nope"})
+    assert r.status_code == 404 and r.json() == UNKNOWN and r.headers["x-request-id"] == "r1"
+    assert syncer.ensured == [("claude-nope", True)] and len(seen) == 1
+
+
+async def test_on_demand_endpoint_dropped_when_provider_rejects(seen):
+    def handler(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return streamed(404, json_body=UNKNOWN)
+        return streamed(404, json_body={"type": "error", "error": {"type": "not_found_error"}})
+    made = Entry("claude-typo", "claude-typo", "claude-typo", "anthropic-placeholder", "anthropic")
+    syncer = FakeSyncer(ENTRIES, found=made, on_demand=True)
+    tagger = RecordingTagger()
+    app = app_with(make_upstream(handler), syncer, tagger)
+    r = await call(app, "POST", "/gateway/anthropic/v1/messages", json={"model": "claude-typo"})
+    assert r.status_code == 404 and r.json()["error"]["type"] == "not_found_error"
+    assert syncer.discarded == [made] and tagger.calls == []
+
+
+async def test_other_404s_do_not_sync(seen):
+    def handler(request):
+        seen.append(request)
+        return streamed(404, json_body={"error": "provider says no"})
+    syncer = FakeSyncer(ENTRIES)
+    app = app_with(make_upstream(handler), syncer)
+    r = await call(app, "POST", "/gateway/openai/v1/chat/completions", json={"model": "glm-5.3"})
+    assert r.status_code == 404 and r.json() == {"error": "provider says no"}
+    assert syncer.ensured == []

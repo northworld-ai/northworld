@@ -15,6 +15,14 @@ Every forwarded call needs a wuji token (see tokens.py), sent as `X-Wuji-Token`
 or, on any route, as `Authorization: Bearer wuji_...`. Calls without a valid
 token get 401 and never reach MLflow. The token is never forwarded.
 
+Models (see reconcile.py and sync.py): a call's `model` is the provider's model name
+(or an alias). MLflow endpoint names cannot contain e.g. `:`, so wuji rewrites the
+name to its endpoint (`gpt-oss:20b` -> `gpt-oss_20b`) before forwarding. When MLflow
+reports the model unknown, wuji syncs with the providers once and retries.
+
+  GET /gateway/openai/v1/models      the models usable on the OpenAI route (OpenAI format)
+  GET /gateway/anthropic/v1/models   the models usable on the Anthropic route (Anthropic format)
+
 Token admin API, for the rookery (needs `Authorization: Bearer <admin token>`):
 
   POST   /tokens          {"name": "<agent>"} -> {"id", "name", "created_at", "token"}
@@ -38,6 +46,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from .reconcile import Entry, ModelIndex
 from .tagging import CallLabels, Tagger, caller_for
 from .tokens import TOKEN_PREFIX, TokenError, TokenStore
 
@@ -137,6 +146,40 @@ def _model_from_body(body: bytes) -> str | None:
     return model if isinstance(model, str) else None
 
 
+def _with_model(body: bytes, model: str) -> bytes:
+    data = json.loads(body)
+    data["model"] = model
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _is_unknown_endpoint(resp: httpx.Response) -> bool:
+    """MLflow's answer when no gateway endpoint has the requested name."""
+    return resp.status_code == 404 and b"GatewayEndpoint not found" in resp.content
+
+
+def _openai_models(entries: list[Entry]) -> dict:
+    return {
+        "object": "list",
+        "data": [
+            {"id": e.name, "object": "model", "created": 0, "owned_by": e.connection}
+            for e in entries
+        ],
+    }
+
+
+def _anthropic_models(entries: list[Entry]) -> dict:
+    data = [
+        {"type": "model", "id": e.name, "display_name": e.name, "created_at": "1970-01-01T00:00:00Z"}
+        for e in entries
+    ]
+    return {
+        "data": data,
+        "has_more": False,
+        "first_id": data[0]["id"] if data else None,
+        "last_id": data[-1]["id"] if data else None,
+    }
+
+
 def _client_product(user_agent: str) -> str | None:
     product = user_agent.split("/")[0].strip()
     return product[:MAX_LABEL_LEN] or None
@@ -159,11 +202,17 @@ def create_app(
     *,
     tokens: TokenStore,
     admin_token: str | None = None,
+    syncer=None,
 ) -> Starlette:
     """`upstream` must have base_url set to the MLflow server.
 
     Without `admin_token` the token admin API is off (tokens can still be checked).
+    `syncer` (sync.Syncer) supplies the model index; without it model names pass
+    through unchanged and the model lists are empty.
     """
+
+    def index() -> ModelIndex:
+        return syncer.index if syncer is not None else ModelIndex()
 
     def is_admin(request: Request) -> bool:
         given = _bearer(request.headers.get("authorization"))
@@ -218,30 +267,67 @@ def create_app(
                 return JSONResponse(body, status_code=503)
         return JSONResponse(body)
 
-    async def forward(request: Request) -> Response:
-        path = request.url.path
-        if not any(path == p or path.startswith(p + "/") for p in ROUTE_PREFIXES):
-            return JSONResponse({"error": "not found"}, status_code=404)
-
+    def check_token(request: Request):
         token = _wuji_token(request)
         caller = tokens.check(token)
         if caller is None:
             log.info(
                 "rejected %s %s: %s wuji token",
                 request.method,
-                path,
+                request.url.path,
                 "invalid" if token else "no",
             )
+        return caller
+
+    async def list_models(request: Request) -> Response:
+        if check_token(request) is None:
+            return _unauthorized("a valid wuji token is required (X-Wuji-Token header)")
+        if request.url.path.startswith(ANTHROPIC_PREFIX):
+            return JSONResponse(_anthropic_models(index().for_route(anthropic=True)))
+        return JSONResponse(_openai_models(index().for_route(anthropic=False)))
+
+    async def forward(request: Request) -> Response:
+        path = request.url.path
+        if not any(path == p or path.startswith(p + "/") for p in ROUTE_PREFIXES):
+            return JSONResponse({"error": "not found"}, status_code=404)
+
+        caller = check_token(request)
+        if caller is None:
             return _unauthorized("a valid wuji token is required (X-Wuji-Token header)")
 
         call_id = uuid.uuid4().hex
         headers, labels = _request_headers(request, call_id)
         body = await request.body()
+        requested = _model_from_body(body) if request.method == "POST" else None
+        anthropic = path.startswith(ANTHROPIC_PREFIX)
+
+        def as_endpoint(entry: Entry | None) -> tuple[bytes, str | None]:
+            """The body to send, and the endpoint it names."""
+            if entry is None or entry.endpoint == requested:
+                return body, requested
+            return _with_model(body, entry.endpoint), entry.endpoint
 
         url = httpx.URL(path=path, query=request.url.query.encode())
-        upstream_req = upstream.build_request(request.method, url, headers=headers, content=body)
+
+        async def send(content: bytes) -> httpx.Response:
+            req = upstream.build_request(request.method, url, headers=headers, content=content)
+            return await upstream.send(req, stream=True)
+
+        content, model = as_endpoint(index().resolve(requested) if requested else None)
         try:
-            resp = await upstream.send(upstream_req, stream=True)
+            resp = await send(content)
+            if resp.status_code == 404 and requested and syncer is not None:
+                await resp.aread()
+                if _is_unknown_endpoint(resp):
+                    entry, on_demand = await syncer.ensure(requested, anthropic)
+                    if entry is not None:
+                        content, model = as_endpoint(entry)
+                        retry = await send(content)
+                        resp = retry
+                        if on_demand and retry.status_code == 404:
+                            # The provider does not know the name either: undo, no trace to tag.
+                            await syncer.discard(entry)
+                            model = None
         except httpx.HTTPError as e:
             log.warning("upstream error for %s %s: %r", request.method, path, e)
             return JSONResponse(
@@ -249,7 +335,6 @@ def create_app(
             )
 
         task = None
-        model = _model_from_body(body) if request.method == "POST" else None
         if tagger is not None and model and TRACED_PATHS.match(path):
             tags = {"wuji.call_id": call_id, "wuji.token": caller.name, **labels}
             if product := _client_product(request.headers.get("user-agent", "")):
@@ -262,13 +347,18 @@ def create_app(
             "%s %s model=%s status=%s call=%s token=%s agent=%s run=%s",
             request.method,
             path,
-            model,
+            requested if model in (requested, None) else f"{requested}->{model}",
             resp.status_code,
             call_id,
             caller.name,
             labels.get("multica.agent", "-"),
             labels.get("multica.run_id", "-"),
         )
+
+        if resp.is_stream_consumed:
+            # A 404 read above and not retried: its body is already decoded.
+            hdrs = {k: v for k, v in _response_headers(resp).items() if k.lower() != "content-encoding"}
+            return Response(resp.content, status_code=resp.status_code, headers=hdrs, background=task)
 
         async def body_iter() -> AsyncIterator[bytes]:
             try:
@@ -290,6 +380,8 @@ def create_app(
             Route("/health", health, methods=["GET"]),
             Route("/tokens", tokens_collection, methods=["GET", "POST"]),
             Route("/tokens/{token_id}", token_item, methods=["DELETE"]),
+            Route(f"{OPENAI_PREFIX}/models", list_models, methods=["GET"]),
+            Route(f"{ANTHROPIC_PREFIX}/v1/models", list_models, methods=["GET"]),
             Route("/{path:path}", forward, methods=methods),
         ]
     )

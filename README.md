@@ -20,9 +20,11 @@ What `wuji` does:
 - **Adds no provider keys.** MLflow holds them. On the Anthropic route `wuji` adds a dummy
   `x-api-key` when the caller sent none, so MLflow forwards Claude Code's own subscription
   login instead of swapping in its stored key.
-- **Owns the gateway configuration.** On startup it makes MLflow match `wuji.toml`
-  (connections, model definitions, endpoints). Only endpoints starting with `praxis-` are
-  touched; anything else on the server (e.g. `jev-evaluator`) is left alone.
+- **Serves every model the providers offer, with no per-model config.** It asks each
+  provider in `wuji.toml` for its model list and keeps one MLflow endpoint per model (see
+  "Models" below). A model is chosen only where it is used, by the provider's own name.
+- **Lists the models**: `GET /gateway/openai/v1/models` and `GET /gateway/anthropic/v1/models`
+  (MLflow's gateway has neither).
 - **Labels every call** in MLflow's audit log (see below).
 - **Checks a token on every call** (see "Tokens" below). Calls without a valid
   token get 401 and never reach MLflow.
@@ -63,8 +65,8 @@ MLflow also gets a `wuji.token` tag with the token's name, which unlike the
 
 | Runtime | Base URL | Model |
 |---|---|---|
-| opencode | `http://wuji:8080/gateway/openai/v1` | an endpoint name, e.g. `praxis-xl` |
-| Claude Code | `http://wuji:8080/gateway/anthropic` | `praxis-claude-sonnet` / `praxis-claude-opus` |
+| opencode | `http://wuji:8080/gateway/openai/v1` | any model the provider offers, e.g. `glm-5.3`, `gpt-oss:20b` |
+| Claude Code | `http://wuji:8080/gateway/anthropic` | any Claude model, e.g. `claude-sonnet-5-5` (or Claude Code's default) |
 
 opencode (`opencode.json`):
 
@@ -78,23 +80,22 @@ opencode (`opencode.json`):
         "apiKey": "wuji_...",
         "headers": {"X-Multica-Agent": "bernard-north", "X-Multica-Run-Id": "<run id>"}
       },
-      "models": {"praxis-xl": {}}
+      "models": {"glm-5.3": {}, "gpt-oss:20b": {}}
     }
   },
-  "model": "wuji/praxis-xl"
+  "model": "wuji/glm-5.3"
 }
 ```
 
-`apiKey` is the agent's wuji token.
+`apiKey` is the agent's wuji token. `models` can be filled from
+`GET /gateway/openai/v1/models`, which is what the rookery's `entrypoint.sh` does.
 
 Claude Code (keeps its own `CLAUDE_CODE_OAUTH_TOKEN`; no `x-api-key` setting needed):
 
 ```
 ANTHROPIC_BASE_URL=http://wuji:8080/gateway/anthropic
-ANTHROPIC_MODEL=praxis-claude-sonnet
-ANTHROPIC_DEFAULT_OPUS_MODEL=praxis-claude-opus
-ANTHROPIC_DEFAULT_SONNET_MODEL=praxis-claude-sonnet
-ANTHROPIC_DEFAULT_HAIKU_MODEL=praxis-claude-sonnet
+# optional; Claude Code's own default model names work as they are
+ANTHROPIC_MODEL=claude-sonnet-5-5
 ANTHROPIC_CUSTOM_HEADERS="X-Wuji-Token: wuji_...
 X-Multica-Agent: bernard-north
 X-Multica-Run-Id: <run id>
@@ -122,7 +123,7 @@ tags through MLflow's API (`PATCH /api/2.0/mlflow/traces/<id>/tags`). This norma
 the call is left untagged. Only calls that produce a trace are tagged
 (`/v1/messages`, `chat/completions`, `responses`, `embeddings`).
 
-Filter in the MLflow UI (Experiments → `gateway/praxis-…` → Traces → search box):
+Filter in the MLflow UI (Experiments → `gateway/<endpoint>` → Traces → search box):
 
 ```
 tags.`multica.agent` = 'bernard-north'
@@ -130,28 +131,72 @@ tags.`multica.run_id` = '<run id>'
 tags.`multica.issue` = 'PRAX-6'
 ```
 
+## Models
+
+`wuji.toml` lists **connections** (one per provider: provider, address, key variable), not
+models. For each connection `wuji` reads the provider's model list and keeps one MLflow
+endpoint per model:
+
+- **OpenAI-compatible providers** (Ollama Cloud): `GET {api_base}/models`.
+- **Anthropic**: its models API needs a credential. With `CLAUDE_CODE_OAUTH_TOKEN` (the
+  Claude subscription login, `catalog_key_env`) in `wuji`'s `.env`, `wuji` reads the list.
+  Without it, `on_demand = true` creates a Claude model's endpoint the first time it is
+  called (names matching `include = "^claude-"` only), and deletes it again if Anthropic
+  answers 404 for that name.
+- `include` / `exclude` (regexes) on a connection limit which models are served.
+
+**Names.** A consumer sends the provider's model name: `glm-5.3`, `gpt-oss:20b`,
+`claude-sonnet-5-5`. MLflow endpoint names allow only letters, digits, `_`, `-` and `.`, so
+`gpt-oss:20b` lives at the endpoint `gpt-oss_20b`; `wuji` rewrites `model` in the request
+before forwarding, so consumers never see that. Either name works.
+
+**When it syncs.** On startup; every `sync_interval` seconds (default 600); and when a call
+names a model MLflow does not know, `wuji` syncs once (at most once a minute) and retries the
+call, so a model a provider has just added works on first use.
+
+**What it owns.** Endpoints whose model definition `wuji` created (named `wuji:<endpoint>`),
+plus the names under `[aliases]`. Anything else on the server (e.g. `jev-evaluator`, or a
+hand-made endpoint that happens to share a model's name) is never changed. With
+`prune = true`, the endpoint of a model a provider no longer lists is deleted with its model
+definition; a provider whose list cannot be read that round keeps all its endpoints.
+
+**Aliases** are optional extra names pinned to a model, for re-pointing a name without
+touching its users:
+
+```toml
+[aliases]
+praxis-xl = "glm-5.3"                     # the connection whose list has the model
+praxis-claude-opus = { model = "claude-opus-5-5", connection = "anthropic-placeholder" }
+```
+
+The shipped `wuji.toml` keeps the six `praxis-*` names agents were set up with; remove each
+once nothing uses it.
+
+`GET /gateway/openai/v1/models` (OpenAI format) and `GET /gateway/anthropic/v1/models`
+(Anthropic format) list what each route can serve: aliases first, then each provider's
+models. They need a wuji token, like every other route.
+
 ## Configuration
 
-`wuji.toml` lists the connections and endpoints `wuji` owns. Environment:
+`wuji.toml` holds the connections and optional aliases. Environment:
 
 | Variable | Default | |
 |---|---|---|
 | `WUJI_ADMIN_TOKEN` | — | Required. Secret the rookery uses to issue and revoke tokens. At least 32 characters: `openssl rand -hex 32`. |
 | `WUJI_TOKEN_FILE` | `tokens.json` | Issued tokens, hashed. `/data/tokens.json` in the container. |
 | `OLLAMA_API_KEY` | — | Written into the `ollama-cloud` connection. If unset, the key already stored in MLflow is kept (required on an empty server). |
+| `CLAUDE_CODE_OAUTH_TOKEN` | — | Optional. Only used to list Anthropic's models (see "Models"). Never written to MLflow. |
+| `WUJI_SYNC_INTERVAL` | `[mlflow].sync_interval` (600) | Seconds between catalog syncs; `0` syncs only at startup and on unknown models. |
 | `WUJI_MLFLOW_URL` | `[mlflow].url` | |
 | `WUJI_CONFIG` | `wuji.toml` | |
 | `WUJI_HOST` / `WUJI_PORT` | `0.0.0.0` / `8080` | |
 | `WUJI_LOG_LEVEL` | `INFO` | |
 
 ```
-wuji reconcile --dry-run   # show what would change in MLflow
+wuji reconcile --dry-run   # show what would change in MLflow, and the models it would serve
 wuji reconcile             # apply and exit
-wuji serve                 # apply, then serve (default; what the container runs)
+wuji serve                 # apply, then serve and keep syncing (default; what the container runs)
 ```
-
-Stale `praxis-*` endpoints not in the config are reported, not deleted, unless
-`prune = true`.
 
 ## Running
 
