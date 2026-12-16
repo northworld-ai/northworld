@@ -107,9 +107,6 @@ class Spec(BaseModel):
     secrets: dict[str, str] = {}
     cpus: float = Field(1.0, gt=0)
     memory_mb: int = Field(2048, ge=256)
-    # Send this agent's model calls through wuji, for this runtime. "claude" also hands the
-    # container the Claude subscription login from .env; "opencode" needs no provider key at all.
-    wuji: Literal["claude", "opencode"] | None = None
 
     @field_validator("env", "secrets")
     @classmethod
@@ -134,10 +131,9 @@ class Spec(BaseModel):
 
     @model_validator(mode="after")
     def _wuji_owns_claude_vars(self):
-        if self.wuji == "claude":
-            for k in [*self.env, *self.secrets]:
-                if k in WUJI_CLAUDE_OWNED:
-                    raise ValueError(f"variable not allowed: {k} is set by AgentHost for agents on wuji")
+        for k in [*self.env, *self.secrets]:
+            if k in WUJI_CLAUDE_OWNED:
+                raise ValueError(f"variable not allowed: {k} is set by AgentHost")
         return self
 
 
@@ -269,12 +265,10 @@ def wuji_env(n: str, a: dict) -> dict:
     if not wuji_configured() or not t:
         raise ValueError("wuji is not configured: set WUJI_URL and WUJI_ADMIN_TOKEN in .env")
     env = {"WUJI_URL": WUJI_AGENT_URL, "WUJI_TOKEN": t["token"], "WUJI_OPENCODE_MODELS": WUJI_OPENCODE_MODELS}
-    if mode == "claude":
-        if not CLAUDE_CODE_OAUTH_TOKEN:
-            raise ValueError("CLAUDE_CODE_OAUTH_TOKEN is not set in .env: Claude Code agents on wuji need it")
-        env |= {"ANTHROPIC_BASE_URL": f"{WUJI_AGENT_URL}/gateway/anthropic",
-                "ANTHROPIC_CUSTOM_HEADERS": f"X-Wuji-Token: {t['token']}\nX-Multica-Agent: {n}",
-                "CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_CODE_OAUTH_TOKEN}
+    if CLAUDE_CODE_OAUTH_TOKEN:
+        env |= {"CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_CODE_OAUTH_TOKEN}
+    env |= {"ANTHROPIC_BASE_URL": f"{WUJI_AGENT_URL}/gateway/anthropic",
+            "ANTHROPIC_CUSTOM_HEADERS": f"X-Wuji-Token: {t['token']}\nX-Multica-Agent: {n}"}
     return env
 
 
@@ -282,7 +276,7 @@ def container_env(n: str) -> dict:
     """Everything an agent's container gets. AgentHost's own variables come last and win."""
     a = state[n]
     spec, fj = a["spec"], a.get("forgejo")
-    env = {**(WUJI_CLAUDE_MODELS if spec.get("wuji") == "claude" else {}),
+    env = {**WUJI_CLAUDE_MODELS,
            **spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
     if MULTICA_TOKEN:
         env |= {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": MULTICA_TOKEN}
@@ -355,7 +349,7 @@ def provision(n: str, action: str):
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
             a["forgejo"] = forgejo_account(n)
-        if a["spec"].get("wuji") and not a.get("wuji"):
+        if wuji_configured() and not a.get("wuji"):
             a["wuji"] = wuji_token(n)
             save()  # wuji shows the token once: keep it even if starting the container fails
         run(n)
@@ -385,7 +379,7 @@ def usage(c) -> dict | None:
 def view(n: str) -> dict:
     a = state[n]
     c = container(n)
-    return {"wuji": None, **a["spec"], "secrets": sorted(a["secrets"]),
+    return {**a["spec"], "secrets": sorted(a["secrets"]),
             "forgejo_user": (a.get("forgejo") or {}).get("user"),
             "last_error": a["last_error"], "status": c.status if c else "missing",
             "usage": usage(c) if c and c.status == "running" else None}
@@ -454,11 +448,6 @@ def create_agent(spec: Spec):
         if spec.name in state:
             raise HTTPException(409, "agent already exists")
         check_capacity(spec)
-        if spec.wuji and not wuji_configured():
-            raise HTTPException(422, "wuji is not configured on this AgentHost: set WUJI_URL and WUJI_ADMIN_TOKEN")
-        if spec.wuji == "claude" and not CLAUDE_CODE_OAUTH_TOKEN:
-            raise HTTPException(422, "CLAUDE_CODE_OAUTH_TOKEN is not set on this AgentHost: "
-                                     "Claude Code agents on wuji need the subscription login")
         data = spec.model_dump(mode="json")
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
                             "secrets": data["secrets"], "forgejo": None, "wuji": None, "last_error": None}
