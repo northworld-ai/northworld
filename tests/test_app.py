@@ -227,63 +227,45 @@ def container_env_of(name) -> dict:
 
 
 def test_wuji_token_per_agent(client, fake_wuji):
-    # OpenCode: address and token only, no Claude settings and no login.
-    r = client.post("/agents", json=spec("w1", wuji="opencode"), headers=H)
+    # All agents automatically get wuji tokens and env vars.
+    r = client.post("/agents", json=spec("w1"), headers=H)
     assert r.status_code == 201, r.text
-    assert r.json()["wuji"] == "opencode" and "wuji_secret" not in r.text
+    assert "wuji_secret" not in r.text
     (method, path, auth, body), = fake_wuji.calls
     assert (method, path, auth, body) == ("POST", "/tokens", "Bearer wuji-admin-token", {"name": "w1"})
     env = container_env_of("w1")
     assert env["WUJI_URL"] == "http://wuji:8080" and env["WUJI_TOKEN"] == "wuji_secret_id1"
-    assert "ANTHROPIC_BASE_URL" not in env and "CLAUDE_CODE_OAUTH_TOKEN" not in env
+    assert env["ANTHROPIC_BASE_URL"] == "http://wuji:8080/gateway/anthropic"
+    assert "X-Wuji-Token" in env["ANTHROPIC_CUSTOM_HEADERS"]
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-rookery-login"
     assert not any("wuji-admin-token" in v for v in env.values())  # the admin token never reaches an agent
     assert "wuji_secret" not in client.get("/agents", headers=H).text
-    # Claude Code: also the base URL, the token as a header, MLflow endpoint names and the rookery's login.
-    r = client.post("/agents", json=spec("w2", wuji="claude", env={"ANTHROPIC_MODEL": "praxis-claude-opus"}),
-                    headers=H)
-    assert r.status_code == 201, r.text
-    env = container_env_of("w2")
-    assert env["ANTHROPIC_BASE_URL"] == "http://wuji:8080/gateway/anthropic"
-    assert env["ANTHROPIC_CUSTOM_HEADERS"] == "X-Wuji-Token: wuji_secret_id2\nX-Multica-Agent: w2"
-    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-rookery-login"
-    assert env["ANTHROPIC_MODEL"] == "praxis-claude-opus"  # the agent's own choice wins over the default
-    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "praxis-claude-sonnet"
-    assert "sk-ant-oat01-rookery-login" not in client.get("/agents/w2", headers=H).text
     # A restart keeps the same token; delete revokes it.
-    assert client.post("/agents/w2/restart", headers=H).status_code == 200
-    assert len(fake_wuji.calls) == 2
+    assert client.post("/agents/w1/restart", headers=H).status_code == 200
+    assert len(fake_wuji.calls) == 1
     assert client.delete("/agents/w1", headers=H).status_code == 204
-    assert client.delete("/agents/w2", headers=H).status_code == 204
-    assert [c[:3] for c in fake_wuji.calls[2:]] == [("DELETE", "/tokens/id1", "Bearer wuji-admin-token"),
-                                                    ("DELETE", "/tokens/id2", "Bearer wuji-admin-token")]
+    assert fake_wuji.calls[-1][:3] == ("DELETE", "/tokens/id1", "Bearer wuji-admin-token")
     assert not fake_wuji.tokens
 
 
 def test_wuji_not_configured(client, monkeypatch):
     monkeypatch.setattr(ah, "WUJI_URL", "")
-    r = client.post("/agents", json=spec("w3", wuji="opencode"), headers=H)
+    r = client.post("/agents", json=spec("w3"), headers=H)
     assert r.status_code == 422 and "WUJI_URL" in r.text and "w3" not in ah.state
-
-
-def test_wuji_claude_needs_login(client, fake_wuji, monkeypatch):
-    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "")
-    r = client.post("/agents", json=spec("w3", wuji="claude"), headers=H)
-    assert r.status_code == 422 and "CLAUDE_CODE_OAUTH_TOKEN" in r.text and not fake_wuji.calls
 
 
 def test_wuji_unreachable(client, fake_wuji, monkeypatch):
     monkeypatch.setattr(ah, "WUJI_URL", "http://127.0.0.1:9")
-    r = client.post("/agents", json=spec("w4", wuji="opencode"), headers=H)
+    r = client.post("/agents", json=spec("w4"), headers=H)
     assert r.status_code == 502 and "wuji: cannot reach" in r.text
     assert ah.state["w4"]["wuji"] is None
     client.delete("/agents/w4", headers=H)
 
 
 @pytest.mark.parametrize("bad", [
-    {"wuji": "codex"},
-    {"wuji": "claude", "env": {"ANTHROPIC_BASE_URL": "https://ollama.com"}},
-    {"wuji": "claude", "secrets": {"CLAUDE_CODE_OAUTH_TOKEN": "x"}},
-    {"wuji": "claude", "secrets": {"ANTHROPIC_API_KEY": "x"}},
+    {"env": {"ANTHROPIC_BASE_URL": "https://ollama.com"}},
+    {"secrets": {"CLAUDE_CODE_OAUTH_TOKEN": "x"}},
+    {"secrets": {"ANTHROPIC_API_KEY": "x"}},
     {"secrets": {"WUJI_TOKEN": "x"}}, {"env": {"WUJI_URL": "x"}},
 ])
 def test_wuji_spec_refused(bad):
@@ -292,8 +274,8 @@ def test_wuji_spec_refused(bad):
 
 
 def test_wuji_spec_allowed():
-    ah.Spec(name="x", wuji="opencode", env={"ANTHROPIC_BASE_URL": "x"})  # Claude settings only matter for "claude"
-    ah.Spec(name="x", wuji="claude", env={"ANTHROPIC_MODEL": "praxis-claude-opus"})
+    ah.Spec(name="x", env={"ANTHROPIC_BASE_URL": "x"})
+    ah.Spec(name="x", env={"ANTHROPIC_MODEL": "praxis-claude-opus"})
 
 
 def test_set_wuji_mode(client, fake_wuji):
@@ -315,23 +297,6 @@ def test_set_wuji_mode(client, fake_wuji):
     assert ah.state["w8"]["wuji"] is None  # token was revoked
 
     client.delete("/agents/w8", headers=H)
-
-
-def test_set_wuji_claude_needs_login(client, fake_wuji, monkeypatch):
-    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "")
-    r = client.post("/agents", json=spec("w9"), headers=H)
-    assert r.status_code == 201
-    r = client.post("/agents/w9/wuji", data={"mode": "claude"}, headers=H)
-    assert r.status_code == 422 and "CLAUDE_CODE_OAUTH_TOKEN" in r.text
-    client.delete("/agents/w9", headers=H)
-
-
-def test_set_wuji_invalid_mode(client, fake_wuji):
-    r = client.post("/agents", json=spec("w10"), headers=H)
-    assert r.status_code == 201
-    r = client.post("/agents/w10/wuji", data={"mode": "codex"}, headers=H)
-    assert r.status_code == 422 and "mode must be" in r.text
-    client.delete("/agents/w10", headers=H)
 
 
 # --- Browser UI ---------------------------------------------------------------
@@ -420,8 +385,6 @@ OLLAMA = "0123456789abcdef0123456789abcdef.ABCDEFGHIJKLMNOPQRSTUVWX"
      {"OLLAMA_API_KEY": OLLAMA, "ANTHROPIC_AUTH_TOKEN": OLLAMA}),
     ({"provider": "manual", "env": "FOO=bar", "secrets": "MY_TOKEN=x"}, {"FOO": "bar"}, {"MY_TOKEN": "x"}),
     ({"env": "FOO=bar"}, {"FOO": "bar"}, {}),  # no provider field (old form, scripts): Manual
-    # wuji: AgentHost sets everything itself, so leftovers in other panels are ignored.
-    ({"provider": "wuji", "wuji_runtime": "claude", "claude_key": OAT, "env": "ANTHROPIC_BASE_URL=x"}, {}, {}),
 ])
 def test_preset_mapping(form, env, secrets):
     assert web.preset_env(form) == (env, secrets)
@@ -448,7 +411,6 @@ def test_preset_owns_its_variables():
     ({"provider": "ollama", "ollama_key": API}, "not an Ollama API key"),
     ({"provider": "ollama", "ollama_key": OLLAMA, "ollama_model": 'x"\ny'}, "Default model"),
     ({"provider": "nope"}, "choose a provider"),
-    ({"provider": "wuji", "wuji_runtime": "codex"}, "choose a runtime"),
 ])
 def test_preset_validation(form, msg):
     with pytest.raises(ValueError, match=msg):
@@ -481,19 +443,17 @@ def test_provider_of():
 
 
 def test_wuji_mode():
-    assert web.wuji_mode({"provider": "wuji"}) == "claude"
-    assert web.wuji_mode({"provider": "wuji", "wuji_runtime": "opencode"}) == "opencode"
-    assert web.wuji_mode({"provider": "claude", "wuji_runtime": "opencode"}) is None
+    assert web.wuji_mode({"provider": "wuji"}) is True
+    assert web.wuji_mode({"provider": "claude"}) is False
 
 
 def test_ui_wuji(client, fake_wuji):
     ui = TestClient(ah.app, base_url="https://testserver")
     ui.post("/ui/login", data={"token": "t" * 32})
     page = ui.get("/ui/new").text
-    assert 'id="provider-wuji" checked' in page and "not configured" not in page  # the default once configured
-    r = ui.post("/ui/new", data={"name": "pw", "cpus": "0.5", "memory_mb": "256", "provider": "wuji",
-                                 "wuji_runtime": "opencode"})
-    assert "Agent created." in r.text and "wuji → MLflow (OpenCode)" in r.text and "wuji_secret" not in r.text
+    assert "wuji" in page and "not configured" not in page  # the default once configured
+    r = ui.post("/ui/new", data={"name": "pw", "cpus": "0.5", "memory_mb": "256"})
+    assert "Agent created." in r.text and "wuji → MLflow" in r.text and "wuji_secret" not in r.text
     assert container_env_of("pw")["WUJI_TOKEN"].startswith("wuji_secret_")
     assert ui.post("/ui/agents/pw/delete", data={"confirm": "pw"}).status_code == 200
     assert fake_wuji.calls[-1][0] == "DELETE"

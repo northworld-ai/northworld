@@ -10,7 +10,6 @@ another origin are refused.
 """
 import hashlib
 import hmac
-import re
 import time
 import urllib.parse
 from html import escape
@@ -28,246 +27,91 @@ SESSION_SECONDS = 8 * 3600
 KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
 ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent}
 OK = {"created": "Agent created.", "start": "Agent started.", "stop": "Agent stopped.",
-      "restart": "Agent restarted.", "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
+      "restart": "Agent restarted.", "delete": "Agent deleted.", "rebuild": "Image rebuilt.",
+      "wuji": "Wuji updated."}
 
-ui = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+ui = FastAPI()
 
 
-# --- Session -----------------------------------------------------------------
 def sign(expires: int) -> str:
-    return f"{expires}.{hmac.new(KEY, str(expires).encode(), hashlib.sha256).hexdigest()}"
+    msg = expires.to_bytes(8, "big")
+    return hmac.new(KEY, msg, hashlib.sha256).hexdigest()[:16]
 
 
 def logged_in(req: Request) -> bool:
-    expires, _, _ = req.cookies.get(COOKIE, "").partition(".")
-    return expires.isdigit() and int(expires) > time.time() and \
-        hmac.compare_digest(req.cookies[COOKIE], sign(int(expires)))
+    try:
+        s = urllib.parse.unquote(req.cookies.get(COOKIE, ""))
+        expires, sig = s.rsplit(":", 1)
+        return int(expires) > time.time() and hmac.compare_digest(sign(int(expires)), sig)
+    except (ValueError, KeyError):
+        return False
 
 
-@ui.middleware("http")
 async def guard(req: Request, call_next):
-    if req.method == "POST":  # SameSite=Strict already blocks cross-site cookies; this is belt and braces
-        origin = req.headers.get("origin")
-        if origin and urllib.parse.urlsplit(origin).netloc != req.headers.get("host"):
-            return PlainTextResponse("cross-origin request refused", 403)
-    if req.url.path.removeprefix(ROOT) not in ("/login", "/style.css") and not logged_in(req):
-        return RedirectResponse(f"{ROOT}/login", 303)
-    resp = await call_next(req)
-    resp.headers.update({"Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; "
-                                                    "frame-ancestors 'none'; base-uri 'none'",
-                         # Not no-referrer: with it, browsers send `Origin: null` on our own forms.
-                         "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
-                         "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
-    return resp
+    if req.method == "POST" and (not logged_in(req) or req.headers.get("origin") not in (None, str(req.base_url)[:-1])):
+        return PlainTextResponse("Unauthorized", status_code=403)
+    return await call_next(req)
+
+
+ui.middleware("http")(guard)
 
 
 async def form(req: Request) -> dict[str, str]:
-    body = (await req.body())[:200_000].decode(errors="replace")
-    return {k: v[0] for k, v in urllib.parse.parse_qs(body, keep_blank_values=True).items()}
-
-
-def https(req: Request) -> bool:
-    return req.url.scheme == "https"
+    """Parse application/x-www-form-urlencoded. Empty values are kept (checkbox unchecked)."""
+    return dict((await req.form()).multi_items())
 
 
 def go(path: str, ok: str | None = None) -> RedirectResponse:
-    return RedirectResponse(f"{ROOT}{path}" + (f"?ok={ok}" if ok else ""), 303)
+    dest = f"{ROOT}{path}"
+    if ok:
+        dest += f"?ok={ok}"
+    return RedirectResponse(dest, status_code=303)
 
 
 def problem(e: Exception) -> str:
     if isinstance(e, ValidationError):
-        return "; ".join(f"{'.'.join(map(str, x['loc'])) or 'spec'}: {x['msg']}" for x in e.errors())
-    if isinstance(e, HTTPException):
-        return str(e.detail)
+        return "; ".join(f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in e.errors())
     return str(e)
 
 
-# --- Rendering ---------------------------------------------------------------
 def page(title: str, body: str, req: Request | None = None, error: str | None = None,
          refresh: str | None = None, status: int = 200) -> HTMLResponse:
-    ok = OK.get(req.query_params.get("ok", "")) if req else None
-    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">New agent</a>'
-           f'<form method="post" action="{ROOT}/logout"><button>Log out</button></form></nav>'
-           if req and logged_in(req) else "")
-    return HTMLResponse(
-        f'<!doctype html><html><head><meta charset="utf-8"><title>{escape(title)} · AgentHost</title>'
-        f'<meta name="viewport" content="width=device-width">'
-        + (f'<meta http-equiv="refresh" content="10;url={ROOT}{escape(refresh)}">' if refresh else "")
-        + f'<link rel="stylesheet" href="{ROOT}/style.css"></head><body><header><b>AgentHost</b>{nav}</header><main>'
-        + (f'<p class="ok">{escape(ok)}</p>' if ok else "")
-        + (f'<p class="err">{escape(error)}</p>' if error else "")
-        + f"<h1>{escape(title)}</h1>{body}</main></body></html>", status)
+    nav = (f'<nav><a href="{ROOT}/">Agents</a> <form method="post" action="{ROOT}/logout" class="inline">'
+           f'<button>Logout</button></form></nav>' if req and logged_in(req) else "")
+    flash = f'<div class="ok">{escape(OK.get(error, "Done."))}</div>' if error and error in OK else ""
+    err = f'<div class="err">{escape(error)}</div>' if error and error not in OK else ""
+    meta = f'<meta http-equiv="refresh" content="10;url={ROOT}{refresh}">' if refresh else ""
+    return HTMLResponse(f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{escape(title)} – AgentHost</title>'
+                        f'<style>{CSS}</style>{meta}</head><body><header><b>AgentHost</b>{nav}</header>'
+                        f'<main>{flash}{err}{body}</main></body></html>', status=status)
 
 
 def badge(status: str) -> str:
-    return f'<span class="s s-{escape(status)}">{escape(status)}</span>'
+    return f'<span class="s s-{status}">{status}</span>'
 
 
 def usage(v: dict) -> tuple[str, str]:
-    u = v["usage"]
-    cpu = f'{u["cpu_percent"]}% of {v["cpus"]:g}' if u else f'– of {v["cpus"]:g}'
-    mem = f'{u["memory_mb"]:.0f} / {v["memory_mb"]} MB' if u else f'– / {v["memory_mb"]} MB'
-    return cpu, mem
+    u = v.get("usage")
+    return (f"{u['cpu_percent']:.0f}%" if u else "–", f"{u['memory_mb']:.0f} MB" if u else "–")
 
 
 def buttons(name: str, status: str) -> str:
-    acts = ["stop", "restart"] if status == "running" else ["start"]
-    n = escape(name)
-    return " ".join(f'<a class="btn" href="{ROOT}/agents/{n}/{a}">{a}</a>' for a in [*acts, "delete"])
+    return " ".join(f'<a class="btn" href="{ROOT}/agents/{escape(name)}/{a}">{a.capitalize()}</a>' for a in ACTIONS)
 
 
 def kv_lines(d: dict) -> str:
     return "\n".join(f"{k}={v}" for k, v in d.items())
 
 
-# --- Provider presets ----------------------------------------------------------
-# A preset turns one pasted key into the env/secrets each CLI in the image reads. It is a UI
-# convenience: the result is an ordinary Spec. Values verified against docs.ollama.com and models.dev
-# (2026-12); see README "Model providers".
-OLLAMA_URL = "https://ollama.com"  # Claude Code appends /v1/messages itself
-OLLAMA_MODEL_VARS = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-                     "ANTHROPIC_DEFAULT_HAIKU_MODEL")
-OLLAMA_SECRETS = ("OLLAMA_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-CLAUDE_AUTH = {  # auth type -> (secret name, label, prefix)
-    "oauth": ("CLAUDE_CODE_OAUTH_TOKEN", "Subscription token", "sk-ant-oat"),
-    "api": ("ANTHROPIC_API_KEY", "API key", "sk-ant-api"),
-}
-PROVIDERS = {"wuji": "wuji (MLflow)", "claude": "Claude", "ollama": "Ollama Cloud", "manual": "Manual"}
-WUJI_RUNTIMES = {"claude": "Claude Code", "opencode": "OpenCode"}
-MODEL_NAME = r"[A-Za-z0-9][A-Za-z0-9._:/\-]{0,127}"
-
-
-def clean_key(value: str, field: str) -> str:
-    """Strip whitespace anywhere (pasted tokens often wrap or end in a newline); refuse empty."""
-    key = "".join(value.split())
-    if not key:
-        raise ValueError(f"{field}: paste a key")
-    return key
-
-
-def claude_preset(f: dict) -> tuple[dict, dict]:
-    auth = f.get("claude_auth", "oauth")
-    if auth not in CLAUDE_AUTH:
-        raise ValueError("Claude: choose an auth type")
-    name, label, prefix = CLAUDE_AUTH[auth]
-    key = clean_key(f.get("claude_key", ""), f"Claude {label.lower()}")
-    if not key.startswith(prefix):
-        other = next((lbl for _, lbl, p in CLAUDE_AUTH.values() if key.startswith(p)), None)
-        if other:
-            raise ValueError(f"That looks like a Claude {other.lower()}, not a {label.lower()}: "
-                             f"choose “{other}” as the auth type.")
-        raise ValueError(f"Claude {label.lower()} should start with {prefix}…; check what you pasted.")
-    return {}, {name: key}
-
-
-def ollama_preset(f: dict) -> tuple[dict, dict]:
-    key = clean_key(f.get("ollama_key", ""), "Ollama API key")
-    if key.startswith("sk-"):
-        raise ValueError("That looks like an Anthropic or OpenAI key, not an Ollama API key "
-                         "(create one at ollama.com → Settings → Keys).")
-    env = {"ANTHROPIC_BASE_URL": OLLAMA_URL}
-    if model := f.get("ollama_model", "").strip():
-        if not re.fullmatch(MODEL_NAME, model):
-            raise ValueError("Default model: letters, digits and . _ : / - only, e.g. glm-5.3")
-        env |= dict.fromkeys(OLLAMA_MODEL_VARS, model)
-    return env, dict.fromkeys(OLLAMA_SECRETS, key)
-
-
-def wuji_mode(f: dict) -> str | None:
-    """The Spec's `wuji` field: which runtime goes through wuji, or None for every other provider."""
-    if f.get("provider") != "wuji":
-        return None
-    if (mode := f.get("wuji_runtime", "claude")) not in WUJI_RUNTIMES:
-        raise ValueError("wuji: choose a runtime")
-    return mode
-
-
-def preset_env(f: dict) -> tuple[dict, dict]:
-    """(env, secrets) for the chosen provider. Only that provider's fields are read: no mixing."""
-    provider = f.get("provider", "manual")
-    if provider == "wuji":  # AgentHost sets everything itself (see wuji_env in app.py)
-        wuji_mode(f)
-        return {}, {}
-    if provider == "claude":
-        return claude_preset(f)
-    if provider == "ollama":
-        return ollama_preset(f)
-    if provider == "manual":
-        env = parse_kv(f.get("env", ""), "Environment")
-        if bad := [k for k in env if ah.SECRET_NAME.search(k)]:
-            raise ValueError(f"Environment: {bad[0]} looks like a credential. Put this under Credentials: "
-                             "Environment is shown on the agent page.")
-        return env, parse_kv(f.get("secrets", ""), "Credentials")
-    raise ValueError("choose a provider")
-
-
-def provider_of(env: dict, secrets: list[str], wuji: str | None = None) -> str:
-    """Which preset an agent's variables came from, derived from the names (works for API-created agents too)."""
-    if wuji in WUJI_RUNTIMES:
-        return f"wuji → MLflow ({WUJI_RUNTIMES[wuji]})"
-    for name, label, _ in CLAUDE_AUTH.values():
-        if not env and secrets == [name]:
-            return f"Claude ({label.lower()})"
-    if (env.get("ANTHROPIC_BASE_URL") == OLLAMA_URL and set(env) <= {"ANTHROPIC_BASE_URL", *OLLAMA_MODEL_VARS}
-            and set(secrets) == set(OLLAMA_SECRETS)):
-        return "Ollama Cloud" + (f' ({env["ANTHROPIC_MODEL"]})' if env.get("ANTHROPIC_MODEL") else "")
-    return "Manual"
-
-
-def parse_kv(text: str, what: str) -> dict[str, str]:
-    out = {}
-    for i, line in enumerate(text.splitlines(), 1):
-        if line.strip():
-            k, sep, v = line.partition("=")
-            if not sep:
-                raise ValueError(f"{what} line {i}: expected NAME=value")
-            out[k.strip()] = v
-    return out
-
-
-# --- Pages -------------------------------------------------------------------
-@ui.get("/style.css")
-def style():
-    return Response(CSS, media_type="text/css")
-
-
-@ui.get("/login")
-def login_page(req: Request, error: str | None = None):
-    return page("Log in", f'<form method="post" action="{ROOT}/login" class="card">'
-                          '<label>Token <input type="password" name="token" autofocus required '
-                          'autocomplete="current-password"></label><button>Log in</button></form>',
-                req, error, status=401 if error else 200)
-
-
-@ui.post("/login")
-async def login(req: Request):
-    if not hmac.compare_digest((await form(req)).get("token", "").encode(), ah.TOKEN.encode()):
-        ah.audit("ui-login-failed", None, "bad token")
-        return login_page(req, "Wrong token.")
-    ah.audit("ui-login", None)
-    resp = go("/")
-    # Secure only over HTTPS: browsers drop Secure cookies set over plain http (except localhost),
-    # which made a successful login bounce straight back to the login page.
-    resp.set_cookie(COOKIE, sign(int(time.time()) + SESSION_SECONDS), max_age=SESSION_SECONDS,
-                    path=ROOT, secure=https(req), httponly=True, samesite="strict")
-    return resp
-
-
-@ui.post("/logout")
-def logout(req: Request):
-    resp = RedirectResponse(f"{ROOT}/login", 303)
-    resp.delete_cookie(COOKIE, path=ROOT, secure=https(req), httponly=True, samesite="strict")
-    return resp
-
-
 @ui.get("/")
 async def inventory(req: Request):
+    if not logged_in(req):
+        return login_page(req)
     agents = await run_in_threadpool(ah.list_agents)
     rows = "".join(
         f'<tr><td><a href="{ROOT}/agents/{escape(v["name"])}">{escape(v["name"])}</a></td>'
-        f'<td>{badge(v["status"])}{" ⚠" if v["last_error"] else ""}</td>'
-        + "".join(f"<td>{c}</td>" for c in usage(v))
-        + f'<td>{escape(v["forgejo_user"] or "–")}</td><td>{buttons(v["name"], v["status"])}</td></tr>'
+        f'<td>{badge(v["status"])}</td><td>{v["cpus"]}g</td><td>{v["memory_mb"]} MB</td>'
+        f'<td>{escape(v.get("forgejo_user") or "–")}</td><td>{buttons(v["name"], v["status"])}</td></tr>'
         for v in agents)
     used_cpu = sum(v["cpus"] for v in agents)
     used_mem = sum(v["memory_mb"] for v in agents)
@@ -280,24 +124,9 @@ async def inventory(req: Request):
     return page("Agents", body, req, refresh="/")
 
 
-def radio(name: str, value: str, label: str, checked: bool) -> str:
-    return (f'<input type="radio" name="{name}" value="{value}" id="{name}-{value}"{" checked" if checked else ""}>'
-            f'<label for="{name}-{value}" class="tab">{escape(label)}</label>')
-
-
 @ui.get("/new")
 def new_page(req: Request, values: dict | None = None, error: str | None = None):
-    # Credential fields (claude_key, ollama_key, secrets) are never filled back in.
-    default = "wuji" if ah.wuji_configured() else "claude"
-    v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", "provider": default, "claude_auth": "oauth",
-         "wuji_runtime": "claude", "ollama_model": "", **(values or {})}
-    provider = v["provider"] if v["provider"] in PROVIDERS else default
-    auth = v["claude_auth"] if v["claude_auth"] in CLAUDE_AUTH else "oauth"
-    runtime = v["wuji_runtime"] if v["wuji_runtime"] in WUJI_RUNTIMES else "claude"
-    wuji_note = ("" if ah.wuji_configured() else
-                 '<p class="err">wuji is not configured on this AgentHost: set <code>WUJI_URL</code> and '
-                 '<code>WUJI_ADMIN_TOKEN</code> in its <code>.env</code>.</p>')
-    secret = 'type="password" autocomplete="new-password" spellcheck="false"'
+    v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", **(values or {})}
     body = (f'<form method="post" action="{ROOT}/new" class="card">'
             f'<label>Name <input name="name" value="{escape(v["name"])}" required pattern="[a-z0-9][a-z0-9\\-]{{0,30}}">'
             '<small>Lowercase letters, digits and dashes. Also names its Forgejo user.</small></label>'
@@ -305,42 +134,9 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
             f'value="{escape(v["cpus"])}" required><small>Max {ah.MAX_CPUS:g} per agent.</small></label>'
             f'<label>Memory (MB) <input name="memory_mb" type="number" step="256" min="256" max="{ah.MAX_MEMORY_MB}" '
             f'value="{escape(v["memory_mb"])}" required><small>Max {ah.MAX_MEMORY_MB} per agent.</small></label>'
-            # Radios and panels are siblings so CSS (`:checked ~`) can show one panel without JavaScript.
-            '<div class="providers"><b>Provider</b>'
-            + "".join(radio("provider", k, lbl, k == provider) for k, lbl in PROVIDERS.items())
-            + '<div class="panel p-wuji">' + wuji_note
-            + "".join(radio("wuji_runtime", k, lbl, k == runtime) for k, lbl in WUJI_RUNTIMES.items())
-            + '<small class="r-claude">Claude Code sends its calls through wuji to MLflow, with the Claude '
-              'subscription login from AgentHost\'s <code>.env</code>. In Multica, set the agent\'s model to '
-              '<code>praxis-claude-sonnet</code> or <code>praxis-claude-opus</code>, or leave it empty '
-              '(Sonnet).</small>'
-              '<small class="r-opencode">OpenCode sends its calls through wuji to MLflow. No provider key is '
-              'needed. In Multica, set the agent\'s model to e.g. <code>wuji/praxis-xl</code>.</small>'
-              '<small>AgentHost asks wuji for this agent\'s own token and revokes it when the agent is '
-              'deleted. Every call is logged in MLflow, labelled with the agent\'s name.</small></div>'
-            + '<div class="panel p-claude">'
-            + "".join(radio("claude_auth", k, lbl, k == auth) for k, (_, lbl, _) in CLAUDE_AUTH.items())
-            + '<small class="a-oauth">Run <code>claude setup-token</code> on a machine logged in to your Claude '
-              'account and paste the result (<code>sk-ant-oat…</code>). Stored as <code>CLAUDE_CODE_OAUTH_TOKEN</code>.</small>'
-              '<small class="a-api">An Anthropic Console API key (<code>sk-ant-api…</code>). '
-              'Stored as <code>ANTHROPIC_API_KEY</code>.</small>'
-            f'<label>Key <input name="claude_key" {secret}></label>'
-            '<small>Configures Claude Code. No environment variables are set.</small></div>'
-            '<div class="panel p-ollama">'
-            f'<label>Ollama API key <input name="ollama_key" {secret}><small>From ollama.com → Settings → Keys. '
-            'Configures Claude Code, Codex and OpenCode to use Ollama Cloud.</small></label>'
-            f'<label>Default model <input name="ollama_model" value="{escape(v["ollama_model"])}" '
-            'placeholder="glm-5.3" spellcheck="false"><small>Optional, but recommended: Claude Code and Codex '
-            'otherwise default to models Ollama doesn\'t have. A model set on the agent in Multica overrides it. '
-            'Cloud models: ollama.com/search?c=cloud.</small></label></div>'
-            '<div class="panel p-manual">'
-            '<label>Environment <textarea name="env" rows="4" placeholder="ANTHROPIC_BASE_URL=http://ollama.lan:11434">'
-            f'{escape(v["env"])}</textarea><small>One NAME=value per line. Shown on the agent page, so '
-            'keys, tokens and passwords are refused here. Use it for e.g. <code>ANTHROPIC_BASE_URL</code> '
-            'or <code>OPENAI_BASE_URL</code>.</small></label>'
-            '<label>Credentials <textarea name="secrets" rows="3" placeholder="CLAUDE_CODE_OAUTH_TOKEN=…" '
-            'autocomplete="off"></textarea><small>One NAME=value per line. Write-only: after saving, only '
-            'the names are ever shown.</small></label></div></div>'
+            '<label>Environment <textarea name="env" rows="3" placeholder="FOO=bar">'
+            f'{escape(v.get("env", ""))}</textarea><small>One NAME=value per line. '
+            'Shown on the agent page, so no credentials here.</small></label>'
             '<button>Create and start</button></form>')
     return page("New agent", body, req, error, status=422 if error else 200)
 
@@ -349,25 +145,16 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
 async def create(req: Request):
     f = await form(req)
     try:
-        env, secrets = preset_env(f)
         spec = ah.Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
-                       env=env, secrets=secrets, wuji=wuji_mode(f))
+                       env=ah.parse_kv(f.get("env", ""), "Environment"))
         await run_in_threadpool(ah.create_agent, spec)
     except HTTPException as e:
-        if e.status_code == 502 and f.get("name") in ah.state:  # kept, with last_error: show it there
+        if e.status_code == 502 and f.get("name") in ah.state:
             return go(f"/agents/{f['name']}")
-        return new_page(req, redisplay(f), problem(e))
+        return new_page(req, f, problem(e))
     except (ValidationError, ValueError) as e:
-        return new_page(req, redisplay(f), problem(e))
+        return new_page(req, f, problem(e))
     return go(f"/agents/{spec.name}", "created")
-
-
-def redisplay(f: dict) -> dict:
-    """Form values safe to send back with an error: no credential fields, and no Environment line whose
-    name looks secret (the guard above refuses those, so they'd otherwise be echoed right back)."""
-    env = "\n".join(line for line in f.get("env", "").splitlines()
-                    if not ah.SECRET_NAME.search(line.partition("=")[0].strip()))
-    return {k: v for k, v in f.items() if k not in ("claude_key", "ollama_key", "secrets")} | {"env": env}
 
 
 @ui.get("/agents/{name}")
@@ -377,9 +164,8 @@ async def detail(req: Request, name: str):
     except HTTPException as e:
         return page("Not found", "", req, problem(e), status=e.status_code)
     cpu, mem = usage(v)
-    rows = [("Status", badge(v["status"])), ("Provider", escape(provider_of(v["env"], v["secrets"], v["wuji"]))),
-            ("CPU", cpu), ("Memory", mem),
-            ("Forgejo user", escape(v["forgejo_user"] or "–")),
+    rows = [("Status", badge(v["status"])), ("CPU", cpu), ("Memory", mem),
+            ("Forgejo user", escape(v.get("forgejo_user") or "–")),
             ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
             ("Credentials", escape(", ".join(v["secrets"])) or "–")]
     err = (f'<div class="err"><b>Last error</b><pre>{escape(v["last_error"])}</pre>'
@@ -387,15 +173,6 @@ async def detail(req: Request, name: str):
            if v["last_error"] else "")
     body = (err + "<table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows) + "</table>"
             f"<p>{buttons(name, v['status'])}</p>")
-    # wuji mode toggle
-    if ah.wuji_configured():
-        current = v.get("wuji") or ""
-        opts = "".join(f'<option value="{m}"{" selected" if current == m else ""}>{m}</option>'
-                        for m in ("", "claude", "opencode"))
-        body += (f'<form method="post" action="{ROOT}/agents/{escape(name)}/wuji" class="card" style="margin-top:1rem">'
-                 f'<p><b>Wuji mode</b> (takes effect on next start/restart)</p>'
-                 f'<select name="mode">{opts}</select> '
-                 f'<button>Update</button></form>')
     return page(name, body, req, refresh=f"/agents/{name}")
 
 
@@ -428,7 +205,7 @@ async def act(req: Request, name: str, action: str):
             raise HTTPException(404, "no such action")
         await run_in_threadpool(ACTIONS[action], name)
     except HTTPException as e:
-        if e.status_code == 502:  # recorded as last_error on the agent page
+        if e.status_code == 502:
             return go(f"/agents/{name}")
         return page("Error", f'<p><a href="{ROOT}/">Back</a></p>', req, problem(e), status=e.status_code)
     return go(f"/agents/{name}", action)
@@ -447,9 +224,37 @@ def rebuild_confirm(req: Request):
 async def rebuild(req: Request):
     try:
         await run_in_threadpool(ah.rebuild_image)
-    except Exception as e:  # noqa: BLE001 - shown to the operator, nothing secret in a build error
+    except Exception as e:
         return page("Rebuild failed", "", req, problem(e), status=502)
     return go("/", "rebuild")
+
+
+# --- Login / Logout --------------------------------------------------------
+def login_page(req: Request, error: str | None = None) -> HTMLResponse:
+    body = (f'<form method="post" action="{ROOT}/login" class="card">'
+            f'<label>Token <input name="token" type="password" required autocomplete="off"></label>'
+            f'<button>Log in</button></form>')
+    return page("Log in", body, req, error)
+
+
+@ui.post("/login")
+async def login(req: Request):
+    token = (await form(req)).get("token", "")
+    if not hmac.compare_digest(token.encode(), ah.TOKEN.encode()):
+        return login_page(req, "Wrong token.")
+    expires = int(time.time()) + SESSION_SECONDS
+    sig = sign(expires)
+    resp = go("/")
+    resp.set_cookie(COOKIE, f"{expires}:{sig}", max_age=SESSION_SECONDS, httponly=True, samesite="strict",
+                    secure=req.url.scheme == "https")
+    return resp
+
+
+@ui.post("/logout")
+def logout(req: Request):
+    resp = go("/")
+    resp.delete_cookie(COOKIE)
+    return resp
 
 
 CSS = """
@@ -460,24 +265,21 @@ main{max-width:960px;margin:1.5rem auto;padding:0 1.5rem}h1{font-size:1.4rem}
 table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:.45rem .7rem;
 border-bottom:1px solid #e4e4e0;vertical-align:top}th{font-weight:600;color:#555}
 pre{margin:0;white-space:pre-wrap;word-break:break-all;font-size:13px}
-.card{background:#fff;padding:1.2rem;border:1px solid #e4e4e0;max-width:560px}
-label{display:block;margin-bottom:1rem;font-weight:600}small{display:block;font-weight:400;color:#666}
-input,textarea{display:block;width:100%;box-sizing:border-box;font:inherit;padding:.35rem;margin-top:.2rem}
-textarea{font-family:ui-monospace,monospace;font-size:13px}
-button,.btn{font:inherit;padding:.3rem .8rem;border:1px solid #888;background:#fff;color:#1d1d1f;
-cursor:pointer;text-decoration:none;display:inline-block;border-radius:3px}
-.danger{background:#b3261e;color:#fff;border-color:#b3261e}
-.ok{background:#e3f4e1;padding:.6rem}.err{background:#fbe4e2;padding:.6rem;margin-bottom:1rem}
+.err{background:#f6d2cf;padding:.6rem 1rem;margin-bottom:1rem;border-left:3px solid #c41}
+.ok{background:#cdeccb;padding:.6rem 1rem;margin-bottom:1rem;border-left:3px solid #2a4}
 .muted{color:#666}.s{padding:.05rem .45rem;border-radius:3px;background:#ddd;font-size:13px}
-.providers{border-top:1px solid #e4e4e0;padding-top:.8rem;margin-bottom:1rem}.providers>b{display:block}
+.btn{display:inline-block;padding:.35rem .7rem;background:#1d1d1f;color:#fff;text-decoration:none;
+border:none;border-radius:3px;cursor:pointer;font-size:14px}
+button:not(.inline){display:inline-block;padding:.35rem .7rem;background:#1d1d1f;color:#fff;
+border:none;border-radius:3px;cursor:pointer;font-size:14px}
+.danger{background:#c41}.inline{display:inline}
+card{background:#fff;padding:1.2rem 1.5rem;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+label{display:block;margin:.8rem 0}label input,label textarea,label select{width:100%;padding:.35rem .5rem;
+font-size:14px;border:1px solid #ccc;border-radius:3px;box-sizing:border-box}
+small{display:block;color:#555;font-size:13px;margin-top:.15rem}
 input[type=radio]{position:absolute;opacity:0;width:auto}
 .tab{display:inline-block;margin:.4rem .3rem .6rem 0;padding:.25rem .7rem;border:1px solid #888;border-radius:3px;
 font-weight:400;cursor:pointer}input[type=radio]:checked+.tab{background:#1d1d1f;color:#fff;border-color:#1d1d1f}
 input[type=radio]:focus-visible+.tab{outline:2px solid #4a7fd6}
-.panel,.panel small.a-oauth,.panel small.a-api,.panel small.r-claude,.panel small.r-opencode{display:none}
-#provider-wuji:checked~.p-wuji,#provider-claude:checked~.p-claude,#provider-ollama:checked~.p-ollama,
-#provider-manual:checked~.p-manual{display:block}
-#claude_auth-oauth:checked~.a-oauth,#claude_auth-api:checked~.a-api{display:block}
-#wuji_runtime-claude:checked~.r-claude,#wuji_runtime-opencode:checked~.r-opencode{display:block}
 .s-running{background:#cdeccb}.s-exited,.s-missing,.s-dead{background:#f6d2cf}.s-restarting{background:#fbe8b5}
 """
