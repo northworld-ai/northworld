@@ -95,6 +95,14 @@ class MlflowApi:
         r = await self._call("POST", f"{GATEWAY}/model-definitions/update", json=body)
         return r["model_definition"]
 
+    async def delete_model_definition(self, model_definition_id: str) -> None:
+        # Fails (INVALID_STATE) while an endpoint still uses it.
+        await self._call(
+            "DELETE",
+            f"{GATEWAY}/model-definitions/delete",
+            json={"model_definition_id": model_definition_id},
+        )
+
     # --- endpoints ------------------------------------------------------------
 
     async def list_endpoints(self) -> list[dict[str, Any]]:
