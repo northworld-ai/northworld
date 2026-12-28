@@ -1,54 +1,58 @@
-# Northworld: coding agents with controlled ingress and egress, in one file.
+# Northworld: coding agents with controlled ingress and egress, on your own
+# machine, in one file.
 #
-#   Forgejo (git), Multica (task board), MLflow AI Gateway (model calls),
-#   wuji (per-agent token check in front of MLflow), the Rookery (creates and
-#   supervises agents), and a front door with a home page that links to all of it.
+#   Forgejo (git), Multica (task board), the MLflow AI Gateway (model calls),
+#   wuji (each agent's model token), the Rookery (creates and supervises the
+#   agents), and a front door with a home page that links to all of it.
 #
-# Install, from nothing (Linux host with Docker 26+ and Compose v2.30+):
+# Quick start (README.md has the details; the Justfile has these as recipes):
 #
-#   mkdir northworld && cd northworld
-#   curl -fsSLO https://git.lab.kpom.one/kpom/AgentHostRookery/raw/branch/main/northworld/compose.yaml
-#   echo "DOCKER_SOCKET=$(docker context inspect -f '{{.Endpoints.docker.Host}}' | sed 's|^unix://||')" > .env
+#   cp .env.example .env              # your name, email, password, model key, agents
+#   docker compose run --rm setup hosts | sudo tee -a /etc/hosts   # or a DNS record
 #   docker compose up -d
-#   docker compose run --rm setup hosts       # the names to publish; see README.md
-#   docker compose run --rm setup show        # addresses and logins
+#   open http://northworld.internal
 #
-# Everything is on one host port (80 unless NORTHWORLD_PORT says otherwise),
-# routed by name: northworld.local (home), northworld-multica.local,
-# northworld-git.local (web and git over SSH), northworld-mlflow.local and
-# northworld-inbox.local. Inside Docker these names always resolve; on your
-# network, publish them with mDNS (README.md shows how) or put them in DNS.
+# Everything is on one port of this machine (80 unless NORTHWORLD_PORT says
+# otherwise), bound to 127.0.0.1, routed by name under NORTHWORLD_DOMAIN:
+#   northworld.internal          home: links and first steps
+#   multica.northworld.internal  the task board
+#   git.northworld.internal      Forgejo, web and git over SSH
+#   rookery.northworld.internal  the agents
+#   inbox.northworld.internal    Multica's mail (sign-in codes)
+#   mlflow.northworld.internal   the model gateway and its traces
 #
-# Everything is created on first start: the secrets, the Forgejo admin and the
-# Rookery's admin token, the Multica workspace and the agents' token, and the
-# MLflow routes. Add OLLAMA_API_KEY and CLAUDE_CODE_OAUTH_TOKEN to .env for model
-# access, then `docker compose up -d` again. Every setting is in .env.example.
+# Inside Docker the same names lead to the same services, so you and the agents
+# use exactly the same addresses.
 #
-# How it fits together (see README.md):
-#   * Agents are containers the Rookery creates on the `agents` network. Nothing
-#     publishes a port for them. They reach Multica and Forgejo through the
-#     front door by the same names as everyone else, and models only through wuji.
-#   * The Rookery holds the Docker socket and the admin tokens. It is on the
-#     `control` network with wuji, never on `agents`, and its own port is
-#     published on 127.0.0.1 only.
-#   * MLflow holds the provider keys. Only wuji (and you, through the front door
-#     with the admin login) can reach it.
+# How it keeps the guide's rules (README.md, "How it stays safe"):
+#   * Nothing is reachable from any network: the one port is on 127.0.0.1.
+#   * Agents are containers the Rookery creates on the `agents` network. There
+#     they find only the agents' door (Multica and Forgejo) and wuji (models).
+#   * The Rookery holds the Docker socket and the admin tokens, and is never on
+#     the agents' network. MLflow holds the provider keys; only wuji calls it.
 #   * Each service mounts only its own share of the generated secrets.
 
 name: northworld
 
-# The names the front door answers to. Each can be set on its own in .env.
 x-names:
-  home: &home-host ${NORTHWORLD_HOSTNAME:-${NORTHWORLD_NAME:-northworld}.local}
-  multica: &multica-host ${MULTICA_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-multica.local}
-  forgejo: &forgejo-host ${FORGEJO_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-git.local}
-  mlflow: &mlflow-host ${MLFLOW_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-mlflow.local}
-  inbox: &inbox-host ${INBOX_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-inbox.local}
+  domain: &domain ${NORTHWORLD_DOMAIN:-northworld.internal}
   # ":<port>" in addresses, or nothing for port 80.
   port-suffix: &port-suffix "${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}"
+  you: &you ${NORTHWORLD_USER:-owner}
+  email: &email ${NORTHWORLD_EMAIL:-owner@northworld.internal}
+  org: &org ${NORTHWORLD_ORG:-northworld}
 
 # Run the image's own command after loading this service's secrets.
 x-with-secrets: &with-secrets ["/bin/sh", "-c", "set -a && for f in /run/northworld/*/*.env; do . \"$$f\"; done && set +a && exec \"$$@\"", "sh"]
+
+# Caddy with caddy-l4, for both doors: it can serve git over SSH next to the web.
+x-caddy-build: &caddy-build
+  context: .
+  dockerfile_inline: |
+    FROM caddy:2-builder AS build
+    RUN xcaddy build --with github.com/mholt/caddy-l4
+    FROM caddy:2-alpine
+    COPY --from=build /usr/bin/caddy /usr/bin/caddy
 
 services:
   # --- First start ------------------------------------------------------------
@@ -59,32 +63,21 @@ services:
     restart: "no"
     network_mode: none
     environment:
-      NW_HOME_HOST: *home-host
-      NW_MULTICA_HOST: *multica-host
-      NW_FORGEJO_HOST: *forgejo-host
-      NW_MLFLOW_HOST: *mlflow-host
-      NW_INBOX_HOST: *inbox-host
+      NW_DOMAIN: *domain
       NW_PORT_SUFFIX: *port-suffix
-      NW_PORT: ${NORTHWORLD_PORT:-80}
-      ROOKERY_BIND: ${ROOKERY_BIND:-127.0.0.1:8000}
-      NW_ADMIN_USER: ${NORTHWORLD_ADMIN_USER:-northworld}
-      NW_ADMIN_EMAIL: ${NORTHWORLD_ADMIN_EMAIL:-admin@northworld.local}
+      NW_USER: *you
+      NW_EMAIL: *email
+      NW_ORG: *org
+      NW_PASSWORD: ${NORTHWORLD_PASSWORD:-}
     configs:
       - source: setup.sh
         target: /northworld/setup.sh
     volumes:
       - secrets:/secrets
 
-  # --- The front door ---------------------------------------------------------
-  caddy:
-    build:
-      context: .
-      # Caddy with caddy-l4, so git over SSH can share the web port.
-      dockerfile_inline: |
-        FROM caddy:2-builder AS build
-        RUN xcaddy build --with github.com/mholt/caddy-l4
-        FROM caddy:2-alpine
-        COPY --from=build /usr/bin/caddy /usr/bin/caddy
+  # --- Your front door: the one port ------------------------------------------
+  front-door:
+    build: *caddy-build
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
@@ -92,14 +85,11 @@ services:
     command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
     environment:
       NW_PORT: ${NORTHWORLD_PORT:-80}
-      NW_MULTICA_HOST: *multica-host
-      NW_FORGEJO_HOST: *forgejo-host
-      NW_MLFLOW_HOST: *mlflow-host
-      NW_INBOX_HOST: *inbox-host
+      NW_DOMAIN: *domain
     ports:
-      # The one port. Inside the container Caddy listens on the same number, so
-      # an address means the same thing to a browser and to an agent.
-      - "${NORTHWORLD_BIND:-0.0.0.0}:${NORTHWORLD_PORT:-80}:${NORTHWORLD_PORT:-80}"
+      # Inside the container Caddy listens on the same number, so an address
+      # means the same thing in your browser and inside Docker.
+      - "${NORTHWORLD_BIND:-127.0.0.1}:${NORTHWORLD_PORT:-80}:${NORTHWORLD_PORT:-80}"
     configs:
       - source: Caddyfile
         target: /etc/caddy/Caddyfile
@@ -107,20 +97,35 @@ services:
         target: /srv/northworld/index.html
     volumes:
       - {type: volume, source: secrets, target: /run/northworld/caddy, read_only: true, volume: {subpath: caddy}}
-      - caddy-data:/data
-    # The public names also resolve to the front door inside Docker, so every
-    # address means the same thing to a browser, an agent and a service: agents
-    # reach Multica and Forgejo, the Rookery reaches Forgejo's API, and Forgejo
-    # and Multica reach each other (webhooks), all without going out through
-    # the host. The Inbox and MLflow still ask for the admin login.
+    # Services reach each other by the public names too: the Rookery calls
+    # Forgejo's API, and Forgejo and Multica send each other webhooks.
     networks:
       models: {}
       multica:
-        aliases: &public-names [*home-host, *multica-host, *forgejo-host, *mlflow-host, *inbox-host]
+        aliases: &service-names
+          - multica.${NORTHWORLD_DOMAIN:-northworld.internal}
+          - git.${NORTHWORLD_DOMAIN:-northworld.internal}
       forgejo:
-        aliases: *public-names
+        aliases: *service-names
+      rookery:
+        aliases: *service-names
+
+  # --- The agents' door: Multica and Forgejo, nothing else ---------------------
+  agent-door:
+    build: *caddy-build
+    restart: unless-stopped
+    command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
+    environment:
+      NW_PORT: ${NORTHWORLD_PORT:-80}
+      NW_DOMAIN: *domain
+    configs:
+      - source: agent-door.Caddyfile
+        target: /etc/caddy/Caddyfile
+    networks:
+      multica: {}
+      forgejo: {}
       agents:
-        aliases: *public-names
+        aliases: *service-names
 
   # --- Forgejo: git hosting ---------------------------------------------------
   forgejo:
@@ -130,10 +135,10 @@ services:
       setup: {condition: service_completed_successfully}
     environment:
       FORGEJO__database__DB_TYPE: sqlite3
-      FORGEJO__server__DOMAIN: *forgejo-host
-      FORGEJO__server__ROOT_URL: http://${FORGEJO_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-git.local}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/
-      FORGEJO__server__SSH_DOMAIN: *forgejo-host
-      # Clone URLs show the shared port; the front door passes SSH to Forgejo.
+      FORGEJO__server__DOMAIN: &git-host git.${NORTHWORLD_DOMAIN:-northworld.internal}
+      FORGEJO__server__ROOT_URL: &git-url http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/
+      FORGEJO__server__SSH_DOMAIN: *git-host
+      # Clone URLs show the one port; the front door passes SSH to Forgejo.
       FORGEJO__server__SSH_PORT: ${NORTHWORLD_PORT:-80}
       FORGEJO__server__SSH_LISTEN_PORT: "2222"
       FORGEJO__security__INSTALL_LOCK: "true"
@@ -158,8 +163,9 @@ services:
       forgejo: {condition: service_healthy}
     entrypoint: ["/bin/bash", "/northworld/forgejo-init.sh"]
     environment:
-      NW_ADMIN_USER: ${NORTHWORLD_ADMIN_USER:-northworld}
-      NW_ADMIN_EMAIL: ${NORTHWORLD_ADMIN_EMAIL:-admin@northworld.local}
+      NW_USER: *you
+      NW_EMAIL: *email
+      NW_ORG: *org
     configs:
       - source: forgejo-init.sh
         target: /northworld/forgejo-init.sh
@@ -167,6 +173,7 @@ services:
       - forgejo-data:/var/lib/gitea
       - {type: volume, source: secrets, target: /run/northworld/forgejo, read_only: true, volume: {subpath: forgejo}}
       - {type: volume, source: secrets, target: /run/northworld/forgejo-token, volume: {subpath: forgejo-token}}
+      - {type: volume, source: secrets, target: /run/northworld/forgejo-team, volume: {subpath: forgejo-team}}
     networks: [forgejo]
 
   # --- Multica: the task board ------------------------------------------------
@@ -199,19 +206,16 @@ services:
     command: [./entrypoint.sh]
     environment:
       APP_ENV: production
-      FRONTEND_ORIGIN: &multica-url http://${MULTICA_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-multica.local}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}
+      FRONTEND_ORIGIN: &multica-url http://multica.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}
       MULTICA_APP_URL: *multica-url
       CORS_ALLOWED_ORIGINS: *multica-url
       MULTICA_DAEMON_SERVER_URL: *multica-url
-      # Sign-in codes and invitations go to the Inbox, never to the internet.
-      # To send real mail instead, point these at your SMTP server.
-      SMTP_HOST: ${SMTP_HOST:-mailpit}
-      SMTP_PORT: ${SMTP_PORT:-1025}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-northworld@northworld.local}
+      # Sign-in codes and invitations go to the Inbox and never leave this machine.
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_FROM_EMAIL: northworld@${NORTHWORLD_DOMAIN:-northworld.internal}
       MULTICA_VCS_INTEGRATION_ENABLED: "true"
-      DO_NOT_TRACK: ${MULTICA_DO_NOT_TRACK:-true}
+      DO_NOT_TRACK: "true"
     volumes:
       - multica-uploads:/app/data/uploads
       - {type: volume, source: secrets, target: /run/northworld/multica, read_only: true, volume: {subpath: multica}}
@@ -251,9 +255,9 @@ services:
       mailpit: {condition: service_started}
     command: [python, -I, /northworld/multica-init.py]
     environment:
-      NW_ADMIN_EMAIL: ${NORTHWORLD_ADMIN_EMAIL:-admin@northworld.local}
-      NW_WORKSPACE_NAME: ${NORTHWORLD_WORKSPACE_NAME:-Northworld}
-      NW_WORKSPACE_SLUG: ${NORTHWORLD_WORKSPACE_SLUG:-northworld}
+      NW_ADMIN_EMAIL: *email
+      NW_WORKSPACE_NAME: Northworld
+      NW_WORKSPACE_SLUG: northworld
     configs:
       - source: multica-init.py
         target: /northworld/multica-init.py
@@ -284,8 +288,8 @@ services:
       - --workers=1
       - --backend-store-uri=sqlite:////data/mlflow.db
       - --artifacts-destination=/data/artifacts
-      - --allowed-hosts=mlflow,mlflow:5000,localhost,localhost:*,127.0.0.1,127.0.0.1:*,${MLFLOW_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-mlflow.local},${MLFLOW_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-mlflow.local}:*
-      - --cors-allowed-origins=http://${MLFLOW_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-mlflow.local}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}
+      - --allowed-hosts=mlflow,mlflow:5000,mlflow.${NORTHWORLD_DOMAIN:-northworld.internal},mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}:*
+      - --cors-allowed-origins=http://mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}
     environment:
       # Lets you add a model host on your own network (e.g. a local Ollama).
       MLFLOW_GATEWAY_API_BASE_ALLOW_PRIVATE_IPS: "true"
@@ -313,7 +317,7 @@ services:
       WUJI_MLFLOW_URL: http://mlflow:5000
       # wuji writes this into MLflow's ollama-cloud connection. Without a real
       # key OpenCode's routes answer 401, and Claude Code (which brings its own
-      # login) still works. Set OLLAMA_API_KEY in .env and `docker compose up -d`.
+      # login) still works.
       OLLAMA_API_KEY: ${OLLAMA_API_KEY:-not-set}
     volumes:
       - wuji-data:/data
@@ -333,8 +337,8 @@ services:
     command: [uvicorn, agenthost.app:app, --host, 0.0.0.0, --port, "8000"]
     environment:
       MULTICA_SERVER_URL: *multica-url
-      FORGEJO_URL: http://${FORGEJO_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-git.local}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}
-      # Agents use the front door's SSH port on their own network (see Caddyfile).
+      FORGEJO_URL: http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}
+      # Agents reach Forgejo's SSH on the agents' door (see agent-door.Caddyfile).
       FORGEJO_SSH_PORT: "2222"
       WUJI_URL: http://wuji:8080
       AGENTHOST_NETWORK: northworld-agents
@@ -344,8 +348,6 @@ services:
       AGENTHOST_PIDS_LIMIT: ${AGENTHOST_PIDS_LIMIT:-1024}
       # The Claude subscription login (`claude setup-token`) every agent's Claude Code uses.
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
-    ports:
-      - "${ROOKERY_BIND:-127.0.0.1:8000}:8000"
     volumes:
       # The Rookery is the only container that gets the Docker socket.
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
@@ -353,15 +355,38 @@ services:
       - {type: volume, source: secrets, target: /run/northworld/rookery, read_only: true, volume: {subpath: rookery}}
       - {type: volume, source: secrets, target: /run/northworld/forgejo-token, read_only: true, volume: {subpath: forgejo-token}}
       - {type: volume, source: secrets, target: /run/northworld/multica-token, read_only: true, volume: {subpath: multica-token}}
-    networks: [control, forgejo]
+    # `rookery` is shared with the front door only (its page, and Forgejo's API).
+    networks: [control, rookery]
+
+  agents-init:
+    image: python:3.12-slim
+    restart: "no"
+    depends_on:
+      rookery: {condition: service_started}
+    command: [python, -I, /northworld/agents-init.py]
+    environment:
+      NW_AGENTS: ${NORTHWORLD_AGENTS:-}
+      NW_ORG: *org
+      NW_WORKSPACE_SLUG: northworld
+      # Only whether the login is set, never its value: it picks Claude Code or OpenCode.
+      NW_HAS_CLAUDE_LOGIN: ${CLAUDE_CODE_OAUTH_TOKEN:+yes}
+    configs:
+      - source: agents-init.py
+        target: /northworld/agents-init.py
+    volumes:
+      - {type: volume, source: secrets, target: /run/northworld/agents-init, read_only: true, volume: {subpath: agents-init}}
+      - {type: volume, source: secrets, target: /run/northworld/forgejo-team, read_only: true, volume: {subpath: forgejo-team}}
+      - {type: volume, source: secrets, target: /run/northworld/multica-token, read_only: true, volume: {subpath: multica-token}}
+    networks: [rookery, forgejo, multica]
 
 networks:
-  # Created here so wuji can join it; the Rookery attaches every agent to it.
-  # `docker compose down` leaves it in place while agents are attached to it.
+  # Created here so wuji and the agents' door can join it; the Rookery attaches
+  # every agent to it. `docker compose down` leaves it while agents are on it.
   agents:
     name: northworld-agents
   control:
     name: northworld-control
+  rookery: {}
   models: {}
   forgejo: {}
   multica: {}
@@ -370,7 +395,6 @@ networks:
 
 volumes:
   secrets:
-  caddy-data:
   forgejo-data:
   postgres-data:
   multica-uploads:
@@ -385,12 +409,13 @@ configs:
       #!/bin/sh
       # Northworld setup. Runs before everything else on every `docker compose up`.
       #
-      #   init  create every internal secret once (kept in /secrets/setup, which only
-      #         this container mounts), then give each service only its own share.
-      #   show  print the addresses and the logins a person needs.
-      #   hosts IP  print the names, for /etc/avahi/hosts (mDNS) or /etc/hosts.
+      #   init   create every internal secret once (kept in /secrets/setup, which only
+      #          this container mounts), then give each service only its own share.
+      #   show   print the addresses and your login.
+      #   hosts  print the lines that point Northworld's names at this machine, for
+      #          /etc/hosts (not needed when NORTHWORLD_DOMAIN has a DNS record).
       #
-      # Nothing here is ever printed by `init`, so `docker compose logs` stays clean.
+      # `init` never prints a secret, so `docker compose logs` stays clean.
       set -eu
       S=$${NW_SECRETS_DIR:-/secrets}
       M=$$S/setup
@@ -406,6 +431,7 @@ configs:
         mv "$$M/$$1.tmp" "$$M/$$1"
       }
       val() { cat "$$M/$$1"; }
+      put() { printf '%s' "$$2" > "$$M/$$1.tmp" && mv "$$M/$$1.tmp" "$$M/$$1"; }
 
       # share DIR FILE < content: one service's copy. Only that service mounts DIR.
       share() {
@@ -418,11 +444,36 @@ configs:
       # env file line, single-quoted so `.` can source it (values never contain ').
       kv() { printf "%s='%s'\n" "$$1" "$$2"; }
 
+      names() {
+        for n in "$$NW_DOMAIN" "multica.$$NW_DOMAIN" "git.$$NW_DOMAIN" "rookery.$$NW_DOMAIN" \
+                 "inbox.$$NW_DOMAIN" "mlflow.$$NW_DOMAIN"; do
+          echo "$$n"
+        done
+      }
+
       init() {
+        case $$NW_USER in
+          *[!A-Za-z0-9_.-]* | "") echo "setup: NORTHWORLD_USER may use only letters, digits, '-', '_' and '.'" >&2; exit 1 ;;
+        esac
+        case $$NW_ORG in
+          *[!A-Za-z0-9_.-]* | "") echo "setup: NORTHWORLD_ORG may use only letters, digits, '-', '_' and '.'" >&2; exit 1 ;;
+        esac
+        [ "$$NW_USER" != "$$NW_ORG" ] || { echo "setup: NORTHWORLD_USER and NORTHWORLD_ORG must differ" >&2; exit 1; }
+
         umask 077
         mkdir -p "$$M"
         chmod 0700 "$$M"
-        keep admin_password rand_pw
+        # Your password: NORTHWORLD_PASSWORD when set (and kept in step with it), else generated once.
+        if [ -n "$${NW_PASSWORD:-}" ]; then
+          case $$NW_PASSWORD in *"'"*) echo "setup: NORTHWORLD_PASSWORD must not contain '" >&2; exit 1 ;; esac
+          [ "$${#NW_PASSWORD}" -ge 8 ] || { echo "setup: NORTHWORLD_PASSWORD must be at least 8 characters" >&2; exit 1; }
+          if [ "$$(cat "$$M/admin_password" 2>/dev/null)" != "$$NW_PASSWORD" ]; then
+            put admin_password "$$NW_PASSWORD"
+            rm -f "$$M/admin_password_hash"
+          fi
+        else
+          keep admin_password rand_pw
+        fi
         keep agenthost_token rand_hex
         keep wuji_admin_token rand_hex
         keep multica_jwt_secret rand_hex
@@ -436,11 +487,11 @@ configs:
         fi
 
         umask 022
-        # Caddy: the login for the Inbox and MLflow pages.
-        { kv NW_ADMIN_USER "$$NW_ADMIN_USER"; kv NW_ADMIN_HASH "$$(val admin_password_hash)"; } | share caddy caddy.env
-        # Forgejo: its own secret key, and the admin password forgejo-init sets.
+        # The front door: your login, for the Inbox and MLflow pages.
+        { kv NW_ADMIN_USER "$$NW_USER"; kv NW_ADMIN_HASH "$$(val admin_password_hash)"; } | share caddy caddy.env
+        # Forgejo: its own secret key, and your password for forgejo-init to set.
         val forgejo_secret_key | share forgejo secret_key
-        kv NW_ADMIN_PASSWORD "$$(val admin_password)" | share forgejo admin.env
+        { kv NW_ADMIN_PASSWORD "$$(val admin_password)"; kv NW_PASSWORD_FROM_ENV "$${NW_PASSWORD:+yes}"; } | share forgejo admin.env
         # Multica and its database.
         val postgres_password | share postgres password
         {
@@ -453,96 +504,125 @@ configs:
         # wuji, and the Rookery (which also gets the Forgejo and Multica tokens below).
         kv WUJI_ADMIN_TOKEN "$$(val wuji_admin_token)" | share wuji wuji.env
         { kv AGENTHOST_TOKEN "$$(val agenthost_token)"; kv WUJI_ADMIN_TOKEN "$$(val wuji_admin_token)"; } | share rookery rookery.env
-        # Written later by forgejo-init (uid 1000) and multica-init; read by the Rookery.
-        mkdir -p "$$S/forgejo-token" "$$S/multica-token"
-        chown 1000:1000 "$$S/forgejo-token" || [ "$$(id -u)" != 0 ]  # forgejo-init writes here
-        chmod 0755 "$$S/forgejo-token" "$$S/multica-token"
-        echo "setup: secrets ready. To see the logins: docker compose run --rm setup show"
+        # agents-init creates the starting agents through the Rookery's API.
+        kv AGENTHOST_TOKEN "$$(val agenthost_token)" | share agents-init rookery.env
+        # Written later by forgejo-init (uid 1000) and multica-init.
+        mkdir -p "$$S/forgejo-token" "$$S/forgejo-team" "$$S/multica-token"
+        chown 1000:1000 "$$S/forgejo-token" "$$S/forgejo-team" || [ "$$(id -u)" != 0 ]
+        chmod 0755 "$$S/forgejo-token" "$$S/forgejo-team" "$$S/multica-token"
+        echo "setup: secrets ready. Addresses and your login: docker compose run --rm setup show"
       }
 
       show() {
         [ -s "$$M/admin_password" ] || { echo "Northworld has not been started yet: run docker compose up -d first." >&2; exit 1; }
         p=$$NW_PORT_SUFFIX
-        pw=$$(val admin_password)
+        if [ -n "$${NW_PASSWORD:-}" ]; then pw="(NORTHWORLD_PASSWORD in .env)"; else pw=$$(val admin_password); fi
         cat <<EOF
 
-      Northworld. Keep this private: these logins control everything here.
+      Northworld at http://$$NW_DOMAIN$$p
 
-        Home     http://$$NW_HOME_HOST$$p
-        Multica  http://$$NW_MULTICA_HOST$$p
-                 sign in as $$NW_ADMIN_EMAIL; the sign-in code arrives in the Inbox
-        Forgejo  http://$$NW_FORGEJO_HOST$$p   (git over SSH: port $$NW_PORT)
-                 user $$NW_ADMIN_USER   password $$pw
-        Inbox    http://$$NW_INBOX_HOST$$p
-                 user $$NW_ADMIN_USER   password $$pw
-        MLflow   http://$$NW_MLFLOW_HOST$$p
-                 user $$NW_ADMIN_USER   password $$pw
-        Rookery  http://$$ROOKERY_BIND   (from this host only; ssh -L $${ROOKERY_BIND##*:}:$$ROOKERY_BIND <this host>)
-                 token $$(val agenthost_token)
+        You      user $$NW_USER   password $$pw
+                 Multica sign-in: $$NW_EMAIL (the code arrives in the Inbox)
+
+        Multica  http://multica.$$NW_DOMAIN$$p
+        Forgejo  http://git.$$NW_DOMAIN$$p     push repos to $$NW_ORG/ for the agents
+        Rookery  http://rookery.$$NW_DOMAIN$$p token $$(val agenthost_token)
+        Inbox    http://inbox.$$NW_DOMAIN$$p
+        MLflow   http://mlflow.$$NW_DOMAIN$$p
+
+      If these names don't open, point them at this machine: docker compose run --rm setup hosts
 
       EOF
       }
 
-      # hosts IP: the names, as lines for /etc/avahi/hosts (mDNS) or /etc/hosts.
       hosts() {
-        ip=$${1:-}
-        if [ -z "$$ip" ]; then
-          echo "usage: docker compose run --rm setup hosts <this host's LAN IP>" >&2
-          echo "  e.g. docker compose run --rm setup hosts \"\$$(hostname -I | cut -d' ' -f1)\"" >&2
-          exit 2
-        fi
-        for n in "$$NW_HOME_HOST" "$$NW_MULTICA_HOST" "$$NW_FORGEJO_HOST" "$$NW_MLFLOW_HOST" "$$NW_INBOX_HOST"; do
-          printf '%s %s\n' "$$ip" "$$n"
-        done
+        echo "# Northworld"
+        names | while read -r n; do printf '127.0.0.1 %s\n' "$$n"; done
       }
 
       case "$${1:-init}" in
         init) init ;;
         show) show ;;
-        hosts) shift; hosts "$$@" ;;
-        *) echo "usage: setup [init|show|hosts IP]" >&2; exit 2 ;;
+        hosts) hosts ;;
+        *) echo "usage: setup [init|show|hosts]" >&2; exit 2 ;;
       esac
   forgejo-init.sh:
     content: |
       #!/bin/bash
       # Forgejo first-run setup, in a throwaway container from Forgejo's own image
-      # (same data volume, same app.ini). Creates the admin account and the admin
-      # token the Rookery uses to create one Forgejo user per agent. Safe to re-run.
+      # (same data volume, same app.ini). Safe to re-run. It makes sure that:
+      #   * your account exists and is the admin (password from .env, if you set one),
+      #   * the organisation the agents work in exists, with an `agents` team that
+      #     can write to every repository in it, and nothing else,
+      #   * the Rookery has an admin token (to create one Forgejo user per agent),
+      #   * agents-init has a token to add those users to the team.
       set -euo pipefail
       run=$${NW_RUN_DIR:-/run/northworld}
       # shellcheck source=/dev/null
-      . "$$run/forgejo/admin.env"  # NW_ADMIN_PASSWORD
-      user=$$NW_ADMIN_USER
-      out=$$run/forgejo-token/forgejo.env
+      . "$$run/forgejo/admin.env"  # NW_ADMIN_PASSWORD, NW_PASSWORD_FROM_ENV
+      user=$$NW_USER
+      org=$$NW_ORG
       api=$${NW_FORGEJO_API:-http://forgejo:3000/api/v1}
+      log() { echo "forgejo-init: $$*"; }
 
       for _ in $$(seq 120); do
-        curl -fsS -o /dev/null "$$api/version" && break
+        curl -fsS -o /dev/null "$$api/version" 2>/dev/null && break
         sleep 2
       done
 
+      # --- your account ---------------------------------------------------------------
       admins=$$(forgejo admin user list --admin | awk 'NR > 1 { print $$2 }')
       if ! grep -qx "$$user" <<< "$$admins"; then
-        forgejo admin user create --admin --username "$$user" --email "$$NW_ADMIN_EMAIL" \
+        forgejo admin user create --admin --username "$$user" --email "$$NW_EMAIL" \
           --password "$$NW_ADMIN_PASSWORD" --must-change-password=false
-        echo "forgejo-init: created admin user $$user"
+        log "created your account, $$user"
+      elif [ "$${NW_PASSWORD_FROM_ENV:-}" = yes ]; then
+        # .env is where your password lives: keep Forgejo in step with it.
+        forgejo admin user change-password --username "$$user" --password "$$NW_ADMIN_PASSWORD" \
+          --must-change-password=false >/dev/null
       fi
 
-      if [ -s "$$out" ]; then
-        # shellcheck source=/dev/null
-        . "$$out"
-        if curl -fsS -o /dev/null -H "Authorization: token $$FORGEJO_ADMIN_TOKEN" "$$api/user" 2>/dev/null; then
-          echo "forgejo-init: the Rookery's admin token still works"
-          exit 0
-        fi
+      # --- the agents' organisation and team ------------------------------------------
+      as_you=(-u "$$user:$$NW_ADMIN_PASSWORD" -H 'Content-Type: application/json')
+      if ! curl -fsS -o /dev/null "$${as_you[@]}" "$$api/orgs/$$org" 2>/dev/null; then
+        curl -fsS -o /dev/null "$${as_you[@]}" -d "{\"username\": \"$$org\", \"visibility\": \"private\"}" "$$api/orgs"
+        log "created organisation $$org"
       fi
-      # write:admin creates agent users; read:user looks them up. Nothing else.
-      token=$$(forgejo admin user generate-access-token --username "$$user" \
-        --token-name "rookery-$$(date +%s)" --scopes write:admin,read:user --raw | tail -n 1)
-      [[ $$token =~ ^[0-9a-f]{40}$$ ]] || { echo "forgejo-init: unexpected token output" >&2; exit 1; }
-      printf "FORGEJO_ADMIN_TOKEN='%s'\n" "$$token" > "$$out.tmp"
-      mv "$$out.tmp" "$$out"
-      echo "forgejo-init: issued the Rookery's admin token"
+      if ! curl -fsS "$${as_you[@]}" "$$api/orgs/$$org/teams" | grep -q '"name":"agents"'; then
+        # Write to code, issues and pull requests in every repository of the
+        # organisation; read the rest; never create repositories or administer.
+        curl -fsS -o /dev/null "$${as_you[@]}" "$$api/orgs/$$org/teams" -d '{
+          "name": "agents", "description": "Northworld agents: write to every repository here",
+          "permission": "write", "includes_all_repositories": true, "can_create_org_repo": false,
+          "units_map": {"repo.code": "write", "repo.issues": "write", "repo.pulls": "write",
+                        "repo.releases": "read", "repo.wiki": "read", "repo.projects": "read",
+                        "repo.packages": "none", "repo.actions": "none",
+                        "repo.ext_issues": "none", "repo.ext_wiki": "none"}}'
+        log "created team $$org/agents"
+      fi
+
+      # --- tokens -----------------------------------------------------------------------
+      # mint FILE VAR SCOPES: keep a token that still works, else issue a new one.
+      mint() {
+        local out=$$1 var=$$2 scopes=$$3 token
+        if [ -s "$$out" ]; then
+          # shellcheck source=/dev/null
+          . "$$out"
+          if curl -fsS -o /dev/null -H "Authorization: token $${!var}" "$$api/user" 2>/dev/null; then
+            return 0
+          fi
+        fi
+        token=$$(forgejo admin user generate-access-token --username "$$user" \
+          --token-name "$$var-$$(date +%s)" --scopes "$$scopes" --raw | tail -n 1)
+        [[ $$token =~ ^[0-9a-f]{40}$$ ]] || { echo "forgejo-init: unexpected token output" >&2; exit 1; }
+        printf "%s='%s'\n" "$$var" "$$token" > "$$out.tmp"
+        mv "$$out.tmp" "$$out"
+        log "issued $$var ($$scopes)"
+      }
+      # The Rookery: create agent users (write:admin) and look them up (read:user).
+      mint "$$run/forgejo-token/forgejo.env" FORGEJO_ADMIN_TOKEN write:admin,read:user
+      # agents-init: add agent users to the agents team.
+      mint "$$run/forgejo-team/forgejo.env" FORGEJO_TEAM_TOKEN write:organization,read:user
   multica-init.py:
     content: |
       """Multica first-run setup: sign in as the Northworld admin, create the
@@ -692,46 +772,173 @@ configs:
           except Exception as e:  # noqa: BLE001
               log(f"failed: {e}")
               sys.exit(1)
+  agents-init.py:
+    content: |
+      """Create the starting agents listed in NORTHWORLD_AGENTS, on every side:
+
+        1. the Rookery: the agent's container, its own Forgejo user and wuji token;
+        2. Forgejo: that user joins the `agents` team, so it can work in every
+           repository of the Northworld organisation (and nowhere else);
+        3. Multica: an agent of the same name on the runtime the container registers.
+
+      Safe to re-run: anything that already exists is left as it is. Agents you
+      remove from the list are not deleted; delete them in the Rookery and Multica.
+      """
+      import json
+      import os
+      import re
+      import sys
+      import time
+      import urllib.error
+      import urllib.request
+
+      ROOKERY = "http://rookery:8000"
+      FORGEJO = "http://forgejo:3000/api/v1"
+      MULTICA = "http://multica-api:8080"
+      ORG = os.environ["NW_ORG"]
+      SLUG = os.environ.get("NW_WORKSPACE_SLUG", "northworld")
+      CLAUDE = bool(os.environ.get("NW_HAS_CLAUDE_LOGIN"))
+      NAMES = [n.strip().lower() for n in os.environ.get("NW_AGENTS", "").split(",") if n.strip()]
+
+
+      def log(msg):
+          print(f"agents-init: {msg}", flush=True)
+
+
+      def env_file(path, var):
+          with open(path) as f:
+              m = re.search(rf"{var}='([^']+)'", f.read())
+          if not m:
+              raise RuntimeError(f"{var} missing from {path}")
+          return m.group(1)
+
+
+      class HTTPStatusError(RuntimeError):
+          def __init__(self, status, msg):
+              super().__init__(msg)
+              self.status = status
+
+
+      def call(method, url, body=None, headers=None, timeout=60):
+          req = urllib.request.Request(url, method=method,
+                                       data=None if body is None else json.dumps(body).encode())
+          req.add_header("Accept", "application/json")
+          if body is not None:
+              req.add_header("Content-Type", "application/json")
+          for k, v in (headers or {}).items():
+              req.add_header(k, v)
+          try:
+              with urllib.request.urlopen(req, timeout=timeout) as r:
+                  raw = r.read()
+          except urllib.error.HTTPError as e:
+              detail = e.read()[:300].decode(errors="replace")
+              raise HTTPStatusError(e.code, f"{method} {url} -> {e.code}: {detail}") from None
+          return json.loads(raw) if raw else None
+
+
+      def items(found, key):
+          if isinstance(found, dict):
+              return found.get(key) or []
+          return found or []
+
+
+      def until(what, fn, seconds):
+          deadline = time.time() + seconds
+          while True:
+              try:
+                  result = fn()
+                  if result:
+                      return result
+              except (OSError, HTTPStatusError) as e:
+                  if time.time() > deadline:
+                      raise RuntimeError(f"{what}: {e}") from None
+              if time.time() > deadline:
+                  raise RuntimeError(f"{what}: not ready after {seconds}s")
+              time.sleep(5)
+
+
+      def main():
+          if not NAMES:
+              log("NORTHWORLD_AGENTS is empty; nothing to create")
+              return 0
+          bad = [n for n in NAMES if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", n)]
+          if bad:
+              raise RuntimeError(f"agent names must be lowercase letters, digits and '-': {bad}")
+
+          rookery = {"Authorization": "Bearer " + env_file("/run/northworld/agents-init/rookery.env", "AGENTHOST_TOKEN")}
+          forgejo = {"Authorization": "token " + env_file("/run/northworld/forgejo-team/forgejo.env", "FORGEJO_TEAM_TOKEN")}
+          multica = {"Authorization": "Bearer " + env_file("/run/northworld/multica-token/multica.env", "MULTICA_TOKEN"),
+                     "X-Workspace-Slug": SLUG}
+
+          # The Rookery answers once it has built the agent image (minutes, on a first start).
+          until("the Rookery", lambda: call("GET", f"{ROOKERY}/agents", headers=rookery) is not None, 1800)
+          team = next(t for t in call("GET", f"{FORGEJO}/orgs/{ORG}/teams", headers=forgejo) if t["name"] == "agents")
+          runtime, model = ("claude", "praxis-claude-sonnet") if CLAUDE else ("opencode", "wuji/praxis-xl")
+
+          for name in NAMES:
+              try:
+                  agent = call("GET", f"{ROOKERY}/agents/{name}", headers=rookery)
+              except HTTPStatusError as e:
+                  if e.status != 404:
+                      raise
+                  log(f"{name}: creating its container (Rookery)")
+                  agent = call("POST", f"{ROOKERY}/agents", {"name": name}, headers=rookery, timeout=600)
+              user = agent.get("forgejo_user")
+              if user:
+                  call("PUT", f"{FORGEJO}/teams/{team['id']}/members/{user}", headers=forgejo)
+                  log(f"{name}: {user} can work in every repository of {ORG}")
+
+              display = name[:1].upper() + name[1:]
+              existing = items(call("GET", f"{MULTICA}/api/agents", headers=multica), "agents")
+              if any(a.get("name", "").lower() == name for a in existing):
+                  continue
+
+              def registered():
+                  for rt in items(call("GET", f"{MULTICA}/api/runtimes", headers=multica), "runtimes"):
+                      if rt.get("daemon_id") == f"agenthost-{name}" and rt.get("provider") == runtime:
+                          return rt
+                  return None
+
+              rt = until(f"{name}: its {runtime} runtime in Multica", registered, 900)
+              call("POST", f"{MULTICA}/api/agents", {"name": display, "runtime_id": rt["id"], "model": model},
+                   headers=multica)
+              log(f"{name}: created Multica agent {display} ({runtime}, {model})")
+          return 0
+
+
+      if __name__ == "__main__":
+          try:
+              sys.exit(main())
+          except Exception as e:  # noqa: BLE001
+              log(f"failed: {e}")
+              sys.exit(1)
   Caddyfile:
     content: |
-      # Northworld's front door: one port for everything. Web traffic is routed by
-      # name; SSH (git push and pull) is recognised on the same port and passed to
-      # Forgejo. Plain HTTP, for a trusted network.
+      # Northworld's front door, for you: one port on this machine for everything.
+      # Web traffic is routed by name; git over SSH is recognised on the same port
+      # and passed to Forgejo. Agents never reach this door (see agent-door).
       {
       	admin off
       	auto_https off
-      	# Agents reach Forgejo's SSH here, on the agents' network only (not
-      	# published). Unlike the shared port below, it works for tools that wait
-      	# for the server to speak first, such as ssh-keyscan.
-      	layer4 {
-      		:{$$NW_AGENT_SSH_PORT:2222} {
-      			route {
-      				proxy {$$NW_SSH_UPSTREAM:forgejo:2222}
-      			}
-      		}
-      	}
-      	# People use the one shared port for git over SSH as well as the web.
       	servers :{$$NW_PORT} {
       		listener_wrappers {
       			layer4 {
       				@ssh ssh
       				route @ssh {
-      					proxy {$$NW_SSH_UPSTREAM:forgejo:2222}
+      					proxy forgejo:2222
       				}
       			}
       		}
       	}
       }
 
-      (admin_login) {
+      (your_login) {
       	basic_auth {
       		{$$NW_ADMIN_USER} {$$NW_ADMIN_HASH}
       	}
       }
 
-      # Multica: the web app, with the API's WebSockets and sign-in calls sent
-      # straight to the backend (Multica's own single-domain layout).
-      http://{$$NW_MULTICA_HOST}:{$$NW_PORT} {
+      (multica) {
       	@ws path /ws /ws/* /collab /api/daemon/ws
       	handle @ws {
       		reverse_proxy multica-api:8080 {
@@ -750,27 +957,75 @@ configs:
       	}
       }
 
-      http://{$$NW_FORGEJO_HOST}:{$$NW_PORT} {
+      http://multica.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	import multica
+      }
+
+      http://git.{$$NW_DOMAIN}:{$$NW_PORT} {
       	reverse_proxy forgejo:3000
       }
 
-      # MLflow has no login of its own, so it gets the admin login here.
-      http://{$$NW_MLFLOW_HOST}:{$$NW_PORT} {
-      	import admin_login
-      	reverse_proxy mlflow:5000
+      # The Rookery has its own login (its token).
+      http://rookery.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	reverse_proxy rookery:8000
       }
 
-      # The Inbox holds every Multica sign-in code: same login.
-      http://{$$NW_INBOX_HOST}:{$$NW_PORT} {
-      	import admin_login
+      # The Inbox holds every Multica sign-in code, and MLflow has no login of its
+      # own: both get yours.
+      http://inbox.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	import your_login
       	reverse_proxy mailpit:8025
       }
 
-      # Home, and anything else (an IP address, a name not listed above): the page
-      # with the links and the first steps.
+      http://mlflow.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	import your_login
+      	reverse_proxy mlflow:5000
+      }
+
+      # Home, and anything else (a bare IP, an unknown name): links and first steps.
       http://:{$$NW_PORT} {
       	root * /srv/northworld
       	file_server
+      }
+  agent-door.Caddyfile:
+    content: |
+      # The agents' door: the only Northworld service on the agents' network.
+      # Agents resolve multica.<domain> and git.<domain> to it, so they use exactly
+      # the addresses you do. It serves those two and nothing else: no Rookery, no
+      # Inbox, no MLflow, not even the home page.
+      {
+      	admin off
+      	auto_https off
+      	# Forgejo's SSH for git push and pull. A port of its own: the agent's setup
+      	# reads Forgejo's host key with ssh-keyscan, which waits for the server to
+      	# speak first, so it can't share the web port the way your door does.
+      	layer4 {
+      		:2222 {
+      			route {
+      				proxy forgejo:2222
+      			}
+      		}
+      	}
+      }
+
+      http://multica.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	@ws path /ws /ws/* /api/daemon/ws
+      	handle @ws {
+      		reverse_proxy multica-api:8080 {
+      			flush_interval -1
+      		}
+      	}
+      	handle {
+      		reverse_proxy multica-web:3000
+      	}
+      }
+
+      http://git.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	reverse_proxy forgejo:3000
+      }
+
+      http://:{$$NW_PORT} {
+      	respond "Not here." 404
       }
   index.html:
     content: |
@@ -782,7 +1037,7 @@ configs:
       <title>Northworld</title>
       <style>
         :root { color-scheme: dark; --fg: #f2f2f2; --muted: #a8a8a8; --line: #333; --card: #161616;
-                --gold: #f5d76e; --blue: #6cb6ff; --green: #5fe3a1; --violet: #d9a6ff; }
+                --gold: #f5d76e; --blue: #6cb6ff; --green: #5fe3a1; --violet: #d9a6ff; --red: #ff9b8f; }
         * { box-sizing: border-box; }
         body { margin: 0; background: #0a0a0a; color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
         main { max-width: 960px; margin: 0 auto; padding: 48px 24px; }
@@ -806,46 +1061,41 @@ configs:
         <p class="sub">Coding agents with one way in, one way out for model calls, and one way out for code.</p>
 
         <div class="grid">
-          <a class="card" style="--c: var(--blue)" href="http://${MULTICA_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-multica.local}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
-            <b>Multica</b> <span class="url">${MULTICA_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-multica.local}</span>
-            <p>The task board. Write and assign work here. Sign in as <code>${NORTHWORLD_ADMIN_EMAIL:-admin@northworld.local}</code>; the code arrives in the Inbox.</p>
+          <a class="card" style="--c: var(--blue)" href="http://multica.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+            <b>Multica</b> <span class="url">multica.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
+            <p>The task board. Write work and assign it to an agent. Sign in as <code>${NORTHWORLD_EMAIL:-owner@northworld.internal}</code>; the code arrives in the Inbox.</p>
           </a>
-          <a class="card" style="--c: var(--green)" href="http://${FORGEJO_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-git.local}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
-            <b>Forgejo</b> <span class="url">${FORGEJO_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-git.local}</span>
-            <p>Git and pull requests. Agents push here as their own users; you review and merge.</p>
+          <a class="card" style="--c: var(--green)" href="http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+            <b>Forgejo</b> <span class="url">git.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
+            <p>Git and pull requests. Push repositories to <code>${NORTHWORLD_ORG:-northworld}/</code> and every agent can work on them; you review and merge.</p>
           </a>
-          <a class="card" style="--c: var(--gold)" href="http://${INBOX_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-inbox.local}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
-            <b>Inbox</b> <span class="url">${INBOX_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-inbox.local}</span>
-            <p>Mail Multica sends, including sign-in codes. Nothing leaves this host.</p>
+          <a class="card" style="--c: var(--red)" href="http://rookery.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+            <b>Rookery</b> <span class="url">rookery.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
+            <p>Creates, starts and stops agents. The starting agents come from <code>NORTHWORLD_AGENTS</code> in <code>.env</code>.</p>
           </a>
-          <a class="card" style="--c: var(--violet)" href="http://${MLFLOW_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-mlflow.local}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
-            <b>MLflow</b> <span class="url">${MLFLOW_HOSTNAME:-${NORTHWORLD_NAME:-northworld}-mlflow.local}</span>
+          <a class="card" style="--c: var(--gold)" href="http://inbox.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+            <b>Inbox</b> <span class="url">inbox.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
+            <p>Mail Multica sends, including sign-in codes. Nothing leaves this machine.</p>
+          </a>
+          <a class="card" style="--c: var(--violet)" href="http://mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+            <b>MLflow</b> <span class="url">mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
             <p>The model gateway. Holds the provider keys and records every call, tagged by agent.</p>
           </a>
         </div>
 
-        <h2>The Rookery (agent manager)</h2>
-        <p>Only reachable from this host, at <code>http://${ROOKERY_BIND:-127.0.0.1:8000}</code>. From another machine:
-           <code>ssh -L 8000:${ROOKERY_BIND:-127.0.0.1:8000} &lt;this host&gt;</code>, then open <code>http://localhost:8000</code>.</p>
-
-        <h2>Names</h2>
-        <p>Everything above is on one port, by name. If a link doesn't open, this computer can't resolve the name yet:
-           publish the names with mDNS on the host (<code>docker compose run --rm setup hosts</code>, see the README) or add them to your DNS.</p>
-
         <h2>Logins</h2>
-        <p>On the host, in the folder with <code>compose.yaml</code>: <code>docker compose run --rm setup show</code>.
-           One admin login (<code>${NORTHWORLD_ADMIN_USER:-northworld}</code>) opens Forgejo, the Inbox and MLflow; the Rookery has its own token.</p>
+        <p>You are <code>${NORTHWORLD_USER:-owner}</code> in Forgejo, the Inbox and MLflow, with the password from <code>.env</code>
+           (or the generated one: <code>just show</code>, or <code>docker compose run --rm setup show</code>). The Rookery asks for its own token, which <code>show</code> prints.</p>
 
-        <h2>Your first agent</h2>
+        <h2>Hand an agent some work</h2>
         <ol>
-          <li>Sign in to Multica and open the <b>Northworld</b> workspace.</li>
-          <li>In the Rookery, create an agent named <code>richard</code>. It gets the Forgejo user <code>agenthost-richard</code> and connects to Multica as the runtime <b>richard</b>.</li>
-          <li>In Multica, create an agent on runtime <b>richard</b> (Claude Code with model <code>praxis-claude-sonnet</code>, or OpenCode with <code>wuji/praxis-xl</code>).</li>
-          <li>In Forgejo, create a repository and add <code>agenthost-richard</code> as a collaborator.</li>
-          <li>Assign Richard a small issue that names the repository's <code>http://</code> clone URL.</li>
+          <li>In Forgejo, create a repository in <code>${NORTHWORLD_ORG:-northworld}</code> and push to it:
+              <code>git push http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/${NORTHWORLD_ORG:-northworld}/myrepo.git main</code></li>
+          <li>In Multica, open the <b>Northworld</b> workspace, write an issue that names that URL, and assign it to an agent.</li>
+          <li>The agent's pull request appears in Forgejo. Review it and merge.</li>
         </ol>
 
-        <footer>Northworld · agents connect out to Multica, Forgejo and wuji; nothing connects in to them.</footer>
+        <footer>Northworld · nothing here is reachable from the network; agents reach only Multica, Forgejo, their model gateway and the internet.</footer>
       </main>
       </body>
       </html>
