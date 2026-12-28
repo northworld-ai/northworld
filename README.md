@@ -94,7 +94,7 @@ To work inside an agent, SSH to the host and run `docker exec -it agenthost-<nam
 
 ## Deploy
 
-To run all of Northworld on one machine such as a laptop (Forgejo, Multica, MLflow, wuji and this service, with the starting agents) from one compose file that also does the first-run setup, see [`northworld/`](northworld/README.md). To deploy just this service next to existing ones:
+To run all of Northworld on one machine (Forgejo, Multica, MLflow, wuji and this service, with the starting agents) from one compose file, see [kpom/northworld](https://git.lab.kpom.one/kpom/northworld). To deploy just this service next to existing ones:
 
 ```sh
 cp .env.example .env          # set AGENTHOST_TOKEN (openssl rand -hex 32), limits, MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN
