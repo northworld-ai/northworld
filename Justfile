@@ -12,7 +12,7 @@ default:
 install *args:
     ./install.sh {{args}}
 
-# Check this machine for what Northworld needs (Docker, memory, the port)
+# Check this machine for what Northworld needs (Docker, memory, the ports)
 check:
     ./install.sh check
 

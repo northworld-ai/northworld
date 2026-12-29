@@ -1,19 +1,9 @@
-# Northworld's front door, for you: one port on this machine for everything.
-# Web traffic is routed by name; git over SSH is recognised on the same port
-# and passed to Forgejo. Agents never reach this door (see agent-door.Caddyfile).
+# Northworld's front door, for you: one port on this machine for every web
+# page, routed by name. It speaks only HTTP: git over SSH is Forgejo's own port
+# (NORTHWORLD_SSH_PORT). Agents never reach this door (see agent-door.Caddyfile).
 {
 	admin off
 	auto_https off
-	servers :{$NW_PORT} {
-		listener_wrappers {
-			layer4 {
-				@ssh ssh
-				route @ssh {
-					proxy forgejo:2222
-				}
-			}
-		}
-	}
 }
 
 (your_login) {

@@ -20,8 +20,8 @@ git clone https://git.lab.kpom.one/kpom/northworld.git && cd northworld
 
 `install.sh` is a wizard. It walks you through six steps and tells you how to fix anything it finds:
 
-1. **Checks this machine.** Docker and Compose are installed, running and new enough. Docker has enough CPUs, memory and disk. The port is free. The sources the Rookery and wuji build from can be reached. With rootless Docker, it also checks that the port can be opened, and offers the one-time fix.
-2. **Asks for your settings.** It asks for your username, email and password (or generates one), and a model key. Then the starting agents (default `richard`), and the domain and port. Enter keeps the value shown. It shows a summary, then writes `.env` (mode 0600) and keeps its comments.
+1. **Checks this machine.** Docker and Compose are installed, running and new enough. Docker has enough CPUs, memory and disk. Both ports are free: the web port and git's SSH port. The sources the Rookery and wuji build from can be reached. With rootless Docker, it also checks that the ports can be opened, and offers the one-time fix.
+2. **Asks for your settings.** It asks for your username, email and password (or generates one), and a model key. Then the starting agents (default `richard`), the domain, the web port and the git SSH port. Enter keeps the value shown. It shows a summary, then writes `.env` (mode 0600) and keeps its comments.
 3. **Points the names at this machine.** It adds the five names to `/etc/hosts` (with sudo, once), unless they already resolve. On WSL it also tells you what to add to the Windows hosts file. With a real domain, it shows the wildcard DNS record that does this instead.
 4. **Starts Northworld** with `docker compose up -d`. The first start takes about 5–10 minutes. During that time it:
    - generates every internal secret, and gives each service only its own;
@@ -30,7 +30,7 @@ git clone https://git.lab.kpom.one/kpom/northworld.git && cd northworld
    - creates the model routes in MLflow.
 
    If a service fails, the wizard shows which one, and the end of its log.
-5. **Checks the front door** answers, by address and by name.
+5. **Checks the front door** answers, by address and by name, and that git over SSH answers on its port.
 6. **Waits for the starting agents.** The Rookery builds the agent image, then creates each agent in `NORTHWORLD_AGENTS`. For each agent, that means its container, its Forgejo user in the `agents` team, and a Multica agent of the same name. It uses Claude Code with `praxis-claude-sonnet`, or OpenCode with `wuji/praxis-xl` if there's no Claude login. Ctrl-C stops the waiting, not Northworld.
 
 At the end it prints every address and your login, with what to do next. It also offers to open `http://northworld.internal`, signed in (see [Sign in once](#sign-in-once)).
@@ -63,10 +63,16 @@ docker compose run --rm --no-deps setup show
    git push http://git.northworld.internal/northworld/myrepo.git main
    ```
    Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
+
+   **Over SSH** instead: add your public key in Forgejo (**Settings → SSH / GPG keys**), then copy a repository's SSH URL and use it as it is:
+   ```sh
+   git clone ssh://git@git.northworld.internal:2222/northworld/myrepo.git
+   ```
+   Your private key stays where it is, with your own `ssh`: Forgejo only checks it against the public key you added.
 2. **Multica** (`http://multica.northworld.internal`): open the **Northworld** workspace. Not signed in (another browser)? Sign in with your email. The one-time code is in the backend's logs: `just show` prints the newest one with its time (each lasts 10 minutes; ask for a fresh one on the login page, then `just show` again). Inviting someone to the workspace works the same way: their invitation link appears in `docker compose logs multica-api`. Write an issue that names the repository's URL and assign it to Richard.
 3. The agent's pull request appears in Forgejo. Review it and merge.
 
-The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` lead to the same services as in your browser.
+The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` lead to the same services as in your browser, and the SSH URL Forgejo shows works for agents too (with their own keys).
 
 ## Addresses
 
@@ -74,7 +80,7 @@ The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` l
 |---|---|---|
 | Home | `http://northworld.internal` | none |
 | Multica | `http://multica.northworld.internal` | signed in; else your email, and the code: `just show` |
-| Forgejo | `http://git.northworld.internal`; SSH: `ssh://git@git.northworld.internal:80/…` | signed in; else you |
+| Forgejo | `http://git.northworld.internal`; SSH: `ssh://git@git.northworld.internal:2222/…` | signed in; else you; SSH: your key |
 | Rookery | `http://rookery.northworld.internal` | signed in; else the Rookery token (`just show`) |
 | MLflow | `http://mlflow.northworld.internal` | signed in; else you |
 
@@ -93,7 +99,10 @@ How the front door does it, for requests that carry the cookie only:
 
 Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and its subdomains.
 
-Everything is on port 80, bound to `127.0.0.1`. If port 80 is taken, set `NORTHWORLD_PORT` (e.g. `8080`); every address then carries that port. Rootless Docker on Linux can't open port 80 until you allow it once: `echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/90-northworld.conf && sudo sysctl --system`.
+Northworld uses two ports, both bound to `127.0.0.1`:
+
+- **The web port, 80.** Every page above, routed by name. If port 80 is taken, set `NORTHWORLD_PORT` (e.g. `8080`); every web address then carries that port. Rootless Docker on Linux can't open port 80 until you allow it once: `echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/90-northworld.conf && sudo sysctl --system`.
+- **The git SSH port, 2222.** Forgejo's own SSH server; the front door isn't in between. If 2222 is taken, set `NORTHWORLD_SSH_PORT` (e.g. `2223`). Forgejo's SSH URLs carry it, and inside Docker the agents' door answers on the same port, so the URL works as shown for you and for the agents.
 
 The home page also shows a **heartbeat**: a dot per service and per agent, plus the capacity in use, refreshing every 30 s. It comes from the Rookery (it has the Docker socket), so a missing Rookery is itself shown as a red line.
 
@@ -101,7 +110,7 @@ The home page also shows a **heartbeat**: a dot per service and per agent, plus 
 
 The guide's three rules, and what enforces each:
 
-- **Nothing reaches in.** The one port is bound to `127.0.0.1`, so nothing here is reachable from any network the machine is on. Agents publish nothing, and they get their work by connecting out to Multica.
+- **Nothing reaches in.** Both ports, web and git SSH, are bound to `127.0.0.1`, so nothing here is reachable from any network the machine is on. Agents publish nothing, and they get their work by connecting out to Multica.
 - **Model calls leave through one gateway.** Only MLflow holds provider keys, and only wuji calls it. Each agent has its own wuji token, and every call is recorded in MLflow, tagged by agent.
 - **Code leaves through review.** Each agent is an ordinary Forgejo user in the `agents` team. The team can write to the organisation's repositories, and cannot create repositories or administer anything. You review and merge.
 
@@ -112,7 +121,7 @@ What each part can reach:
   - **wuji**, for model calls.
   
   They can't reach the Rookery, MLflow or the home page: nothing on their network answers for those. They can't read the sign-in codes either: with no email, those are printed to `multica-api`'s logs, which only the host can read. Agents do share that one network with each other, as in the guide, and nothing listens inside an agent unless the agent starts it.
-- **Your front door** is the only thing on the published port. It is never on the agents' network.
+- **Your front door** is the only thing on the web port, and it speaks only HTTP. The git SSH port is Forgejo's SSH server, which lets in only registered keys. Neither is on the agents' network.
 - **Signing you in** depends on one thing only: the `northworld_you` cookie. The front door hands it out for your password or the sign-in link, and its key is in the front door's share of the secrets alone, so an agent can't get it: not from the home page, the heartbeat or any log. It is `SameSite=Strict` and `HttpOnly`, so a website you visit can't send it along to act as you, and a page can't read it. The agents' door never signs anyone in, and it strips `X-WEBAUTH-USER`.
 - **The Rookery** is the only container with the Docker socket and the Forgejo admin token. Its page asks for its own token. One exception: its `/heartbeat` — service and agent states and capacity, nothing sensitive — answers without the token, and your front door proxies it to the home page. It is not on the agents' network, so no agent can read it.
 - **Secrets.** Each service mounts only its own share of the `secrets` volume:
@@ -154,11 +163,12 @@ What each part can reach:
 
 - **Agents you remove** from `NORTHWORLD_AGENTS` aren't deleted. Delete them in the Rookery and in Multica.
 - **Changing `NORTHWORLD_DOMAIN`, `NORTHWORLD_PORT`, your user or the organisation after the first start** isn't handled for you. Forgejo has already written addresses into clone URLs, and the accounts already exist. Settle them before the first `just up`.
+- **Changing `NORTHWORLD_SSH_PORT`** is fine: `just up` (or `./install.sh`) applies it, Forgejo shows the new port in its SSH URLs, and agents need nothing. Point your own SSH clones at the new port, as in [Upgrading](#upgrading).
 - **Setup runs on every start** and changes nothing that already exists. If a step fails, `just ps` shows which one, `just logs <it>` shows why, and `just up` tries again.
 
 ## What's where
 
-`compose.yaml` says which services run and how they connect: images, networks, the one port, volumes, start order and settings. What the services run are ordinary files, which `compose.yaml` mounts read-only (its `configs:`). Compose doesn't rewrite them, so what you open is what runs. Each one reads its settings from its service's environment. They are mounted from this folder as they are, so keep them readable by everyone, as git leaves them (`forgejo-init` doesn't run as root).
+`compose.yaml` says which services run and how they connect: images, networks, the two ports, volumes, start order and settings. What the services run are ordinary files, which `compose.yaml` mounts read-only (its `configs:`). Compose doesn't rewrite them, so what you open is what runs. Each one reads its settings from its service's environment. They are mounted from this folder as they are, so keep them readable by everyone, as git leaves them (`forgejo-init` doesn't run as root).
 
 | File | Run by | What it does |
 |---|---|---|
@@ -166,24 +176,41 @@ What each part can reach:
 | `bootstrap/forgejo-init.sh` | `forgejo-init` | your Forgejo account, the agents' organisation and team, and the Rookery's and agents-init's tokens |
 | `bootstrap/multica-init.py` | `multica-init` | signs in to Multica, creates the workspace, mints the agents' and your browser's tokens |
 | `bootstrap/agents-init.py` | `agents-init` | creates the agents in `NORTHWORLD_AGENTS` in the Rookery, Forgejo and Multica |
-| `doors/front-door.Caddyfile` | `front-door` | your door: every name, git over SSH, and signing you in |
-| `doors/agent-door.Caddyfile` | `agent-door` | the agents' door: Multica and Forgejo only, and never signed in |
+| `doors/front-door.Caddyfile` | `front-door` | your door: every web name, and signing you in |
+| `doors/agent-door.Caddyfile` | `agent-door` | the agents' door: Multica and Forgejo only (web and git over SSH), and never signed in |
 | `home/index.html` | `front-door` | the home page, a Caddy template the front door fills in with your domain, port, organisation and logins |
 
 To run a bootstrap step by hand, set the variables its service sets in `compose.yaml`. The paths and addresses a script uses are at its top, each with a variable that changes it (`NW_SECRETS_DIR` for `setup.sh`, `NW_RUN_DIR` for `forgejo-init.sh` and `agents-init.py`, the `NW_*_FILE` variables for `multica-init.py`, and the service addresses), so you can point it at a scratch directory or at stand-ins. `agents-init.py` shows an example in its header.
+
+## Upgrading
+
+```sh
+git pull && just update    # or ./install.sh, which checks the ports first
+```
+
+### Git over SSH moved to its own port
+
+Before, git over SSH shared the web port: SSH URLs looked like `ssh://git@git.northworld.internal:80/…` (or `:8080/…` with `NORTHWORLD_PORT=8080`). Now it has a port of its own, 2222 by default (`NORTHWORLD_SSH_PORT`), and the web port speaks only HTTP. After upgrading, point each clone that uses SSH at the new port once:
+
+```sh
+git remote -v    # an ssh:// URL with :80/ (or your old web port) needs changing
+git remote set-url origin ssh://git@git.northworld.internal:2222/<owner>/<repo>.git
+```
+
+Use your own domain, port, owner and repository; Forgejo's SSH URL for the repository is the exact value. The first fetch asks you to trust the host key on the new port: it is the same Forgejo key as before. If your `~/.ssh/config` sets `Port 80` for `git.northworld.internal`, change it to the new port too. Clones over `http://` and the agents need nothing.
 
 ## Testing
 
 `./test.sh` checks this repository without a Docker daemon:
 
 - the compose file parses, with no settings and with `.env.example`;
-- there is exactly one published port, on `127.0.0.1`;
+- there are exactly two published ports, both on `127.0.0.1`: the front door's web port, and Forgejo's SSH port, which clone URLs carry (with the defaults and with custom ports). The front door is stock Caddy and speaks only HTTP;
 - agents share their network with only their door and wuji;
 - the Docker socket and the names are where this README says;
 - every config `compose.yaml` mounts is the file in this repository that the table above names;
 - the home page's heartbeat is wired: the page reads `/heartbeat`, and the front door proxies it to the Rookery. The front door gives the page every value it shows, and, with `caddy`, serves it with the domain, port, organisation and logins filled in;
-- signing you in is wired: Forgejo trusts the header, the browser's Multica token is only multica-init's and the front door's, and the agents' door strips the header. With a `caddy` that has caddy-l4, both doors also run in front of stand-ins: only a request with your cookie is signed in, the cookie is given only for the key or your password (never with a `401`), and the agents' door never signs anyone in;
+- signing you in is wired: Forgejo trusts the header, the browser's Multica token is only multica-init's and the front door's, and the agents' door strips the header. With a `caddy` that has caddy-l4, both doors also run in front of stand-ins: only a request with your cookie is signed in, the cookie is given only for the key or your password (never with a `401`), and the agents' door never signs anyone in. The agents' door also passes SSH to a stand-in for Forgejo on both its SSH ports, and the front door's web port doesn't;
 - the bootstrap scripts and `install.sh` lint and run, and `agents-init.py` runs on its own (it refuses a bad agent name before calling anything);
-- the wizard runs end to end against a stand-in for Docker. It writes `.env` and the hosts entries from the answers it's given, and hands `multica-init` its sign-in code while `up` waits. A second run with `--yes` changes nothing, and a missing model key is refused.
+- the wizard runs end to end against a stand-in for Docker. It finds both default ports taken and offers others, refuses the web port as the SSH port, writes `.env` and the hosts entries from the answers it's given, hands `multica-init` its sign-in code while `up` waits, and sees git over SSH answer. A second run with `--yes` changes nothing, and a missing model key is refused.
 
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.

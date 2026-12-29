@@ -6,11 +6,11 @@
 {
 	admin off
 	auto_https off
-	# Forgejo's SSH for git push and pull. A port of its own: the agent's setup
-	# reads Forgejo's host key with ssh-keyscan, which waits for the server to
-	# speak first, so it can't share the web port the way your door does.
+	# Forgejo's SSH for git push and pull, on the port clone URLs show
+	# (NORTHWORLD_SSH_PORT, as on your machine), and on 2222, where the Rookery
+	# points agents' http:// URLs. With the default both are 2222.
 	layer4 {
-		:2222 {
+		:{$NW_SSH_PORT} :2222 {
 			route {
 				proxy forgejo:2222
 			}
