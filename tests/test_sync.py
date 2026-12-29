@@ -33,7 +33,7 @@ class Catalogs:
 
 
 async def make(fake, cats, clock):
-    cfg = config_mod.load(ROOT / "wuji.toml", env={"OLLAMA_API_KEY": "k"})
+    cfg = config_mod.load(ROOT / "wuji.toml", env={"OLLAMA_API_KEY": "k", "WUJI_MLFLOW_URL": "http://mlflow.test"})
     client = fake.client()
     api = MlflowApi(client)
     plan = await reconcile(api, cfg, fetch_catalog=cats)

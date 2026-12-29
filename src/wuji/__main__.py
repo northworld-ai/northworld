@@ -6,7 +6,7 @@
 
 Environment:
   WUJI_CONFIG       path to the config file (default: ./wuji.toml)
-  WUJI_MLFLOW_URL   MLflow base URL (overrides [mlflow].url)
+  WUJI_MLFLOW_URL   MLflow base URL (overrides [mlflow].url); one of them is required
   WUJI_HOST         bind address (default 0.0.0.0, i.e. inside the container)
   WUJI_PORT         bind port (default 8080)
   WUJI_LOG_LEVEL    default INFO

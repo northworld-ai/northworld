@@ -1,6 +1,6 @@
 # wuji
 
-Forwarding proxy in front of the MLflow AI Gateway (`mlflow.lab.kpom.one`). Agents send
+Forwarding proxy in front of an MLflow AI Gateway you run. Agents send
 their model calls to `wuji`; `wuji` passes them to MLflow unchanged and makes sure each one
 is recorded in MLflow with the agent and Multica run that made it.
 
@@ -187,7 +187,7 @@ models. They need a wuji token, like every other route.
 | `OLLAMA_API_KEY` | — | Written into the `ollama-cloud` connection. If unset, the key already stored in MLflow is kept (required on an empty server). |
 | `CLAUDE_CODE_OAUTH_TOKEN` | — | Optional. Only used to list Anthropic's models (see "Models"). Never written to MLflow. |
 | `WUJI_SYNC_INTERVAL` | `[mlflow].sync_interval` (600) | Seconds between catalog syncs; `0` syncs only at startup and on unknown models. |
-| `WUJI_MLFLOW_URL` | `[mlflow].url` | |
+| `WUJI_MLFLOW_URL` | `[mlflow].url` | Required (or `[mlflow].url`): the MLflow server, e.g. `http://mlflow:5000` or `https://mlflow.example.com`. No default; without one `wuji` exits with an error before it makes any request. In the Northworld stack its compose sets `http://mlflow:5000`. |
 | `WUJI_CONFIG` | `wuji.toml` | |
 | `WUJI_HOST` / `WUJI_PORT` | `0.0.0.0` / `8080` | |
 | `WUJI_LOG_LEVEL` | `INFO` | |
@@ -204,7 +204,7 @@ wuji serve                 # apply, then serve and keep syncing (default; what t
 docker compose up -d --build
 ```
 
-`.env` needs `WUJI_ADMIN_TOKEN` and `OLLAMA_API_KEY`. `compose.yml` publishes no ports:
+`.env` needs `WUJI_MLFLOW_URL`, `WUJI_ADMIN_TOKEN` and `OLLAMA_API_KEY` (copy `.env.example`). `compose.yml` publishes no ports:
 `wuji` is reached by container name on two networks — `agents` (`WUJI_AGENT_NETWORK`,
 default `agenthost`) for agent model calls, and `control` (`WUJI_CONTROL_NETWORK`,
 default `agenthost-control`) for the rookery's token API. Both are external: start the

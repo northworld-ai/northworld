@@ -9,8 +9,10 @@
 # (e.g. `jev-evaluator`) is left alone.
 
 [mlflow]
-# Overridden by WUJI_MLFLOW_URL.
-url = "https://mlflow.lab.kpom.one"
+# The MLflow server wuji manages and forwards to. There is no default: set
+# WUJI_MLFLOW_URL (in .env), or uncomment this. wuji exits before it calls anything
+# when neither is set. In the Northworld stack it is http://mlflow:5000.
+# url = "http://mlflow:5000"
 # Delete wuji's endpoints for models a provider no longer lists. A provider whose list
 # cannot be read keeps all its endpoints, so an outage never deletes anything.
 prune = true
