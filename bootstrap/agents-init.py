@@ -9,7 +9,8 @@ its provider's own name; either may be left out for the Rookery's default.
 Adding an agent is one operation in the Rookery, the same as its Add agent
 button. It does every step:
 
-  1. the agent's container, its own Forgejo user and its wuji token;
+  1. the agent's container, its own Forgejo user, its wuji token and its own Multica
+     runtime account (whose token its daemon registers with);
   2. that user joins the `agents` team, so it can work in every repository of
      the Northworld organisation (and nowhere else);
   3. its registration in Multica: an agent of the same name, on the runtime its

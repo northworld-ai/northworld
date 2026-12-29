@@ -47,6 +47,11 @@
 #   * Nothing is reachable from any network: both ports are on 127.0.0.1.
 #   * Agents are containers the Rookery creates on the `agents` network. There
 #     they find only the agents' door (Multica and Forgejo) and wuji (models).
+#   * Each agent's Multica daemon signs in as its own runtime account
+#     (runtime-<name>, a plain member of the Northworld workspace) with a
+#     workspace-bound, expiring token the Rookery mints; the Rookery's own
+#     Multica token never enters an agent container, so nothing an agent can
+#     read can act as you or reach another workspace.
 #   * The Rookery holds the Docker socket and the admin tokens, and is never on
 #     the agents' network. MLflow holds the provider keys; only wuji calls it.
 #   * Each service mounts only its own share of the generated secrets.
@@ -386,6 +391,12 @@ services:
     command: [uvicorn, agenthost.app:app, --host, 0.0.0.0, --port, "8000"]
     environment:
       MULTICA_SERVER_URL: *multica-url
+      # The Rookery calls the API directly (it invites each agent's runtime
+      # account here); containers reach Multica through the agents' door.
+      MULTICA_API_URL: http://multica-api:8080
+      # Each agent's daemon registers with its own runtime account's token,
+      # minted here (in MULTICA_WORKSPACE, below); the Rookery's own token (from
+      # the secrets volume) stays with the Rookery.
       FORGEJO_URL: http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}
       # Agents reach Forgejo's SSH on the agents' door (see doors/agent-door.Caddyfile).
       # Their http:// URLs go to 2222, which the door always serves, so agents
@@ -417,8 +428,9 @@ services:
       - {type: volume, source: secrets, target: /run/northworld/forgejo-team, read_only: true, volume: {subpath: forgejo-team}}
       - {type: volume, source: secrets, target: /run/northworld/multica-token, read_only: true, volume: {subpath: multica-token}}
     # `rookery` is shared with the front door (its page, and Forgejo's and
-    # Multica's APIs by their names) and agents-init.
-    networks: [control, rookery]
+    # Multica's APIs by their names) and agents-init; `multica` is for the
+    # runtime accounts and board agents it creates, straight at the API.
+    networks: [control, rookery, multica]
 
   agents-init:
     image: python:3.12-slim
