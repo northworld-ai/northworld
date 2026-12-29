@@ -351,7 +351,7 @@ def test_ui_lifecycle(client):
     # Create.
     r = ui.post("/ui/new", data={"name": "u1", "cpus": "0.5", "memory_mb": "256",
                                  "env": "FOO=bar\n", "secrets": f"MY_SECRET={SECRET}"})
-    assert r.status_code == 200 and "Agent created." in r.text and "running" in r.text
+    assert r.status_code == 200 and "Agent added." in r.text and "running" in r.text
     assert "MY_SECRET" in r.text and SECRET not in r.text and "FOO=bar" in r.text
     assert SECRET not in ui.get("/ui/").text
     # Cross-origin POSTs are refused.
@@ -395,7 +395,7 @@ def test_ui_wuji(client, fake_wuji):
     page = ui.get("/ui/new").text
     assert "wuji" in page and "not configured" not in page
     r = ui.post("/ui/new", data={"name": "pw", "cpus": "0.5", "memory_mb": "256"})
-    assert "Agent created." in r.text and "wuji → MLflow" in r.text and "wuji_secret" not in r.text
+    assert "Agent added." in r.text and "wuji → MLflow" in r.text and "wuji_secret" not in r.text
     assert container_env_of("pw")["WUJI_TOKEN"].startswith("wuji_secret_")
     assert ui.post("/ui/agents/pw/delete", data={"confirm": "pw"}).status_code == 200
     assert fake_wuji.calls[-1][0] == "DELETE"
