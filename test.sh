@@ -16,7 +16,7 @@ trap 'rm -rf "$tmp"' EXIT
 unset NORTHWORLD_USER NORTHWORLD_EMAIL NORTHWORLD_PASSWORD NORTHWORLD_DOMAIN \
       NORTHWORLD_PORT NORTHWORLD_SSH_PORT NORTHWORLD_BIND NORTHWORLD_ORG NORTHWORLD_AGENTS \
       CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY DOCKER_SOCKET \
-      MULTICA_VERSION MLFLOW_VERSION ROOKERY_SOURCE WUJI_SOURCE || true
+      MULTICA_VERSION MLFLOW_VERSION || true
 
 : > "$tmp/empty.env"
 printf 'NORTHWORLD_PORT=8080\nNORTHWORLD_SSH_PORT=2223\nNORTHWORLD_DOMAIN=nw.example.com\n' > "$tmp/custom.env"
@@ -49,6 +49,12 @@ assert svc["agent-door"]["networks"]["agents"]["aliases"] == ["multica.northworl
 assert "agents" not in nets["rookery"] and "agents" not in nets["front-door"]
 assert sorted(n for n, ns in nets.items() if "rookery" in ns) == ["agents-init", "front-door", "rookery"]
 assert sorted(n for n, ns in nets.items() if "models" in ns) == ["front-door", "mlflow", "wuji"], "MLflow: wuji and your door only"
+# The Rookery and wuji build from the public repositories, and wuji uses the
+# bundled MLflow, with no settings at all.
+builds = {n: s["build"]["context"] for n, s in svc.items() if str(s.get("build", {}).get("context", "")).startswith("http")}
+assert builds == {"rookery": "https://github.com/northworld-ai/rookery.git#main",
+                  "wuji": "https://github.com/northworld-ai/wuji.git#main"}, builds
+assert svc["wuji"]["environment"]["WUJI_MLFLOW_URL"] == "http://mlflow:5000", svc["wuji"]["environment"]
 sock = [n for n, s in svc.items() for v in s.get("volumes", []) if v.get("target") == "/var/run/docker.sock"]
 assert sock == ["rookery"], "only the Rookery gets the Docker socket"
 env = svc["rookery"]["environment"]

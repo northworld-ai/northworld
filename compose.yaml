@@ -338,7 +338,7 @@ services:
       retries: 20
 
   wuji:
-    build: ${WUJI_SOURCE:-https://git.lab.kpom.one/kpom/wuji.git#main}
+    build: https://github.com/northworld-ai/wuji.git#main
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
@@ -358,7 +358,7 @@ services:
 
   # --- The Rookery: creates and supervises the agents -------------------------
   rookery:
-    build: ${ROOKERY_SOURCE:-https://git.lab.kpom.one/kpom/AgentHostRookery.git#main}
+    build: https://github.com/northworld-ai/rookery.git#main
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
