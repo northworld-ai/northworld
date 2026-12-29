@@ -653,6 +653,11 @@ finish() {
   say "  0. Open the sign-in link above once in your browser (or Sign in on the home page, with your"
   say "     password). From then on the home page's links open Forgejo, Multica, the Rookery and MLflow"
   say "     signed in as you."
+  if [ -n "$first" ]; then
+    say "  ${B}First task${N}: $display has an issue in Multica to fix a typo in $ORG/starter. Its pull request"
+    say "     appears here in a few minutes; approve it and merge it:"
+    say "       http://git.$DOMAIN$SUFFIX/$ORG/starter/pulls"
+  fi
   say "  1. Forgejo (http://git.$DOMAIN$SUFFIX, where you are $USER_NAME): create a repository in $ORG, and push to it:"
   say "       git push http://git.$DOMAIN$SUFFIX/$ORG/<repo>.git main"
   say "     Or over SSH: add your public key in Forgejo (Settings → SSH / GPG keys), then use the URL"

@@ -51,6 +51,19 @@ if ! curl -fsS "${as_you[@]}" "$api/orgs/$org/teams" | grep -q '"name":"agents"'
   log "created team $org/agents"
 fi
 
+# --- the starter task's repository ------------------------------------------------
+# Private, with one typo ("reveiw") in its README; main takes changes only as a
+# pull request you approve and merge. agents-init gives the first agent the issue.
+if ! curl -fsS -o /dev/null "${as_you[@]}" "$api/repos/$org/starter" 2>/dev/null; then
+  curl -fsS -o /dev/null "${as_you[@]}" "$api/orgs/$org/repos" -d '{"name": "starter", "private": true,
+    "auto_init": true, "readme": "Default", "default_branch": "main",
+    "description": "Your first Northworld task: an agent fixes the typo in this file, and you reveiw its pull request."}'
+  curl -fsS -o /dev/null "${as_you[@]}" "$api/repos/$org/starter/branch_protections" -d "{\"rule_name\": \"main\",
+    \"enable_push\": false, \"enable_merge_whitelist\": true, \"merge_whitelist_usernames\": [\"$user\"],
+    \"required_approvals\": 1, \"enable_approvals_whitelist\": true, \"approvals_whitelist_username\": [\"$user\"]}"
+  log "created $org/starter, with a typo in its README and a protected main"
+fi
+
 # --- tokens -----------------------------------------------------------------------
 # mint FILE VAR SCOPES: keep a token that still works, else issue a new one.
 mint() {
