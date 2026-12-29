@@ -270,6 +270,115 @@ def test_wuji_not_configured(client, monkeypatch):
     assert r.status_code == 422 and "WUJI_URL" in r.text and "w3" not in ah.state
 
 
+class FakeMultica(BaseHTTPRequestHandler):
+    """Just enough of Multica's API to provision a runtime account: one workspace, an
+    invitation, a sign-in code (delivered through a stubbed container-log source) and its
+    tokens. `pats` records each mint's body; `revoked` the tokens deleted again."""
+    calls: list = []
+    pats: list = []
+    revoked: set = set()
+    members: set = set()
+
+    def _reply(self, code, body=None):
+        self.send_response(code)
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode() if body is not None else b"")
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n)) if n else None
+
+    def _record(self, body=None):
+        self.calls.append((self.command, self.path, self.headers["Authorization"], body))
+
+    def do_GET(self):
+        self._record()
+        if self.path == "/api/workspaces":
+            self._reply(200, {"workspaces": [{"id": "ws-1", "slug": "northworld", "name": "Northworld"}]})
+        elif self.path == "/api/workspaces/ws-1/invitations":
+            self._reply(200, [])
+        elif self.path == "/api/agents":
+            self._reply(200, {"agents": []})
+        elif self.path == "/api/runtimes":
+            self._reply(200, {"runtimes": []})
+        else:
+            self._reply(404, {"error": "fake multica"})
+
+    def do_POST(self):
+        body = self._body()
+        self._record(body)
+        if self.path == "/api/workspaces/ws-1/members":
+            if body["email"] in self.members:
+                self._reply(409, {"error": "user is already a member"})
+            else:
+                self.members.add(body["email"])
+                self._reply(201, {"id": "inv-1", "invitee_email": body["email"], "status": "pending"})
+        elif self.path == "/auth/send-code":
+            self._reply(200, {"message": "Verification code sent"})
+        elif self.path == "/auth/verify-code":
+            assert body["code"] == "654321", body
+            self._reply(200, {"token": f"jwt-{body['email']}"})
+        elif self.path == "/api/invitations/inv-1/accept":
+            self._reply(200, {"user_id": "u", "role": "member"})
+        elif self.path == "/api/tokens":
+            self.pats.append(body)
+            self._reply(201, {"id": f"pat-{len(self.pats)}", "token": f"mul_runtime_{len(self.pats)}"})
+        else:
+            self._reply(404, {"error": "fake multica"})
+
+    def do_DELETE(self):
+        self._record()
+        self.revoked.add(self.path.rsplit("/", 1)[1])
+        self._reply(204)
+
+    def log_message(self, *a):
+        pass
+
+
+def test_multica_account_per_agent(client, monkeypatch):
+    """Each agent's daemon gets its own runtime account's workspace-bound token; AgentHost's
+    own token never enters the container, and delete revokes the account's token."""
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeMultica)
+
+    class Logs:  # the API container's logs, where Multica prints the sign-in code
+        def logs(self, since=None, tail=None):
+            return b"[DEV] Verification code for runtime-m1@noreply.multica.example: 654321\n"
+    monkeypatch.setattr(ah, "MULTICA_SERVER_URL", "http://multica.example")
+    monkeypatch.setattr(ah, "MULTICA_API_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setattr(ah, "MULTICA_TOKEN", "mul-rookery-token")
+    monkeypatch.setattr(ah, "MULTICA_WORKSPACE", "northworld")
+    monkeypatch.setattr(ah, "MULTICA_POLL", 0.05)
+    monkeypatch.setattr(ah, "MULTICA_CODE_WAIT", 1.0)
+    monkeypatch.setattr(ah, "multica_code_container", lambda: Logs())
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        r = client.post("/agents", json=spec("m1"), headers=H)
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["multica_account"] == "runtime-m1@noreply.multica.example"
+        assert FakeMultica.pats == [{"name": "ahtest-m1", "workspace_id": "ws-1", "expires_in_days": 90}]
+        env = container_env_of("m1")
+        assert env["MULTICA_SERVER_URL"] == "http://multica.example" and env["MULTICA_TOKEN"] == "mul_runtime_1"
+        assert not any("mul-rookery-token" in v for v in env.values())  # AgentHost's token never reaches it
+        assert "mul_runtime_1" not in r.text and "mul-rookery-token" not in r.text
+        # AgentHost's token does the inviting; the account's own session signs in and mints.
+        for method, path, auth, _ in FakeMultica.calls:
+            if path.startswith("/api/workspaces"):
+                assert auth == "Bearer mul-rookery-token", path
+            else:
+                assert auth != "Bearer mul-rookery-token", path
+        assert client.delete("/agents/m1", headers=H).status_code == 204
+        import time
+        for _ in range(100):  # the revoke runs in a thread of its own
+            if FakeMultica.revoked:
+                break
+            time.sleep(0.05)
+        assert FakeMultica.revoked == {"pat-1"}
+    finally:
+        srv.shutdown()
+        FakeMultica.calls, FakeMultica.pats, FakeMultica.revoked, FakeMultica.members = [], [], [], set()
+
+
 def test_wuji_unreachable(client, fake_wuji, monkeypatch):
     monkeypatch.setattr(ah, "WUJI_URL", "http://127.0.0.1:9")
     r = client.post("/agents", json=spec("w4"), headers=H)
