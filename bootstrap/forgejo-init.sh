@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Forgejo first-run setup, in a throwaway container from Forgejo's own image
 # (same data volume, same app.ini). Safe to re-run. It makes sure that:
 #   * your account exists and is the admin (password from .env, if you set one),

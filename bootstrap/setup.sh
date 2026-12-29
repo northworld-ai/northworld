@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
 # Northworld setup. Runs before everything else on every `docker compose up`.
 #
 #   init   create every internal secret once (kept in /secrets/setup, which only

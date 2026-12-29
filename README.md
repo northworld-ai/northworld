@@ -186,7 +186,7 @@ What each part can reach:
 
 - **Agents you remove** from `NORTHWORLD_AGENTS` aren't deleted. Delete them in the Rookery, and archive them in Multica.
 - **Changing `NORTHWORLD_DOMAIN`, `NORTHWORLD_PORT`, your user or the organisation after the first start** isn't handled for you. Forgejo has already written addresses into clone URLs, and the accounts already exist. Settle them before the first `just up`.
-- **Changing `NORTHWORLD_SSH_PORT`** is fine: `just up` (or `./install.sh`) applies it, Forgejo shows the new port in its SSH URLs, and agents need nothing. Point your own SSH clones at the new port, as in [Upgrading](#upgrading).
+- **Changing `NORTHWORLD_SSH_PORT`** is fine: `just up` (or `./install.sh`) applies it, Forgejo shows the new port in its SSH URLs, and agents need nothing. Point your own SSH clones at the new port: `git remote set-url origin ssh://git@git.northworld.internal:<port>/<owner>/<repo>.git` (Forgejo shows the exact URL). The first fetch asks you to trust the host key on the new port; it is the same Forgejo key. If your `~/.ssh/config` sets a `Port` for `git.northworld.internal`, change it too.
 - **Setup runs on every start** and changes nothing that already exists. If a step fails, `just ps` shows which one, `just logs <it>` shows why, and `just up` tries again.
 
 ## What's where
@@ -211,24 +211,13 @@ To run a bootstrap step by hand, set the variables its service sets in `compose.
 
 Forgejo's default theme is **northworld**: black and brushed silver, like the home page. It is Forgejo's own dark theme with a new palette (`theme/forgejo-theme.css`), so code, diffs and everything else keep working. The palette is one file, `theme/northworld-tokens.css`, which the home page and the theme both read; change a colour there and both follow. The other Forgejo themes stay in **Settings → Appearance**.
 
-An account made before this theme existed keeps the theme it had: pick **northworld** once in **Settings → Appearance**. Browsers cache a theme for a few hours, so after changing it a hard refresh shows it at once.
+An account keeps the theme it picked: choose **northworld** in **Settings → Appearance**. Browsers cache a theme for a few hours, so after changing it a hard refresh shows it at once.
 
-## Upgrading
+## Updating
 
 ```sh
 git pull && just update    # or ./install.sh, which checks the ports first
 ```
-
-### Git over SSH moved to its own port
-
-Before, git over SSH shared the web port: SSH URLs looked like `ssh://git@git.northworld.internal:80/…` (or `:8080/…` with `NORTHWORLD_PORT=8080`). Now it has a port of its own, 2222 by default (`NORTHWORLD_SSH_PORT`), and the web port speaks only HTTP. After upgrading, point each clone that uses SSH at the new port once:
-
-```sh
-git remote -v    # an ssh:// URL with :80/ (or your old web port) needs changing
-git remote set-url origin ssh://git@git.northworld.internal:2222/<owner>/<repo>.git
-```
-
-Use your own domain, port, owner and repository; Forgejo's SSH URL for the repository is the exact value. The first fetch asks you to trust the host key on the new port: it is the same Forgejo key as before. If your `~/.ssh/config` sets `Port 80` for `git.northworld.internal`, change it to the new port too. Clones over `http://` and the agents need nothing.
 
 ## Testing
 
@@ -248,3 +237,7 @@ Use your own domain, port, owner and repository; Forgejo's SSH URL for the repos
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.
 
 When a Docker daemon answers, it also starts Forgejo from `compose.yaml` as shipped, theme files and all, in a throwaway Compose project with new volumes, and checks that it becomes healthy and serves the northworld theme. It does this twice: on a new volume, and on one where an earlier start left Forgejo's `custom` directory owned by root (Docker creates it for the theme files; `forgejo-volume` hands it back to Forgejo before Forgejo starts). It pulls Forgejo's image, takes a minute or two, and removes what it created. `NW_TEST_DOCKER=0 ./test.sh` skips it.
+
+## License
+
+[GNU AGPL-3.0](LICENSE).
