@@ -36,7 +36,7 @@ CATALOG_ENDPOINTS = {
 
 
 def load_cfg(**env):
-    return config_mod.load(ROOT / "wuji.toml", env={"OLLAMA_API_KEY": "k", **env})
+    return config_mod.load(ROOT / "wuji.toml", env={"OLLAMA_API_KEY": "k", "WUJI_MLFLOW_URL": "http://mlflow.test", **env})
 
 
 def catalogs(ollama=OLLAMA, anthropic=None):
@@ -253,6 +253,41 @@ def test_config_errors(tmp_path, toml, match):
     f.write_text('[mlflow]\nurl = "http://m"\n' + toml.replace("[mlflow]\n", ""))
     with pytest.raises(config_mod.ConfigError, match=match):
         config_mod.load(f, env={})
+
+
+@pytest.mark.parametrize("url", [None, "", "  "])
+def test_shipped_config_needs_an_mlflow_url(url):
+    env = {"OLLAMA_API_KEY": "k"} | ({} if url is None else {"WUJI_MLFLOW_URL": url})
+    with pytest.raises(config_mod.ConfigError, match="WUJI_MLFLOW_URL"):
+        config_mod.load(ROOT / "wuji.toml", env=env)
+
+
+@pytest.mark.parametrize("url", ["mlflow:5000", "ftp://mlflow", "http://"])
+def test_mlflow_url_must_be_http(url):
+    with pytest.raises(config_mod.ConfigError, match="http"):
+        load_cfg(WUJI_MLFLOW_URL=url)
+
+
+def test_mlflow_url_from_env_or_file(tmp_path):
+    assert load_cfg(WUJI_MLFLOW_URL="http://mlflow:5000/").mlflow_url == "http://mlflow:5000"
+    f = tmp_path / "wuji.toml"
+    f.write_text('[mlflow]\nurl = "https://mlflow.example.com"\n')
+    assert config_mod.load(f, env={}).mlflow_url == "https://mlflow.example.com"
+    assert config_mod.load(f, env={"WUJI_MLFLOW_URL": "http://mlflow:5000"}).mlflow_url == "http://mlflow:5000"
+
+
+@pytest.mark.parametrize("command", ["serve", "reconcile"])
+def test_no_mlflow_url_exits_before_any_request(monkeypatch, caplog, command):
+    from wuji import __main__ as entry
+
+    def no_network(*a, **kw):
+        raise AssertionError("wuji made a request with no MLflow configured")
+
+    monkeypatch.delenv("WUJI_MLFLOW_URL", raising=False)
+    monkeypatch.setenv("WUJI_ADMIN_TOKEN", "x" * 32)
+    monkeypatch.setattr(httpx, "AsyncClient", no_network)
+    assert entry.main([command, "--config", str(ROOT / "wuji.toml")]) == 2
+    assert "no MLflow server configured" in caplog.text
 
 
 def test_shipped_config_has_no_per_model_entries():

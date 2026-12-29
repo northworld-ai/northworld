@@ -12,6 +12,7 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 class ConfigError(ValueError):
@@ -94,9 +95,16 @@ def load(path: str | Path, env: dict[str, str] | None = None) -> Config:
             "[mlflow].owned_prefix is no longer used: wuji owns the endpoints whose model "
             "definition it created (named wuji:<endpoint>). Remove the setting"
         )
-    url = env.get("WUJI_MLFLOW_URL") or mlflow.get("url")
+    # No default: wuji sends provider keys and agents' calls to this address, so it
+    # is only ever one the operator chose.
+    url = (env.get("WUJI_MLFLOW_URL") or mlflow.get("url") or "").strip()
     if not url:
-        raise ConfigError("MLflow URL missing: set [mlflow].url or WUJI_MLFLOW_URL")
+        raise ConfigError(
+            "no MLflow server configured: set WUJI_MLFLOW_URL (in .env, e.g. "
+            "WUJI_MLFLOW_URL=http://mlflow:5000) or [mlflow].url in wuji.toml"
+        )
+    if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
+        raise ConfigError(f"MLflow URL must be an http:// or https:// address, got {url!r}")
     interval = env.get("WUJI_SYNC_INTERVAL") or mlflow.get("sync_interval", DEFAULT_SYNC_INTERVAL)
     try:
         interval = float(interval)
