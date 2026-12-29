@@ -53,8 +53,17 @@ sock = [n for n, s in svc.items() for v in s.get("volumes", []) if v.get("target
 assert sock == ["rookery"], "only the Rookery gets the Docker socket"
 env = svc["rookery"]["environment"]
 assert env["MULTICA_SERVER_URL"] == "http://multica.northworld.internal", env
+assert env["MULTICA_API_URL"] == "http://multica-api:8080" and env["MULTICA_WORKSPACE"] == "northworld", env
+assert "multica" in nets["rookery"], "the Rookery reaches Multica's API directly, for the runtime accounts"
 assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
+# The Rookery's Multica token is its own: only it and the bootstrap jobs see it, and no
+# agent container is built by this file at all. The sign-in codes it reads to create the
+# runtime accounts are in multica-api's logs, which only the host (the Docker socket)
+# can read.
+mt = sorted(n for n, s in svc.items() for v in s.get("volumes", [])
+            if (v.get("volume") or {}).get("subpath") == "multica-token")
+assert mt == ["agents-init", "multica-init", "rookery"], mt
 assert "NW_HAS_CLAUDE_LOGIN" not in svc["agents-init"]["environment"] or not svc["agents-init"]["environment"]["NW_HAS_CLAUDE_LOGIN"]
 home = read("index.html")
 init = read("multica-init.py")

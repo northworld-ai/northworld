@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Create the starting agents listed in NORTHWORLD_AGENTS, on every side:
 
-  1. the Rookery: the agent's container, its own Forgejo user and wuji token;
+  1. the Rookery: the agent's container, its own Forgejo user, its wuji token and
+     its Multica runtime account (whose token its daemon registers with);
   2. Forgejo: that user joins the `agents` team, so it can work in every
      repository of the Northworld organisation (and nowhere else);
-  3. Multica: an agent of the same name on the runtime the container registers.
+  3. Multica: an agent of the same name on the runtime the container registers
+     (the Rookery creates one too, so either may win; the result is shared).
 
 The first agent also gets the starter task when it is created: an issue to fix
 the typo in ORG/starter's README (forgejo-init creates that repository).
@@ -138,9 +140,19 @@ def main():
             return None
 
         rt = until(f"{name}: its {runtime} runtime in Multica", registered, 900)
-        created = call("POST", f"{MULTICA}/api/agents", {"name": display, "runtime_id": rt["id"], "model": model},
-                       headers=multica)
-        log(f"{name}: created Multica agent {display} ({runtime}, {model})")
+        try:
+            created = call("POST", f"{MULTICA}/api/agents", {"name": display, "runtime_id": rt["id"], "model": model},
+                           headers=multica)
+        except HTTPStatusError as e:
+            # The Rookery creates the same agent in its own setup, so it may have
+            # won the race; use its result instead.
+            if e.status not in (400, 409):
+                raise
+            created = next((a for a in items(call("GET", f"{MULTICA}/api/agents", headers=multica), "agents")
+                            if a.get("name") == display), None)
+            if created is None:
+                raise
+        log(f"{name}: Multica agent {display} is in place ({runtime}, {model})")
         if name == NAMES[0]:
             starter = f"{GIT_URL}/{ORG}/starter"
             call("POST", f"{MULTICA}/api/issues", headers=multica, body={
