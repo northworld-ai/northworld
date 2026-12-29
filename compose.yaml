@@ -10,7 +10,12 @@
 #   cp .env.example .env              # your name, email, password, model key, agents
 #   docker compose run --rm setup hosts | sudo tee -a /etc/hosts   # or a DNS record
 #   docker compose up -d
+#   # once multica-init asks for a sign-in code (a few minutes in):
+#   docker compose logs multica-api | grep "Verification code"      # the newest one
+#   docker compose run --rm --no-deps setup signin-code <that code>
 #   open http://northworld.internal
+#
+# The Justfile wraps this: `just install`, then `just show`.
 #
 # Everything is on one port of this machine (80 unless NORTHWORLD_PORT says
 # otherwise), bound to 127.0.0.1, routed by name under NORTHWORLD_DOMAIN:
@@ -18,7 +23,6 @@
 #   multica.northworld.internal  the task board
 #   git.northworld.internal      Forgejo, web and git over SSH
 #   rookery.northworld.internal  the agents
-#   inbox.northworld.internal    Multica's mail (sign-in codes)
 #   mlflow.northworld.internal   the model gateway and its traces
 #
 # Inside Docker the same names lead to the same services, so you and the agents
@@ -201,7 +205,6 @@ services:
     restart: unless-stopped
     depends_on:
       postgres: {condition: service_healthy}
-      mailpit: {condition: service_started}
     entrypoint: *with-secrets
     command: [./entrypoint.sh]
     environment:
@@ -210,10 +213,8 @@ services:
       MULTICA_APP_URL: *multica-url
       CORS_ALLOWED_ORIGINS: *multica-url
       MULTICA_DAEMON_SERVER_URL: *multica-url
-      # Sign-in codes and invitations go to the Inbox and never leave this machine.
-      SMTP_HOST: mailpit
-      SMTP_PORT: "1025"
-      SMTP_FROM_EMAIL: northworld@${NORTHWORLD_DOMAIN:-northworld.internal}
+      # No email: each sign-in code and invitation is printed to this container's
+      # logs. `just show` prints the newest code; they never leave this machine.
       MULTICA_VCS_INTEGRATION_ENABLED: "true"
       DO_NOT_TRACK: "true"
     volumes:
@@ -236,23 +237,12 @@ services:
       REMOTE_API_URL: http://multica-api:8080
     networks: [multica]
 
-  mailpit:
-    image: axllent/mailpit:v1.35.1
-    restart: unless-stopped
-    environment:
-      MP_DATABASE: /data/mailpit.db
-      MP_MAX_MESSAGES: "1000"
-    volumes:
-      - mailpit-data:/data
-    networks: [multica]
-
   multica-init:
     image: python:3.12-slim
     restart: "no"
     depends_on:
       setup: {condition: service_completed_successfully}
       multica-api: {condition: service_healthy}
-      mailpit: {condition: service_started}
     command: [python, -I, /northworld/multica-init.py]
     environment:
       NW_ADMIN_EMAIL: *email
@@ -398,7 +388,6 @@ volumes:
   forgejo-data:
   postgres-data:
   multica-uploads:
-  mailpit-data:
   mlflow-data:
   wuji-data:
   rookery-data:
@@ -414,6 +403,9 @@ configs:
       #   show   print the addresses and your login.
       #   hosts  print the lines that point Northworld's names at this machine, for
       #          /etc/hosts (not needed when NORTHWORLD_DOMAIN has a DNS record).
+      #   signin-code CODE
+      #          hand multica-init a six-digit Multica sign-in code (read the newest
+      #          from the backend's logs; `just bootstrap` does this for you).
       #
       # `init` never prints a secret, so `docker compose logs` stays clean.
       set -eu
@@ -446,7 +438,7 @@ configs:
 
       names() {
         for n in "$$NW_DOMAIN" "multica.$$NW_DOMAIN" "git.$$NW_DOMAIN" "rookery.$$NW_DOMAIN" \
-                 "inbox.$$NW_DOMAIN" "mlflow.$$NW_DOMAIN"; do
+                 "mlflow.$$NW_DOMAIN"; do
           echo "$$n"
         done
       }
@@ -487,7 +479,7 @@ configs:
         fi
 
         umask 022
-        # The front door: your login, for the Inbox and MLflow pages.
+        # The front door: your login, for the MLflow page.
         { kv NW_ADMIN_USER "$$NW_USER"; kv NW_ADMIN_HASH "$$(val admin_password_hash)"; } | share caddy caddy.env
         # Forgejo: its own secret key, and your password for forgejo-init to set.
         val forgejo_secret_key | share forgejo secret_key
@@ -522,17 +514,30 @@ configs:
       Northworld at http://$$NW_DOMAIN$$p
 
         You      user $$NW_USER   password $$pw
-                 Multica sign-in: $$NW_EMAIL (the code arrives in the Inbox)
+                 Multica sign-in: $$NW_EMAIL (the code: just show)
 
         Multica  http://multica.$$NW_DOMAIN$$p
         Forgejo  http://git.$$NW_DOMAIN$$p     push repos to $$NW_ORG/ for the agents
         Rookery  http://rookery.$$NW_DOMAIN$$p token $$(val agenthost_token)
-        Inbox    http://inbox.$$NW_DOMAIN$$p
         MLflow   http://mlflow.$$NW_DOMAIN$$p
 
       If these names don't open, point them at this machine: docker compose run --rm setup hosts
 
       EOF
+      }
+
+      # multica-init waits for this: the code it asked for, in its own share of
+      # the secrets volume. It consumes and deletes the file.
+      signin_code() {
+        [ "$$#" = 1 ] || { echo "usage: setup signin-code CODE" >&2; exit 2; }
+        case $$1 in
+          *[!0-9]* | "") echo "setup: the sign-in code is six digits" >&2; exit 1 ;;
+        esac
+        [ "$${#1}" = 6 ] || { echo "setup: the sign-in code is six digits" >&2; exit 1; }
+        printf '%s' "$$1" > "$$S/multica-token/signin-code.tmp"
+        chmod 0444 "$$S/multica-token/signin-code.tmp"
+        mv -f "$$S/multica-token/signin-code.tmp" "$$S/multica-token/signin-code"
+        echo "setup: sign-in code delivered; multica-init picks it up"
       }
 
       hosts() {
@@ -544,7 +549,8 @@ configs:
         init) init ;;
         show) show ;;
         hosts) hosts ;;
-        *) echo "usage: setup [init|show|hosts]" >&2; exit 2 ;;
+        signin-code) signin_code "$${2:-}" ;;
+        *) echo "usage: setup [init|show|hosts|signin-code CODE]" >&2; exit 2 ;;
       esac
   forgejo-init.sh:
     content: |
@@ -628,9 +634,11 @@ configs:
       """Multica first-run setup: sign in as the Northworld admin, create the
       workspace, and mint the token every agent's daemon registers with.
 
-      Sign-in codes go to the Inbox (Mailpit) on the internal network, so this needs
-      no email provider and no fixed dev code. Safe to re-run: a token that still
-      works is kept.
+      No email is configured, so the backend logs each one-time code. This asks
+      for one and then waits for it to be handed back through the secrets volume
+      (`just bootstrap` does that, reading the newest code from the logs; the
+      code file is /run/northworld/multica-token/signin-code). Safe to re-run:
+      a token that still works is kept.
       """
       import json
       import os
@@ -641,11 +649,12 @@ configs:
       import urllib.request
 
       API = os.environ.get("MULTICA_API", "http://multica-api:8080").rstrip("/")
-      MAIL = os.environ.get("MAILPIT_URL", "http://mailpit:8025").rstrip("/")
       EMAIL = os.environ["NW_ADMIN_EMAIL"].strip().lower()
       WS_NAME = os.environ.get("NW_WORKSPACE_NAME", "Northworld")
       WS_SLUG = os.environ.get("NW_WORKSPACE_SLUG", "northworld")
       OUT = os.environ.get("NW_MULTICA_TOKEN_FILE", "/run/northworld/multica-token/multica.env")
+      CODE_FILE = os.environ.get(
+          "NW_SIGNIN_CODE_FILE", os.path.join(os.path.dirname(OUT), "signin-code"))
 
 
       class HTTPStatusError(RuntimeError):
@@ -696,33 +705,47 @@ configs:
           return m.group(1) if m else None
 
 
-      def inbox_ids():
-          msgs = call("GET", f"{MAIL}/api/v1/messages?limit=100").get("messages") or []
-          return {m["ID"] for m in msgs}
+      def delivered_code():
+          """A code handed back via the secrets volume, or None. Consumes the file."""
+          try:
+              with open(CODE_FILE) as f:
+                  code = f.read().strip()
+          except FileNotFoundError:
+              return None
+          try:
+              os.remove(CODE_FILE)
+          except OSError:
+              pass
+          return code if re.fullmatch(r"[0-9]{6}", code) else None
 
 
-      def find_code(before, seconds=120):
-          """The code from the first new sign-in email to EMAIL."""
-          deadline = time.time() + seconds
-          while time.time() < deadline:
-              for m in call("GET", f"{MAIL}/api/v1/messages?limit=100").get("messages") or []:
-                  to = {(t.get("Address") or "").lower() for t in m.get("To") or []}
-                  if m["ID"] in before or EMAIL not in to:
-                      continue
-                  msg = call("GET", f"{MAIL}/api/v1/message/{m['ID']}")
-                  body = (msg.get("HTML") or "") + "\n" + (msg.get("Text") or "")
-                  found = re.search(r">\s*(\d{6})\s*<", body) or re.search(r"(?<!\d)(\d{6})(?!\d)", body)
-                  if found:
-                      return found.group(1)
-              time.sleep(2)
-          raise RuntimeError(f"no sign-in email for {EMAIL} arrived in the Inbox within {seconds}s")
+      def wait_for_code(minutes):
+          deadline = time.time() + minutes * 60
+          while True:
+              code = delivered_code()
+              if code:
+                  return code
+              if time.time() > deadline:
+                  return None
+              time.sleep(5)
 
 
       def sign_in():
-          before = inbox_ids()
-          call("POST", f"{API}/auth/send-code", {"email": EMAIL})
-          code = find_code(before)
-          return call("POST", f"{API}/auth/verify-code", {"email": EMAIL, "code": code})["token"]
+          while True:
+              call("POST", f"{API}/auth/send-code", {"email": EMAIL})
+              log(f"sign-in code for {EMAIL} requested; it's in the backend's logs:"
+                  " `just show` prints it, `just bootstrap` hands it back")
+              code = wait_for_code(25)
+              if code is None:
+                  log("no code was handed back in 25 minutes; requesting a fresh one"
+                      " (the old code has expired)")
+                  continue
+              try:
+                  return call("POST", f"{API}/auth/verify-code",
+                              {"email": EMAIL, "code": code})["token"]
+              except HTTPStatusError as e:
+                  log(f"code {code} did not work ({e.status}: expired or already used);"
+                      " requesting a fresh one — run `just bootstrap` again")
 
 
       def workspace(jwt):
@@ -738,12 +761,12 @@ configs:
 
       def main():
           wait_for(f"{API}/readyz")
-          wait_for(f"{MAIL}/readyz")
           token = saved_token()
           if token:
               try:
                   call("GET", f"{API}/api/me", token=token)
                   log("the agents' Multica token still works")
+                  delivered_code()  # a leftover handed-over code, if any
                   return 0
               except HTTPStatusError as e:
                   if e.status not in (401, 403):
@@ -970,13 +993,7 @@ configs:
       	reverse_proxy rookery:8000
       }
 
-      # The Inbox holds every Multica sign-in code, and MLflow has no login of its
-      # own: both get yours.
-      http://inbox.{$$NW_DOMAIN}:{$$NW_PORT} {
-      	import your_login
-      	reverse_proxy mailpit:8025
-      }
-
+      # MLflow has no login of its own: it gets yours.
       http://mlflow.{$$NW_DOMAIN}:{$$NW_PORT} {
       	import your_login
       	reverse_proxy mlflow:5000
@@ -992,7 +1009,8 @@ configs:
       # The agents' door: the only Northworld service on the agents' network.
       # Agents resolve multica.<domain> and git.<domain> to it, so they use exactly
       # the addresses you do. It serves those two and nothing else: no Rookery, no
-      # Inbox, no MLflow, not even the home page.
+      # MLflow, not even the home page. Sign-in codes live in the backend's logs,
+      # which only the host can read.
       {
       	admin off
       	auto_https off
@@ -1063,7 +1081,7 @@ configs:
         <div class="grid">
           <a class="card" style="--c: var(--blue)" href="http://multica.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
             <b>Multica</b> <span class="url">multica.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
-            <p>The task board. Write work and assign it to an agent. Sign in as <code>${NORTHWORLD_EMAIL:-owner@northworld.internal}</code>; the code arrives in the Inbox.</p>
+            <p>The task board. Write work and assign it to an agent. Sign in as <code>${NORTHWORLD_EMAIL:-owner@northworld.internal}</code>; the code is in the logs: <code>just show</code>.</p>
           </a>
           <a class="card" style="--c: var(--green)" href="http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
             <b>Forgejo</b> <span class="url">git.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
@@ -1073,10 +1091,6 @@ configs:
             <b>Rookery</b> <span class="url">rookery.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
             <p>Creates, starts and stops agents. The starting agents come from <code>NORTHWORLD_AGENTS</code> in <code>.env</code>.</p>
           </a>
-          <a class="card" style="--c: var(--gold)" href="http://inbox.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
-            <b>Inbox</b> <span class="url">inbox.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
-            <p>Mail Multica sends, including sign-in codes. Nothing leaves this machine.</p>
-          </a>
           <a class="card" style="--c: var(--violet)" href="http://mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
             <b>MLflow</b> <span class="url">mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
             <p>The model gateway. Holds the provider keys and records every call, tagged by agent.</p>
@@ -1084,8 +1098,8 @@ configs:
         </div>
 
         <h2>Logins</h2>
-        <p>You are <code>${NORTHWORLD_USER:-owner}</code> in Forgejo, the Inbox and MLflow, with the password from <code>.env</code>
-           (or the generated one: <code>just show</code>, or <code>docker compose run --rm setup show</code>). The Rookery asks for its own token, which <code>show</code> prints.</p>
+        <p>You are <code>${NORTHWORLD_USER:-owner}</code> in Forgejo and MLflow, with the password from <code>.env</code>
+           (or the generated one: <code>just show</code>, or <code>docker compose run --rm setup show</code>). The Rookery asks for its own token, which <code>show</code> prints. Multica sign-in codes are printed to the backend's logs: <code>just show</code> lists the newest.</p>
 
         <h2>Hand an agent some work</h2>
         <ol>
