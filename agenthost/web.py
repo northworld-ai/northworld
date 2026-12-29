@@ -151,12 +151,13 @@ def setup_plan() -> str:
             "Forgejo team: off (<code>FORGEJO_TEAM</code> not set). Give its Forgejo user access yourself.")
     mul = ("It is registered in Multica: an agent of the same name in the workspace "
            f"<code>{escape(ah.MULTICA_WORKSPACE)}</code>, on its own runtime, with the harness and model you "
-           "choose below, ready to be assigned issues. This finishes a minute or two after the container "
-           "starts." if ah.multica_configured() else
-           "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). Its runtime appears in Multica; "
-           "create an agent on it there, with the harness and model you choose below.")
+           "choose below, ready to be assigned issues. Its daemon signs in with its own runtime account "
+           "(a plain member of that workspace), not with AgentHost's token. This finishes a minute or two "
+           "after the container starts." if ah.multica_configured() else
+           "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). No agent gets a Multica daemon: "
+           "AgentHost's own token never enters an agent container.")
     return ('<p class="muted">Adding an agent does every step for you, and the agent page shows each one:</p><ol>'
-            "<li>Its container, its own Forgejo user and its wuji token.</li>"
+            "<li>Its container, its own Forgejo user, its wuji token and its Multica runtime account.</li>"
             f"<li>{team}</li><li>{mul}</li></ol>"
             '<p class="muted">If a step fails, fix the cause and press Repair on the agent page: it redoes '
             "whatever is missing.</p>")
@@ -321,6 +322,7 @@ async def detail(req: Request, name: str):
     rows = [("Status", badge(v["status"])), ("Model calls", "wuji → MLflow" if v["wuji"] else "– (no wuji token yet)"),
             ("Harness · model", harness_label(v)), ("CPU", cpu), ("Memory", mem),
             ("Forgejo user", escape(v["forgejo_user"] or "–")),
+            ("Multica account", escape(v["multica_account"] or "–")),
             ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
             ("Credentials", escape(", ".join(v["secrets"])) or "–")]
     err = (f'<div class="err"><b>Last error</b><pre>{escape(v["last_error"])}</pre>'
@@ -350,7 +352,8 @@ async def confirm(req: Request, name: str, action: str):
                  "redoes any that is missing. Nothing that exists is changed.</p>")
     else:
         extra = ('<p>This removes the container <b>and its home volume</b> (SSH key, Multica login, anything not '
-                 'pushed). The Forgejo user is kept, and so is its Multica agent.</p>'
+                 'pushed). Its wuji and Multica tokens are revoked; the Forgejo user and the Multica account '
+                 'are kept, and so is its Multica agent.</p>'
                  '<label>Type the agent name to confirm '
                  f'<input name="confirm" required autocomplete="off" pattern="{n}"></label>'
                  if action == "delete" else "")

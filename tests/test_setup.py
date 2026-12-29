@@ -52,6 +52,7 @@ class Fake(BaseHTTPRequestHandler):
         self._reply(*self.answer())
 
     do_PUT = do_PATCH = do_POST
+    do_DELETE = do_POST  # FakeMultica answers token revocations
 
     def log_message(self, *a):
         pass
@@ -77,11 +78,51 @@ class FakeForgejo(Fake):
 
 
 class FakeMultica(Fake):
-    """Agents and runtimes in one workspace. A runtime is there once its daemon "registered"."""
+    """One workspace: members and their invitations, sign-in codes, tokens, agents and
+    runtimes. A runtime is there once its daemon "registered"."""
+    members: set = set()
+    pending: list = []
+    pats: list = []
+    revoked: set = set()
+    requested: str = ""
+    fail_mint = False
+
     def answer(self):
         method, path, _, body = self.calls[-1]
-        if self.fail:
+        path = urlsplit(path).path
+        if self.fail and path in ("/api/agents", "/api/runtimes"):
             return (500, {"error": f"boom {ah.MULTICA_TOKEN}"})
+        if method == "GET" and path == "/api/workspaces":
+            return (200, {"workspaces": [{"id": "ws-1", "slug": "northworld", "name": "Northworld"}]})
+        if method == "POST" and path == "/api/workspaces/ws-1/members":
+            if body["email"] in self.members:
+                return (409, {"error": "user is already a member"})
+            self.pending.append({"id": f"inv-{len(self.pending) + 1}", "invitee_email": body["email"]})
+            return (201, self.pending[-1])
+        if method == "GET" and path == "/api/workspaces/ws-1/invitations":
+            return (200, list(self.pending))
+        if method == "POST" and path == "/auth/send-code":
+            type(self).requested = body["email"]
+            return (200, {"message": "Verification code sent"})
+        if method == "POST" and path == "/auth/verify-code":
+            assert body == {"email": self.requested, "code": "654321"}, body
+            return (200, {"token": f"jwt-{body['email']}"})
+        if method == "POST" and path.startswith("/api/invitations/") and path.endswith("/accept"):
+            inv = next(i for i in self.pending if f"/api/invitations/{i['id']}/accept" == path)
+            self.pending.remove(inv)
+            self.members.add(inv["invitee_email"])
+            return (200, {"user_id": "u-runtime", "role": "member"})
+        if method == "POST" and path == "/api/tokens":
+            if self.fail_mint:
+                return (403, {"error": f"refused {ah.MULTICA_TOKEN}"})
+            self.pats.append(body)
+            return (201, {"id": f"pat-{len(self.pats)}", "token": f"mul_runtime_{len(self.pats)}"})
+        if method == "DELETE" and path.startswith("/api/tokens/"):
+            tid = path.rsplit("/", 1)[1]
+            if tid in self.revoked:
+                return (404, {"error": "not found"})
+            self.revoked.add(tid)
+            return (204, None)
         if method == "GET" and path == "/api/agents":
             return (200, {"agents": list(self.agents)})
         if method == "GET" and path == "/api/runtimes":
@@ -90,6 +131,13 @@ class FakeMultica(Fake):
             self.agents.append({"id": f"ag{len(self.agents)}", **body})
             return (201, self.agents[-1])
         return (404, {"error": "fake multica"})
+
+
+class FakeCodeSource:
+    """The API container's logs: the code Multica "prints" for the email it was last asked
+    about — the same line `just show` greps (agenthost/app.py reads it for real)."""
+    def logs(self, since=None, tail=None):
+        return f"[DEV] Verification code for {FakeMultica.requested}: 654321\n".encode()
 
 
 def serve(handler):
@@ -104,12 +152,17 @@ class Container:
     def stats(self, stream=False):
         return {}
 
+    def remove(self, force=False):
+        pass
+
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     """A configured AgentHost with every step on: fake Forgejo and Multica, stubbed container side."""
     FakeForgejo.calls, FakeForgejo.members = [], set()
     FakeMultica.calls, FakeMultica.agents, FakeMultica.runtimes, FakeMultica.fail = [], [], [], False
+    FakeMultica.members, FakeMultica.pending, FakeMultica.pats = set(), [], []
+    FakeMultica.revoked, FakeMultica.requested, FakeMultica.fail_mint = set(), "", False
     fj, mu = serve(FakeForgejo), serve(FakeMultica)
     running = set()
     saved = dict(ah.state)
@@ -119,11 +172,13 @@ def world(monkeypatch, tmp_path):
                      FORGEJO_TEAM_TOKEN="fj-team-token", MULTICA_TOKEN="mul-token",
                      MULTICA_SERVER_URL="http://multica.example", MULTICA_API_URL=f"http://127.0.0.1:{mu.server_port}",
                      MULTICA_WORKSPACE="northworld", MULTICA_POLL=0.05, MULTICA_RUNTIME_WAIT=10.0,
+                     MULTICA_CODE_WAIT=0.5,
                      WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin", CLAUDE_CODE_OAUTH_TOKEN="sk-ant-login",
                      run=lambda n: running.add(n), container=lambda n: Container() if n in running else None,
                      wuji_token=lambda n: {"id": f"w-{n}", "token": f"wuji-{n}"}, wuji_revoke=lambda n, a: None,
                      ).items():
         monkeypatch.setattr(ah, k, v)
+    monkeypatch.setattr(ah, "multica_code_container", lambda: FakeCodeSource())
     ah.workers.clear()
     yield {"forgejo": FakeForgejo, "multica": FakeMultica, "running": running, "client": TestClient(ah.app)}
     for t in list(ah.workers.values()):
@@ -167,11 +222,23 @@ def test_add_agent_does_every_step(world):
     assert "created: claude, claude-sonnet-5-5" in s["detail"]
     assert mu.agents == [{"id": "ag0", "name": "Nw1", "runtime_id": "rt-agenthost-nw1",
                           "model": "claude-sonnet-5-5"}]
-    assert all(h["Authorization"] == "Bearer mul-token" and h["X-Workspace-Slug"] == "northworld"
-               for _, _, h, _ in mu.calls)
+    # AgentHost's token invites the runtime account and runs step 3; the account's own
+    # session signs it up and mints its token — never AgentHost's token.
+    for method, path, headers, _ in mu.calls:
+        if path in ("/api/agents", "/api/runtimes") or path.startswith("/api/workspaces"):
+            assert headers["Authorization"] == "Bearer mul-token", (method, path)
+        else:
+            assert headers.get("Authorization") != "Bearer mul-token", (method, path)
+    emails = [b["email"] for m, p, h, b in mu.calls if m == "POST" and p == "/auth/send-code"]
+    assert emails == ["runtime-nw1@noreply.multica.example"]
+    assert mu.members == {"runtime-nw1@noreply.multica.example"}
+    mint, = [b for m, p, h, b in mu.calls if m == "POST" and p == "/api/tokens"]
+    assert mint == {"name": "ahtest-nw1", "workspace_id": "ws-1", "expires_in_days": 90}
     body = c.get("/agents/nw1", headers=H).json()
     assert body["setup"]["complete"] is True and set(steps(body).values()) == {"done"}
-    assert "fj-team-token" not in json.dumps(body) and "mul-token" not in json.dumps(body)
+    assert body["multica_account"] == "runtime-nw1@noreply.multica.example"
+    assert "fj-team-token" not in json.dumps(body) and "mul-token" not in json.dumps(body) \
+        and "mul_runtime_" not in json.dumps(body)
     hb = c.get("/heartbeat").json()
     assert hb["agents"] == [{"name": "nw1", "status": "running", "error": False}]
 
@@ -207,7 +274,7 @@ def test_existing_multica_agent_is_kept(world):
     mu.agents.append({"id": "mine", "name": "Nw3", "runtime_id": "rt-elsewhere"})
     c.post("/agents", json={"name": "nw3", "cpus": 0.5, "memory_mb": 256}, headers=H)
     assert wait_step("nw3", "multica_agent", "done")["detail"] == "Nw3 in Multica"
-    assert not [x for x in mu.calls if x[0] == "POST"]
+    assert not [x for x in mu.calls if x[0] == "POST" and x[1] == "/api/agents"]  # the runtime account is still provisioned
     mu.agents[0]["archived_at"] = "2026-12-01T00:00:00Z"
     c.post("/agents/nw3/repair", headers=H)
     assert "archived" in wait_step("nw3", "multica_agent", "failed")["detail"]
@@ -241,6 +308,37 @@ def test_failures_are_recorded_and_redacted(world, monkeypatch):
     assert "multica: 500" in s["detail"] and "mul-token" not in s["detail"] and "[REDACTED]" in s["detail"]
 
 
+def test_multica_provisioning_failure_is_redacted(world):
+    """The runtime account's token is a required credential: minting refused means the agent
+    is not created (502), and neither token appears in the error."""
+    c, mu = world["client"], world["multica"]
+    mu.fail_mint = True
+    r = c.post("/agents", json={"name": "nw5b", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 502 and "[REDACTED]" in r.text
+    assert "mul-token" not in r.text and "mul_runtime_" not in r.text
+    assert ah.state["nw5b"]["multica"] is None and ah.state["nw5b"]["last_error"]
+
+
+def test_runtime_account_is_reused_after_delete(world):
+    """Deleting an agent revokes its Multica token but keeps its account, like its Forgejo
+    user: a new agent of the same name signs in to it and mints a fresh token."""
+    c, mu = world["client"], world["multica"]
+    assert c.post("/agents", json={"name": "nw16", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    pat1 = ah.state["nw16"]["multica"]
+    assert c.delete("/agents/nw16", headers=H).status_code == 204
+    for _ in range(50):  # the revoke runs in a thread of its own
+        if "pat-1" in mu.revoked:
+            break
+        time.sleep(0.02)
+    assert "pat-1" in mu.revoked
+    assert c.post("/agents", json={"name": "nw16", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    pat2 = ah.state["nw16"]["multica"]
+    assert pat2["email"] == pat1["email"] and pat2["token"] != pat1["token"]
+    invites = [p for m, p, h, b in mu.calls if m == "POST" and p == "/api/workspaces/ws-1/members"]
+    assert len(invites) == 2  # the second found the account already a member
+    assert [b for m, p, h, b in mu.calls if m == "POST" and p == "/api/invitations/inv-1/accept"]
+
+
 def test_container_failure_holds_the_later_steps(world, monkeypatch):
     def broken(n):
         raise ValueError("image build failed")
@@ -258,6 +356,22 @@ def test_steps_off_when_not_configured(world, monkeypatch):
     body = world["client"].post("/agents", json={"name": "nw7", "cpus": 0.5, "memory_mb": 256}, headers=H).json()
     assert steps(body) == {"rookery": "done"} and body["setup"]["complete"] and body["multica_agent"] is None
     assert not world["multica"].calls and not world["forgejo"].members
+
+
+def test_container_env_carries_only_the_agents_own_tokens(world):
+    """The env a container is built from holds the agent's own runtime-account token, never
+    AgentHost's MULTICA_TOKEN — the boundary code inside the container cannot cross."""
+    c = world["client"]
+    r = c.post("/agents", json={"name": "nw17", "env": {"FOO": "bar"}, "secrets": {"MY_SECRET": "s3cret"},
+                                 "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 201, r.text
+    env = ah.container_env("nw17")
+    assert env["MULTICA_TOKEN"] == "mul_runtime_1" and env["MULTICA_SERVER_URL"] == "http://multica.example"
+    assert "mul-token" not in env.values()
+    assert env["AGENTHOST_NAME"] == "nw17" and env["FOO"] == "bar" and env["MY_SECRET"] == "s3cret"
+    # Without the account (an older agent, or Multica off): no Multica env at all.
+    ah.state["nw17"]["multica"] = None
+    assert not any(k.startswith("MULTICA_") for k in ah.container_env("nw17"))
 
 
 def test_ui_shows_the_steps_and_repair(world):

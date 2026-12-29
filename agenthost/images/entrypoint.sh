@@ -6,7 +6,8 @@
 #   AGENTHOST_NAME                       this agent's name
 #   FORGEJO_URL FORGEJO_USER FORGEJO_TOKEN FORGEJO_SSH_PORT GIT_EMAIL
 #                                        this agent's own Forgejo account (optional)
-#   MULTICA_SERVER_URL MULTICA_TOKEN     where to register the daemon (optional)
+#   MULTICA_SERVER_URL MULTICA_TOKEN     this agent's own Multica account (runtime-<name>):
+#                                        where its daemon registers (optional, AgentHost sets it)
 #   OLLAMA_API_KEY ANTHROPIC_MODEL       from the agent's own env/secrets: Ollama Cloud for Codex (optional)
 #   WUJI_URL WUJI_TOKEN                  this agent's own wuji token: OpenCode through wuji (optional)
 set -euo pipefail
