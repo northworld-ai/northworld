@@ -106,12 +106,12 @@ fi
 # 5. Multica: log in (every boot, so a rotated token in .env takes effect), then
 #    the daemon is the container's main process. A fixed daemon ID means
 #    restarts and recreations reattach to the same runtime.
-if [ -n "${MULTICA_TOKEN:-}" ]; then
+if [ -n "${MULTICA_TOKEN:-}" ] && [ -n "${MULTICA_SERVER_URL:-}" ]; then
   multica login --token "$MULTICA_TOKEN"
   multica daemon stop >/dev/null 2>&1 || true  # in case login started one in the background
   log "starting multica daemon for $MULTICA_SERVER_URL"
   exec multica daemon start --foreground \
     --daemon-id "agenthost-$name" --device-name "$name" --runtime-name "$name"
 fi
-log "MULTICA_TOKEN not set; idling (docker exec in to use this agent)"
+log "MULTICA_TOKEN or MULTICA_SERVER_URL not set; idling (docker exec in to use this agent)"
 exec sleep infinity
