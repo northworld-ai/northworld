@@ -5,8 +5,10 @@ Every action calls the same functions as the JSON API in app.py, so the UI
 can't do anything the API can't, and every mutation is audited the same way.
 
 Auth: the login form takes AGENTHOST_TOKEN and sets a signed, expiring session
-cookie (HttpOnly, SameSite=Strict, and Secure when served over HTTPS). POSTs from
-another origin are refused.
+cookie (HttpOnly, SameSite=Strict, and Secure when served over HTTPS). A request
+that carries the API's own `Authorization: Bearer AGENTHOST_TOKEN` is logged in
+too, so a reverse proxy that holds the token can sign its user in (Northworld's
+front door does). POSTs from another origin are refused.
 """
 import hashlib
 import hmac
@@ -37,7 +39,15 @@ def sign(expires: int) -> str:
     return f"{expires}.{hmac.new(KEY, str(expires).encode(), hashlib.sha256).hexdigest()}"
 
 
+def by_bearer(req: Request) -> bool:
+    """The API's credential, sent by a proxy that signs its user in. Browsers never send it
+    on their own, and another site can't make them (it would need CORS, which this app has none of)."""
+    return hmac.compare_digest(req.headers.get("authorization", "").encode(), f"Bearer {ah.TOKEN}".encode())
+
+
 def logged_in(req: Request) -> bool:
+    if by_bearer(req):
+        return True
     expires, _, _ = req.cookies.get(COOKIE, "").partition(".")
     return expires.isdigit() and int(expires) > time.time() and \
         hmac.compare_digest(req.cookies[COOKIE], sign(int(expires)))
@@ -85,8 +95,10 @@ def problem(e: Exception) -> str:
 def page(title: str, body: str, req: Request | None = None, error: str | None = None,
          refresh: str | None = None, status: int = 200) -> HTMLResponse:
     ok = OK.get(req.query_params.get("ok", "")) if req else None
-    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">New agent</a>'
-           f'<form method="post" action="{ROOT}/logout"><button>Log out</button></form></nav>'
+    # No "Log out" when a proxy signs you in: it would sign you straight back in.
+    logout = "" if req and by_bearer(req) else \
+        f'<form method="post" action="{ROOT}/logout"><button>Log out</button></form>'
+    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">New agent</a>{logout}</nav>'
            if req and logged_in(req) else "")
     return HTMLResponse(
         f'<!doctype html><html><head><meta charset="utf-8"><title>{escape(title)} · AgentHost</title>'
