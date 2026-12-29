@@ -471,9 +471,11 @@ def container_env(n: str) -> dict:
     a = state[n]
     spec, fj, mc = a["spec"], a.get("forgejo"), a.get("multica")
     env = {**spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
-    if mc:  # the agent's own runtime account's token; AgentHost's MULTICA_TOKEN never enters
+    # Credentials only go with the address the operator set: without MULTICA_SERVER_URL the
+    # multica CLI would log in to its built-in default server.
+    if mc and MULTICA_SERVER_URL:  # the agent's own runtime account's token; AgentHost's MULTICA_TOKEN never enters
         env |= {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": mc["token"]}
-    if fj:
+    if fj and FORGEJO_URL:
         env |= {"FORGEJO_URL": FORGEJO_URL, "FORGEJO_SSH_PORT": FORGEJO_SSH_PORT, "FORGEJO_USER": fj["user"],
                 "FORGEJO_TOKEN": fj["token"], "GIT_EMAIL": fj["email"]}
     return env | wuji_env(n, a)

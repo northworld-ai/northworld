@@ -39,10 +39,10 @@ One image, `agenthost/agent`, built locally from `agenthost/images/Dockerfile`:
 On every start, `entrypoint.sh`:
 
 1. Generates `~/.ssh/id_ed25519` (once).
-2. If Forgejo is configured: registers that key on the agent's own Forgejo user, trusts Forgejo's SSH host key, sets git `user.name`/`user.email` to that user, and rewrites `https://git.lab.kpom.one/…` to SSH so clones and pushes need no password. `FORGEJO_TOKEN` is in the environment for API calls (opening PRs).
+2. If Forgejo is configured: registers that key on the agent's own Forgejo user, trusts Forgejo's SSH host key, sets git `user.name`/`user.email` to that user, and rewrites `FORGEJO_URL` (e.g. `https://git.example.com/…`) to SSH so clones and pushes need no password. `FORGEJO_TOKEN` is in the environment for API calls (opening PRs).
 3. If Multica is configured: `multica login --token` with the agent's own account's token, then runs `multica daemon start --foreground` as the container's main process with daemon ID `agenthost-<name>`, so restarts reattach to the same runtime. The daemon detects `claude`, `codex` and `opencode` and registers them. If login fails, the container exits and the error is in its logs.
 
-Without a Multica account (`MULTICA_WORKSPACE` unset, or its step failed) the container just idles, so you can `docker exec` in.
+Without a Multica account (`MULTICA_SERVER_URL` or `MULTICA_WORKSPACE` unset, or its step failed) the container just idles, so you can `docker exec` in. The account's token is only ever sent to `MULTICA_SERVER_URL`, never to the CLI's built-in default server.
 
 **Forgejo users.** On create, AgentHost uses `FORGEJO_ADMIN_TOKEN` to create user `agenthost-<name>` (full name `AgentHost <name>`) and mints it an access token (scope `all`, bounded by what that user may do). The admin token never enters a container. The agent's token is stored like any other secret. Give the agent access by adding its user as a collaborator, or to a team. Deleting an agent keeps its Forgejo user (and its history); recreating an agent with the same name reuses the user. AgentHost refuses to touch an existing Forgejo user it didn't create.
 
@@ -50,7 +50,7 @@ Without a Multica account (`MULTICA_WORKSPACE` unset, or its step failed) the co
 
 ### wuji: model calls through MLflow
 
-[wuji](https://git.lab.kpom.one/kpom/wuji) is the proxy in front of MLflow's AI Gateway. No agent holds a provider key: every model call goes to wuji with the agent's own wuji token, and MLflow logs it, tagged with the agent's name.
+[wuji](https://github.com/northworld-ai/wuji) is the proxy in front of MLflow's AI Gateway. No agent holds a provider key: every model call goes to wuji with the agent's own wuji token, and MLflow logs it, tagged with the agent's name.
 
 - **Required.** Without `WUJI_URL` and `WUJI_ADMIN_TOKEN`, creating an agent is refused (`422`) and existing agents fail to start with that error on their page.
 - **Token per agent.** On create (or the first start of an agent created by an older version), AgentHost asks wuji for a token (`POST /tokens {"name": "<agent>"}` with `WUJI_ADMIN_TOKEN`) and stores it like any other secret. Deleting the agent revokes it (`DELETE /tokens/<id>`); a failed revoke is audited and does not block the delete. The admin token never enters a container.
@@ -128,10 +128,10 @@ To work inside an agent, SSH to the host and run `docker exec -it agenthost-<nam
 
 ## Deploy
 
-To run all of Northworld on one machine (Forgejo, Multica, MLflow, wuji and this service, with the starting agents) from one compose file, see [kpom/northworld](https://git.lab.kpom.one/kpom/northworld). To deploy just this service next to existing ones:
+To run all of Northworld on one machine (Forgejo, Multica, MLflow, wuji and this service, with the starting agents) from one compose file, see [northworld-ai/northworld](https://github.com/northworld-ai/northworld). To deploy just this service next to existing ones:
 
 ```sh
-cp .env.example .env          # set AGENTHOST_TOKEN (openssl rand -hex 32), limits, MULTICA_TOKEN (able to invite to your workspace; set MULTICA_WORKSPACE so agents get a daemon), FORGEJO_ADMIN_TOKEN
+cp .env.example .env          # fill in AGENTHOST_TOKEN and wuji, and Multica and Forgejo if you use them
 docker compose up -d --build  # first start builds the agent image (a few minutes)
 ```
 

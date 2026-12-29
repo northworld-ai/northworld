@@ -458,3 +458,18 @@ def test_ui_add_with_harness(world):
     r = ui.post("/ui/new", data={"name": "nw15", "cpus": "0.5", "memory_mb": "256", "harness": "opencode",
                                  "model": "bad model"})
     assert r.status_code == 422 and 'value="bad model"' in r.text
+
+
+def test_credentials_only_go_to_configured_addresses(world, monkeypatch):
+    c = world["client"]
+    assert c.post("/agents", json={"name": "nw16", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    env = ah.container_env("nw16")
+    assert env["MULTICA_SERVER_URL"] == "http://multica.example"
+    assert env["MULTICA_TOKEN"] == ah.state["nw16"]["multica"]["token"] != "mul-token"
+    assert env["FORGEJO_URL"] == ah.FORGEJO_URL and env["FORGEJO_TOKEN"]
+    # A blank address (the .env.example default) passes no token: the multica CLI would
+    # otherwise log in to its own default server, and the entrypoint would call Forgejo at "".
+    monkeypatch.setattr(ah, "MULTICA_SERVER_URL", "")
+    monkeypatch.setattr(ah, "FORGEJO_URL", "")
+    env = ah.container_env("nw16")
+    assert not {"MULTICA_SERVER_URL", "MULTICA_TOKEN", "FORGEJO_URL", "FORGEJO_TOKEN"} & set(env), env
