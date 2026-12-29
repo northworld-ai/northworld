@@ -6,17 +6,18 @@
 #   agents), and a front door with a home page that links to all of it and
 #   shows a live heartbeat of what is running.
 #
-# Quick start (README.md has the details; the Justfile has these as recipes):
+# Quick start: ./install.sh, a wizard that does the steps below for you and
+# checks each one. By hand (README.md has the details):
 #
 #   cp .env.example .env              # your name, email, password, model key, agents
 #   docker compose run --rm setup hosts | sudo tee -a /etc/hosts   # or a DNS record
-#   docker compose up -d
-#   # once multica-init asks for a sign-in code (a few minutes in):
+#   docker compose up -d              # a first start waits here for multica-init;
+#   # in a second terminal, once multica-init asks for a sign-in code:
 #   docker compose logs multica-api | grep "Verification code"      # the newest one
 #   docker compose run --rm --no-deps setup signin-code <that code>
 #   open http://northworld.internal
 #
-# The Justfile wraps this: `just install`, then `just show`.
+# The Justfile wraps this: `just install` (the wizard), then `just show`.
 #
 # Everything is on one port of this machine (80 unless NORTHWORLD_PORT says
 # otherwise), bound to 127.0.0.1, routed by name under NORTHWORLD_DOMAIN:
