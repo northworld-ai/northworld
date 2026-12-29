@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Runs on every container start, as `node`. Each step is idempotent; state
 # (SSH key, multica login, run workspaces) lives in the /home/node volume.
 #
