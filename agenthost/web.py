@@ -27,9 +27,12 @@ ROOT = "/ui"
 COOKIE = "agenthost_session"
 SESSION_SECONDS = 8 * 3600
 KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
-ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent}
-OK = {"created": "Agent created.", "start": "Agent started.", "stop": "Agent stopped.",
-      "restart": "Agent restarted.", "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
+ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent, "repair": ah.repair_agent}
+OK = {"created": "Agent added. Its setup steps below finish on their own; this page refreshes every 10 s.",
+      "start": "Agent started.", "stop": "Agent stopped.", "restart": "Agent restarted.",
+      "repair": "Setup checked again; anything missing is being redone below.",
+      "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
+STEP_TITLES = {"rookery": "Container and credentials", "forgejo_team": "Forgejo team", "multica_agent": "Multica agent"}
 
 ui = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -98,7 +101,7 @@ def page(title: str, body: str, req: Request | None = None, error: str | None = 
     # No "Log out" when a proxy signs you in: it would sign you straight back in.
     logout = "" if req and by_bearer(req) else \
         f'<form method="post" action="{ROOT}/logout"><button>Log out</button></form>'
-    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">New agent</a>{logout}</nav>'
+    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">Add agent</a>{logout}</nav>'
            if req and logged_in(req) else "")
     return HTMLResponse(
         f'<!doctype html><html><head><meta charset="utf-8"><title>{escape(title)} · AgentHost</title>'
@@ -121,10 +124,62 @@ def usage(v: dict) -> tuple[str, str]:
     return cpu, mem
 
 
-def buttons(name: str, status: str) -> str:
-    acts = ["stop", "restart"] if status == "running" else ["start"]
+def buttons(name: str, status: str, repair: bool = False) -> str:
+    acts = (["stop", "restart"] if status == "running" else ["start"]) + (["repair"] if repair else [])
     n = escape(name)
     return " ".join(f'<a class="btn" href="{ROOT}/agents/{n}/{a}">{a}</a>' for a in [*acts, "delete"])
+
+
+def setup_summary(v: dict) -> str:
+    """The inventory's Setup cell: done, or how far it got."""
+    su = v["setup"]
+    if su["complete"]:
+        return badge("done")
+    done = sum(s["state"] == "done" for s in su["steps"])
+    return badge("failed" if su["failed"] else "working") + f' {done} of {len(su["steps"])}'
+
+
+def step_title(step: str, v: dict) -> str:
+    extra = {"forgejo_team": ah.FORGEJO_TEAM, "multica_agent": v.get("multica_agent") or ""}.get(step, "")
+    return escape(STEP_TITLES[step] + (f" {extra}" if extra else ""))
+
+
+def setup_plan() -> str:
+    """What adding an agent does, here: the steps this AgentHost is configured for."""
+    team = (f"Its Forgejo user joins the team <code>{escape(ah.FORGEJO_TEAM)}</code>, so it can work in "
+            "that team's repositories." if ah.team_configured() else
+            "Forgejo team: off (<code>FORGEJO_TEAM</code> not set). Give its Forgejo user access yourself.")
+    mul = ("It is registered in Multica: an agent of the same name in the workspace "
+           f"<code>{escape(ah.MULTICA_WORKSPACE)}</code>, on its own runtime, with the harness and model you "
+           "choose below, ready to be assigned issues. This finishes a minute or two after the container "
+           "starts." if ah.multica_configured() else
+           "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). Its runtime appears in Multica; "
+           "create an agent on it there, with the harness and model you choose below.")
+    return ('<p class="muted">Adding an agent does every step for you, and the agent page shows each one:</p><ol>'
+            "<li>Its container, its own Forgejo user and its wuji token.</li>"
+            f"<li>{team}</li><li>{mul}</li></ol>"
+            '<p class="muted">If a step fails, fix the cause and press Repair on the agent page: it redoes '
+            "whatever is missing.</p>")
+
+
+def harness_label(v: dict) -> str:
+    h = ah.HARNESSES.get(v.get("harness") or "", {})
+    return escape(f'{h.get("title", v.get("harness") or "–")} · {v.get("model") or "–"}')
+
+
+def harness_fields(v: dict) -> str:
+    """Harness (every one in ah.HARNESSES; those this AgentHost can't run are disabled) and model."""
+    chosen = v.get("harness") or ah.default_harness()
+    opts = "".join(
+        f'<option value="{escape(k)}"{" selected" if k == chosen else ""}{"" if h["ready"]() else " disabled"}>'
+        f'{escape(h["title"])}{"" if h["ready"]() else " (needs " + escape(h["needs"]) + ")"}</option>'
+        for k, h in ah.HARNESSES.items())
+    defaults = ", ".join(f'<code>{escape(h["model"])}</code> for {escape(h["title"])}' for h in ah.HARNESSES.values())
+    return (f'<label>Harness <select name="harness">{opts}</select><small>What runs its Multica tasks.</small>'
+            f'</label><label>Model <input name="model" value="{escape(v.get("model", ""))}" '
+            'placeholder="the harness\'s default" maxlength="128">'
+            f"<small>The provider's own model name; wuji serves every model its providers offer. Empty: "
+            f"{defaults}. You can change it in Multica later.</small></label>")
 
 
 def kv_lines(d: dict) -> str:
@@ -184,15 +239,17 @@ async def inventory(req: Request):
         f'<tr><td><a href="{ROOT}/agents/{escape(v["name"])}">{escape(v["name"])}</a></td>'
         f'<td>{badge(v["status"])}{" ⚠" if v["last_error"] else ""}</td>'
         + "".join(f"<td>{c}</td>" for c in usage(v))
-        + f'<td>{escape(v["forgejo_user"] or "–")}</td><td>{buttons(v["name"], v["status"])}</td></tr>'
+        + f'<td>{harness_label(v)}</td><td>{setup_summary(v)}</td><td>{escape(v["forgejo_user"] or "–")}</td>'
+        f'<td>{buttons(v["name"], v["status"], not v["setup"]["complete"])}</td></tr>'
         for v in agents)
     used_cpu = sum(v["cpus"] for v in agents)
     used_mem = sum(v["memory_mb"] for v in agents)
     body = (f'<p class="muted">{len(agents)} of {ah.MAX_AGENTS} agents · {used_cpu:g} of {ah.TOTAL_CPUS:g} CPUs · '
             f'{used_mem} of {ah.TOTAL_MEMORY_MB} MB reserved. Refreshes every 10 s.</p>'
-            '<table><tr><th>Name</th><th>Status</th><th>CPU</th><th>Memory</th><th>Forgejo user</th><th></th></tr>'
-            + (rows or '<tr><td colspan="6" class="muted">No agents yet.</td></tr>') + "</table>"
-            f'<p><a class="btn" href="{ROOT}/new">New agent</a> '
+            '<table><tr><th>Name</th><th>Status</th><th>CPU</th><th>Memory</th><th>Harness · model</th>'
+            '<th>Setup</th><th>Forgejo user</th><th></th></tr>'
+            + (rows or '<tr><td colspan="8" class="muted">No agents yet.</td></tr>') + "</table>"
+            f'<p><a class="btn" href="{ROOT}/new">Add agent</a> '
             f'<a class="btn" href="{ROOT}/images/rebuild">Rebuild image</a></p>')
     return page("Agents", body, req, refresh="/")
 
@@ -204,26 +261,25 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
     wuji_note = ("" if ah.wuji_configured() else
                  '<p class="err">wuji is not configured on this AgentHost: set <code>WUJI_URL</code> and '
                  '<code>WUJI_ADMIN_TOKEN</code> in its <code>.env</code>. Agents cannot start without it.</p>')
-    body = (wuji_note + f'<form method="post" action="{ROOT}/new" class="card">'
+    body = (wuji_note + setup_plan() + f'<form method="post" action="{ROOT}/new" class="card">'
             f'<label>Name <input name="name" value="{escape(v["name"])}" required pattern="[a-z0-9][a-z0-9\\-]{{0,30}}">'
             '<small>Lowercase letters, digits and dashes. Also names its Forgejo user.</small></label>'
             f'<label>CPUs <input name="cpus" type="number" step="0.25" min="0.25" max="{ah.MAX_CPUS:g}" '
             f'value="{escape(v["cpus"])}" required><small>Max {ah.MAX_CPUS:g} per agent.</small></label>'
             f'<label>Memory (MB) <input name="memory_mb" type="number" step="256" min="256" max="{ah.MAX_MEMORY_MB}" '
             f'value="{escape(v["memory_mb"])}" required><small>Max {ah.MAX_MEMORY_MB} per agent.</small></label>'
-            '<p class="muted">Every model call (Claude Code, OpenCode) goes through wuji to MLflow. AgentHost '
+            + harness_fields(v) +
+            '<p class="muted">Every model call goes through wuji to MLflow, whatever the harness. AgentHost '
             'issues this agent its own wuji token, revokes it on delete, and hands Claude Code the subscription '
-            'login from its <code>.env</code>. Every model wuji serves can be used by its own name: in '
-            'Multica, set Claude Code models to e.g. <code>claude-opus-5-5</code> (or leave empty), and OpenCode '
-            'models to e.g. <code>wuji/glm-5.3</code>.</p>'
+            'login from its <code>.env</code>.</p>'
             '<label>Environment <textarea name="env" rows="3" placeholder="FOO=bar">'
             f'{escape(v["env"])}</textarea><small>Optional. One NAME=value per line. Shown on the agent page, so '
             'keys, tokens and passwords are refused here.</small></label>'
             '<label>Credentials <textarea name="secrets" rows="3" placeholder="OPENAI_API_KEY=…" '
             'autocomplete="off"></textarea><small>Optional. One NAME=value per line. Write-only: after saving, '
             'only the names are ever shown.</small></label>'
-            '<button>Create and start</button></form>')
-    return page("New agent", body, req, error, status=422 if error else 200)
+            '<button>Add agent</button></form>')
+    return page("Add agent", body, req, error, status=422 if error else 200)
 
 
 @ui.post("/new")
@@ -235,6 +291,7 @@ async def create(req: Request):
             raise ValueError(f"Environment: {bad[0]} looks like a credential. Put this under Credentials: "
                              "Environment is shown on the agent page.")
         spec = ah.Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
+                       harness=f.get("harness") or None, model=f.get("model", "").strip() or None,
                        env=env, secrets=parse_kv(f.get("secrets", ""), "Credentials"))
         await run_in_threadpool(ah.create_agent, spec)
     except HTTPException as e:
@@ -262,15 +319,24 @@ async def detail(req: Request, name: str):
         return page("Not found", "", req, problem(e), status=e.status_code)
     cpu, mem = usage(v)
     rows = [("Status", badge(v["status"])), ("Model calls", "wuji → MLflow" if v["wuji"] else "– (no wuji token yet)"),
-            ("CPU", cpu), ("Memory", mem),
+            ("Harness · model", harness_label(v)), ("CPU", cpu), ("Memory", mem),
             ("Forgejo user", escape(v["forgejo_user"] or "–")),
             ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
             ("Credentials", escape(", ".join(v["secrets"])) or "–")]
     err = (f'<div class="err"><b>Last error</b><pre>{escape(v["last_error"])}</pre>'
-           'Fix the cause (e.g. capacity, Forgejo, image build), then start the agent again.</div>'
+           'Fix the cause (e.g. capacity, Forgejo, image build), then press Repair.</div>'
            if v["last_error"] else "")
-    body = (err + "<table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows) + "</table>"
-            f"<p>{buttons(name, v['status'])}</p>")
+    su = v["setup"]
+    steps = "".join(f'<tr><th>{i}. {step_title(s["step"], v)}</th>'
+                    f'<td>{badge(s["state"])} {escape(s["detail"])}</td></tr>' for i, s in enumerate(su["steps"], 1))
+    ready = ('<p class="ok">Set up: ' + (f'assign {escape(v["multica_agent"])} an issue in Multica.</p>'
+                                        if v["multica_agent"] else "every step is done.</p>")
+             if su["complete"] else
+             '<p class="muted">Not set up yet. Steps that are working finish on their own; Repair redoes '
+             "any that failed or went missing.</p>")
+    body = (err + "<h2>Setup</h2>" + ready + "<table>" + steps + "</table><h2>Agent</h2>"
+            "<table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows) + "</table>"
+            f"<p>{buttons(name, v['status'], repair=True)}</p>")
     return page(name, body, req, refresh=f"/agents/{name}")
 
 
@@ -279,10 +345,15 @@ async def confirm(req: Request, name: str, action: str):
     if action not in (*ACTIONS, "delete") or name not in ah.state:
         return page("Not found", "", req, "No such agent or action.", status=404)
     n = escape(name)
-    extra = ('<p>This removes the container <b>and its home volume</b> (SSH key, Multica login, anything not '
-             'pushed). The Forgejo user is kept.</p><label>Type the agent name to confirm '
-             f'<input name="confirm" required autocomplete="off" pattern="{n}"></label>'
-             if action == "delete" else "")
+    if action == "repair":
+        extra = ("<p>Checks each setup step again (container and credentials, Forgejo team, Multica agent) and "
+                 "redoes any that is missing. Nothing that exists is changed.</p>")
+    else:
+        extra = ('<p>This removes the container <b>and its home volume</b> (SSH key, Multica login, anything not '
+                 'pushed). The Forgejo user is kept, and so is its Multica agent.</p>'
+                 '<label>Type the agent name to confirm '
+                 f'<input name="confirm" required autocomplete="off" pattern="{n}"></label>'
+                 if action == "delete" else "")
     body = (f'<form method="post" action="{ROOT}/agents/{n}/{action}" class="card">'
             f"<p>{escape(action.capitalize())} <b>{n}</b>?</p>{extra}"
             f'<button class="{"danger" if action == "delete" else ""}">{escape(action.capitalize())}</button> '
@@ -344,5 +415,6 @@ cursor:pointer;text-decoration:none;display:inline-block;border-radius:3px}
 .danger{background:#b3261e;color:#fff;border-color:#b3261e}
 .ok{background:#e3f4e1;padding:.6rem}.err{background:#fbe4e2;padding:.6rem;margin-bottom:1rem}
 .muted{color:#666}.s{padding:.05rem .45rem;border-radius:3px;background:#ddd;font-size:13px}
-.s-running{background:#cdeccb}.s-exited,.s-missing,.s-dead{background:#f6d2cf}.s-restarting{background:#fbe8b5}
+.s-running,.s-done{background:#cdeccb}.s-exited,.s-missing,.s-dead,.s-failed{background:#f6d2cf}
+.s-restarting,.s-working,.s-waiting{background:#fbe8b5}h2{font-size:1.1rem;margin-top:1.5rem}
 """

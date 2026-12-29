@@ -12,6 +12,11 @@ Everything an auditor needs is in this file, images/ and .env:
     MLflow). Each agent gets its own wuji token, issued here with wuji's admin
     token and revoked when the agent is deleted, plus the Claude subscription
     login from .env for Claude Code. Neither admin token enters an agent container.
+  * Adding an agent is one operation with three steps (see "Setup" below): its
+    container and credentials, its Forgejo user in a team (FORGEJO_TEAM), and a
+    Multica agent on the runtime its container registers (MULTICA_WORKSPACE).
+    Each step is checked and redone on every start, on `POST /agents/{name}/repair`
+    and when AgentHost starts, so a partial setup repairs itself.
 """
 import base64
 import hashlib
@@ -62,6 +67,19 @@ MULTICA_TOKEN = E.get("MULTICA_TOKEN", "")
 FORGEJO_URL = E.get("FORGEJO_URL", "").rstrip("/")
 FORGEJO_ADMIN_TOKEN = E.get("FORGEJO_ADMIN_TOKEN", "")
 FORGEJO_SSH_PORT = E.get("FORGEJO_SSH_PORT", "22")
+# Optional: "<org>/<team>". Every agent's Forgejo user joins this team, so it can work where the team
+# can. The team token needs write:organization; it defaults to the admin token, if that has it.
+FORGEJO_TEAM = E.get("FORGEJO_TEAM", "").strip("/")
+FORGEJO_TEAM_TOKEN = E.get("FORGEJO_TEAM_TOKEN", "") or FORGEJO_ADMIN_TOKEN
+# Optional: the slug of a Multica workspace. Adding an agent also registers it in Multica there: it
+# creates the assignable Multica agent (named like the agent, capitalised) on the runtime its container
+# registers, with the agent's harness and model. It uses MULTICA_TOKEN, at MULTICA_API_URL (default:
+# MULTICA_SERVER_URL).
+MULTICA_WORKSPACE = E.get("MULTICA_WORKSPACE", "")
+MULTICA_API_URL = (E.get("MULTICA_API_URL", "") or MULTICA_SERVER_URL).rstrip("/")
+# How long a new container may take to register its runtime in Multica, and how often to look.
+MULTICA_RUNTIME_WAIT = float(E.get("MULTICA_RUNTIME_WAIT", "900"))
+MULTICA_POLL = 5.0
 # wuji: the model proxy in front of MLflow's AI Gateway. Its admin token is used only here, to issue
 # and revoke one token per agent. WUJI_URL is how AgentHost reaches wuji; WUJI_AGENT_URL is how agents do.
 WUJI_URL = E.get("WUJI_URL", "").rstrip("/")
@@ -70,6 +88,20 @@ WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
 # The Claude subscription login (`claude setup-token`) given to every agent's Claude Code.
 # There is no API key: MLflow cannot hold this login, so each Claude Code container sends it itself.
 CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+# The harnesses an agent can be registered with in Multica. Each is a CLI in the agent image whose
+# runtime the container's daemon registers, under `provider`. `model` is what an agent gets when none
+# is given (AGENTHOST_<HARNESS>_MODEL overrides it): the provider's own model name, which wuji serves.
+# `ready` says whether this AgentHost can run it. To offer another harness, add it here and to the image.
+HARNESSES = {
+    "claude": {"title": "Claude Code", "provider": "claude",
+               "model": E.get("AGENTHOST_CLAUDE_MODEL", "claude-sonnet-5-5"),
+               "ready": lambda: bool(CLAUDE_CODE_OAUTH_TOKEN),
+               "needs": "a Claude login: CLAUDE_CODE_OAUTH_TOKEN in AgentHost's .env"},
+    "opencode": {"title": "OpenCode", "provider": "opencode",
+                 "model": E.get("AGENTHOST_OPENCODE_MODEL", "wuji/glm-5.3"),
+                 "ready": lambda: True, "needs": ""},
+}
+MODEL_NAME = r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$"
 # Set by AgentHost for Claude Code, so an agent's own env/secrets may not set them.
 WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
                      "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
@@ -92,8 +124,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 dk = docker.from_env()
 lock = threading.RLock()  # serialises every mutation of state and containers
 # name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None,
-#          "wuji": {"id", "token"} | None, "last_error": str | None}
+#          "wuji": {"id", "token"} | None, "last_error": str | None,
+#          "setup": {"forgejo_team": {"state", "detail"}, "multica_agent": {"state", "detail"}}}
 state: dict[str, dict] = {}
+workers: dict[str, threading.Thread] = {}  # name -> the thread finishing its Multica agent
 
 
 # --- Input -------------------------------------------------------------------
@@ -104,6 +138,17 @@ class Spec(BaseModel):
     secrets: dict[str, str] = {}
     cpus: float = Field(1.0, gt=0)
     memory_mb: int = Field(2048, ge=256)
+    # How it works in Multica. Empty: Claude Code when there is a Claude login, else OpenCode; and
+    # that harness's default model. Both are fixed when the agent is added.
+    harness: str | None = None
+    model: str | None = Field(None, pattern=MODEL_NAME)
+
+    @field_validator("harness")
+    @classmethod
+    def _harness(cls, v):
+        if v is not None and v not in HARNESSES:
+            raise ValueError(f"unknown harness {v!r}: one of {', '.join(HARNESSES)}")
+        return v
 
     @field_validator("env", "secrets")
     @classmethod
@@ -139,9 +184,26 @@ def load():
     if STATE.exists():
         state.update(json.loads(STATE.read_text()))
     for a in state.values():  # drop fields of older versions (runtime, provider_url, model)
+        if "harness" not in a["spec"]:  # from before harnesses: its `model` was something else
+            a["spec"].pop("model", None)
+            a["spec"]["harness"] = default_harness()
         a["spec"] = {k: v for k, v in a["spec"].items() if k in Spec.model_fields}
+        a["spec"]["model"] = a["spec"].get("model") or HARNESSES[a["spec"]["harness"]]["model"]
         a.setdefault("forgejo", None)
         a.setdefault("wuji", None)
+        a.setdefault("setup", {})
+
+
+def default_harness() -> str:
+    return "claude" if HARNESSES["claude"]["ready"]() else "opencode"
+
+
+def resolve_harness(spec: Spec) -> tuple[str, str]:
+    """The agent's harness and model, defaults filled in. 422 if this AgentHost can't run the harness."""
+    h = spec.harness or default_harness()
+    if not HARNESSES[h]["ready"]():
+        raise HTTPException(422, f"{HARNESSES[h]['title']} needs {HARNESSES[h]['needs']}")
+    return h, spec.model or HARNESSES[h]["model"]
 
 
 def save():
@@ -161,7 +223,7 @@ def get(name: str) -> dict:
 
 def redact(text: str, a: dict) -> str:
     for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"), (a.get("wuji") or {}).get("token"),
-              MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN, WUJI_ADMIN_TOKEN, CLAUDE_CODE_OAUTH_TOKEN]:
+              MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN, WUJI_ADMIN_TOKEN, CLAUDE_CODE_OAUTH_TOKEN]:
         if v:
             text = text.replace(v, "[REDACTED]")
     return text
@@ -339,7 +401,9 @@ def run(n: str):
 
 
 def provision(n: str, action: str):
-    """Ensure the agent's Forgejo account and wuji token, then `run(n)`. Raises 502 with a redacted error on failure."""
+    """Every setup step (see "Setup" below): ensure the agent's Forgejo account and wuji token, `run(n)`,
+    then its team membership and its Multica agent (that one finishes in the background).
+    Raises 502 with a redacted error when the container step fails."""
     a = state[n]
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
@@ -353,10 +417,175 @@ def provision(n: str, action: str):
         a["last_error"] = redact(f"forgejo: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}", a)
     except (DockerException, OSError, ValueError) as e:
         a["last_error"] = redact(str(e), a)
+    join_team(n)
+    if a["last_error"]:
+        if multica_configured():
+            a["setup"]["multica_agent"] = {"state": "waiting", "detail": "waits for the container (step 1)"}
+    else:
+        start_multica(n)
     save()
     audit(action, n, a["last_error"])
     if a["last_error"]:
         raise HTTPException(502, a["last_error"])
+
+
+# --- Setup: what makes an agent available for work ---------------------------
+# Adding an agent is one operation, with three steps:
+#   1. "rookery": its container, its Forgejo user and its wuji token (provision, above);
+#   2. "forgejo_team": that Forgejo user is a member of FORGEJO_TEAM;
+#   3. "multica_agent": a Multica agent in MULTICA_WORKSPACE, on the runtime its container registers.
+# Steps 2 and 3 are optional (off when not configured) and recorded in state[n]["setup"] as
+# {"state": "done" | "working" | "waiting" | "failed", "detail": str}. Every step is checked again,
+# and redone if missing, on each start, restart and repair, and when AgentHost starts. Step 3 waits
+# for the container's daemon to register its runtime, so it runs in a thread of its own.
+
+
+class NotYet(Exception):
+    """The container's runtime is not in Multica yet."""
+
+
+def team_configured() -> bool:
+    return bool(FORGEJO_URL and FORGEJO_TEAM and FORGEJO_TEAM_TOKEN)
+
+
+def multica_configured() -> bool:
+    return bool(MULTICA_WORKSPACE and MULTICA_TOKEN and MULTICA_API_URL)
+
+
+def set_step(n: str, step: str, st: str, detail: str):
+    with lock:
+        if n in state and state[n]["setup"].get(step) != (new := {"state": st, "detail": detail}):
+            state[n]["setup"][step] = new
+            save()
+
+
+def join_team(n: str):
+    """Step 2: put the agent's Forgejo user in FORGEJO_TEAM. Joining twice is harmless."""
+    a = state[n]
+    if not team_configured():
+        a["setup"].pop("forgejo_team", None)
+        return
+    user = (a.get("forgejo") or {}).get("user")
+    if not user:
+        a["setup"]["forgejo_team"] = {"state": "waiting", "detail": "waits for its Forgejo user (step 1)"}
+        return
+    org, _, team = FORGEJO_TEAM.partition("/")
+    auth = f"token {FORGEJO_TEAM_TOKEN}"
+    try:
+        if not team:
+            raise ValueError(f"FORGEJO_TEAM must be <org>/<team>, not {FORGEJO_TEAM!r}")
+        teams = forgejo("GET", f"/orgs/{urllib.parse.quote(org)}/teams?limit=50", auth=auth) or []
+        found = next((t for t in teams if t.get("name") == team), None)
+        if not found:
+            raise ValueError(f"Forgejo has no team {team!r} in {org}")
+        forgejo("PUT", f"/teams/{found['id']}/members/{urllib.parse.quote(user)}", auth=auth)
+        a["setup"]["forgejo_team"] = {"state": "done", "detail": f"{user} is in {FORGEJO_TEAM}"}
+    except urllib.error.HTTPError as e:
+        detail = redact(f"forgejo: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}", a)
+        a["setup"]["forgejo_team"] = {"state": "failed", "detail": detail}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        a["setup"]["forgejo_team"] = {"state": "failed", "detail": redact(f"forgejo: {e}", a)}
+    audit("forgejo-team", n, None if a["setup"]["forgejo_team"]["state"] == "done"
+          else a["setup"]["forgejo_team"]["detail"])
+
+
+def multica(method: str, path: str, body=None):
+    """Call Multica's API in MULTICA_WORKSPACE. Errors become ValueError("multica: ...")."""
+    req = urllib.request.Request(
+        f"{MULTICA_API_URL}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
+        headers={"Accept": "application/json", "Content-Type": "application/json",
+                 "Authorization": f"Bearer {MULTICA_TOKEN}", "X-Workspace-Slug": MULTICA_WORKSPACE})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"multica: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise ValueError(f"multica: cannot reach {MULTICA_API_URL}: {getattr(e, 'reason', e)}") from None
+
+
+def listed(found, key: str) -> list:
+    return (found.get(key) or []) if isinstance(found, dict) else (found or [])
+
+
+def multica_name(n: str) -> str:
+    return n[:1].upper() + n[1:]
+
+
+def multica_agent(n: str) -> str:
+    """Step 3, one look: find the agent's Multica agent, or create it on its container's runtime, with the
+    agent's harness and model. Raises NotYet while that runtime hasn't registered, ValueError when
+    Multica refuses. One that exists already is kept as it is (you may have changed it in Multica)."""
+    spec = state[n]["spec"]
+    provider, model = HARNESSES[spec["harness"]]["provider"], spec["model"]
+    for x in listed(multica("GET", "/api/agents"), "agents"):
+        if (x.get("name") or "").lower() == n:
+            if x.get("archived_at"):
+                raise ValueError(f"the Multica agent {x['name']} is archived: restore it in Multica, then Repair")
+            other = x.get("model") not in (None, model)
+            return f"{x['name']} in Multica" + (f" (kept, with its own model {x['model']})" if other else "")
+    daemon = f"agenthost-{n}"  # entrypoint.sh starts the daemon with this ID
+    rt = next((r for r in listed(multica("GET", "/api/runtimes"), "runtimes")
+               if r.get("daemon_id") == daemon and r.get("provider") == provider), None)
+    if rt is None:
+        raise NotYet(f"waiting for its container to register its {provider} runtime in Multica")
+    multica("POST", "/api/agents", {"name": multica_name(n), "runtime_id": rt["id"], "model": model})
+    audit("multica-agent", n)
+    return f"{multica_name(n)} in Multica (created: {provider}, {model})"
+
+
+def finish_multica(n: str):
+    """Step 3, in its own thread: look every MULTICA_POLL seconds, for up to MULTICA_RUNTIME_WAIT."""
+    deadline = time.monotonic() + MULTICA_RUNTIME_WAIT
+    while n in state:
+        try:
+            set_step(n, "multica_agent", "done", multica_agent(n))
+            return
+        except NotYet as e:
+            if time.monotonic() >= deadline:
+                set_step(n, "multica_agent", "failed",
+                         f"{e}, still not there after {MULTICA_RUNTIME_WAIT:g} s. Its logs say why; "
+                         "fix that, then Repair.")
+                return
+            set_step(n, "multica_agent", "working", str(e))
+        except Exception as e:  # noqa: BLE001 - recorded on the agent, never left at "working"
+            with lock:
+                if a := state.get(n):
+                    set_step(n, "multica_agent", "failed", detail := redact(str(e), a))
+                    audit("multica-agent", n, detail)
+            return
+        time.sleep(MULTICA_POLL)
+
+
+def start_multica(n: str):
+    """Start step 3 for agent `n`, unless it is already under way."""
+    if not multica_configured():
+        state[n]["setup"].pop("multica_agent", None)
+        return
+    if (t := workers.get(n)) and t.is_alive():
+        return
+    state[n]["setup"]["multica_agent"] = {"state": "working", "detail": "looking for it in Multica"}
+    workers[n] = t = threading.Thread(target=finish_multica, args=(n,), name=f"multica-{n}", daemon=True)
+    t.start()
+
+
+def setup_view(n: str, status: str) -> dict:
+    """Each step's state, and whether the agent is set up: all of them done (or off)."""
+    a = state[n]
+    if a["last_error"]:
+        first = {"state": "failed", "detail": a["last_error"]}
+    elif status == "missing":
+        first = {"state": "failed", "detail": "its container is missing: Start or Repair recreates it"}
+    else:
+        fj = (a.get("forgejo") or {}).get("user")
+        first = {"state": "done", "detail": f"container {cname(n)}" + (f", Forgejo user {fj}" if fj else "")
+                 + (", wuji token" if a.get("wuji") else "")}
+    steps = [{"step": "rookery", **first}]
+    for step, on in (("forgejo_team", team_configured()), ("multica_agent", multica_configured())):
+        if on:
+            steps.append({"step": step, **a["setup"].get(step, {"state": "waiting", "detail": "not checked yet"})})
+    return {"complete": all(s["state"] == "done" for s in steps),
+            "failed": any(s["state"] == "failed" for s in steps), "steps": steps}
 
 
 def usage(c) -> dict | None:
@@ -374,9 +603,11 @@ def usage(c) -> dict | None:
 def view(n: str) -> dict:
     a = state[n]
     c = container(n)
+    status = c.status if c else "missing"
     return {**a["spec"], "secrets": sorted(a["secrets"]), "wuji": bool(a.get("wuji")),
             "forgejo_user": (a.get("forgejo") or {}).get("user"),
-            "last_error": a["last_error"], "status": c.status if c else "missing",
+            "multica_agent": multica_name(n) if multica_configured() else None,
+            "last_error": a["last_error"], "status": status, "setup": setup_view(n, status),
             "usage": usage(c) if c and c.status == "running" else None}
 
 
@@ -436,7 +667,8 @@ def hb_services() -> list[dict]:
 
 def heartbeat() -> Response:
     """The home page's live status: agents, capacity and compose services. States only."""
-    body = {"agents": [{"name": n, "status": hb_status(n), "error": bool(a["last_error"])}
+    body = {"agents": [{"name": n, "status": hb_status(n),  # error: its page shows one (a failed setup step)
+                        "error": bool(a["last_error"]) or any(s.get("state") == "failed" for s in a["setup"].values())}
                        for n, a in sorted(state.items())],
             "capacity": {"agents": len(state), "max_agents": MAX_AGENTS,
                          "cpus": sum(a["spec"]["cpus"] for a in state.values()), "max_cpus": TOTAL_CPUS,
@@ -457,6 +689,12 @@ async def lifespan(_):
     """On service start: restore state, build the image if missing, start every agent."""
     log.info("limits: %d agents; per agent %g cpus / %d MB; all agents %g cpus / %d MB (%s)",
              MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, TOTAL_CPUS, TOTAL_MEMORY_MB, limits_source())
+    log.info("harnesses: %s; default %s", ", ".join(f"{h} ({v['model']}{'' if v['ready']() else ', not ready'})"
+                                                    for h, v in HARNESSES.items()), default_harness())
+    log.info("setup: Forgejo team %s; Multica agents %s",
+             FORGEJO_TEAM if team_configured() else "off (FORGEJO_TEAM not set)",
+             f"in workspace {MULTICA_WORKSPACE}" if multica_configured()
+             else "off (MULTICA_WORKSPACE not set)")
     load()
     try:
         dk.networks.get(NETWORK)
@@ -493,9 +731,11 @@ def create_agent(spec: Spec):
         check_capacity(spec)
         if not wuji_configured():
             raise HTTPException(422, "wuji is not configured on this AgentHost: set WUJI_URL and WUJI_ADMIN_TOKEN")
-        data = spec.model_dump(mode="json")
+        harness, model = resolve_harness(spec)
+        data = spec.model_dump(mode="json") | {"harness": harness, "model": model}
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
-                            "secrets": data["secrets"], "forgejo": None, "wuji": None, "last_error": None}
+                            "secrets": data["secrets"], "forgejo": None, "wuji": None, "last_error": None,
+                            "setup": {}}
         save()
         provision(spec.name, "create")
         return view(spec.name)
@@ -525,6 +765,16 @@ def restart_agent(name: str):
         return view(name)
 
 
+@app.post("/agents/{name}/repair")
+def repair_agent(name: str):
+    """Check every setup step again and redo what is missing: the container and its credentials,
+    the Forgejo team, the Multica agent. Safe to repeat; `setup` in the response shows progress."""
+    with lock:
+        get(name)
+        provision(name, "repair")
+        return view(name)
+
+
 @app.post("/agents/{name}/stop")
 def stop_agent(name: str):
     with lock:
@@ -547,7 +797,8 @@ def delete_agent(name: str):
         except NotFound:
             pass
         wuji_revoke(name, a)
-        del state[name]
+        del state[name]  # a step-3 thread for it stops at its next look
+        workers.pop(name, None)
         save()
         audit("delete", name)
 

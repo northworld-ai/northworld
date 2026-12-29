@@ -4,6 +4,29 @@ A small HTTP service that creates and manages sandboxed Docker containers for co
 
 To audit it, read `agenthost/app.py` (the service), `agenthost/web.py` (the browser UI), `agenthost/images/` (Dockerfile and `entrypoint.sh`) and `.env`.
 
+## Adding an agent
+
+**Add agent** (the UI's form, or `POST /agents`) is the one operation that makes an agent available for work. It does three steps, and the agent's page (and `setup` in the API) shows each one:
+
+1. **Container and credentials.** Its container, its own Forgejo user and its wuji token (below).
+2. **Forgejo team** (when `FORGEJO_TEAM` is set, e.g. `northworld/agents`). Its Forgejo user joins that team, so it can work in the team's repositories. This uses `FORGEJO_TEAM_TOKEN` (scope `write:organization`; defaults to the admin token, if that has the scope).
+3. **Multica registration** (when `MULTICA_WORKSPACE` is set). A container on its own only gives Multica a *runtime*, which can't be assigned anything. Once the container's daemon has registered its runtimes (a minute or two), AgentHost creates the assignable Multica *agent*: same name, capitalised (`richard` → `Richard`), on the runtime of the agent's harness, with the agent's model. A Multica agent that already has that name (you made it, or an older setup did) is kept as it is. It waits `MULTICA_RUNTIME_WAIT` seconds (900) for the runtime, then fails the step with a pointer to the agent's logs.
+
+**Harness and model.** Each agent is added with a `harness` (what runs its Multica tasks) and a `model`, by the provider's own name: wuji serves every model its providers offer.
+
+| `harness` | | default `model` (override with) | needs |
+|---|---|---|---|
+| `claude` | Claude Code | `claude-sonnet-5-5` (`AGENTHOST_CLAUDE_MODEL`) | `CLAUDE_CODE_OAUTH_TOKEN` |
+| `opencode` | OpenCode | `wuji/glm-5.3` (`AGENTHOST_OPENCODE_MODEL`) | |
+
+Left out, `harness` is `claude` when there is a Claude login, else `opencode`, and `model` is that harness's default. Both are fixed when the agent is added; change the model later on the agent in Multica. More harnesses are an entry in `HARNESSES` (`agenthost/app.py`) plus their CLI in the image.
+
+Each step's state is `done`, `working`, `waiting` (for an earlier step) or `failed`, with a line saying why. The agent is **set up** (`setup.complete`) when every configured step is done; a step that isn't configured is left out. A failed step shows on the agent page with ⚠, and on the Northworld home page's heartbeat.
+
+**Repair** (the button, or `POST /agents/{name}/repair`) checks every step again and redoes whatever is missing: a lost container, a Forgejo user taken out of the team, a deleted Multica agent. Nothing that exists is changed, so it is safe to press any time. Every start and restart does the same checks, and so does AgentHost when it starts, so a partial setup usually repairs itself.
+
+Deleting an agent removes its container (step 1). Its Forgejo user and its Multica agent are kept, as before; archive the Multica agent in Multica if you won't recreate it.
+
 ## What an agent gets
 
 One image, `agenthost/agent`, built locally from `agenthost/images/Dockerfile`:
@@ -45,16 +68,16 @@ Which model an agent uses is otherwise chosen in Multica.
 - **The agent owns its container, not the host.** Root inside the container is what agents need to install things. Run Docker rootless (or with `userns-remap`) so container root maps to an unprivileged host user.
 - **Ownership:** the service only touches containers named `agenthost-*` that carry the `agenthost.managed=true` label. A name that collides with an unmanaged container returns `409`.
 - **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage.
-- **Secrets** (yours, each agent's Forgejo and wuji tokens, `MULTICA_TOKEN`, the Claude login) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
+- **Secrets** (yours, each agent's Forgejo and wuji tokens, `MULTICA_TOKEN`, the Forgejo team token, the Claude login) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
 - **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off. One exception: `GET /heartbeat` answers without the token, for the Northworld home page (the front door proxies it). It reports states only — compose services (name, state, health; set `AGENTHOST_HEARTBEAT_STACK` to name the stack, else it is detected), agent names, statuses and capacity in use — never env, secrets, error texts or logs.
 - **Audit:** every mutation logs one JSON line to stdout (`docker logs agenthost`).
 
 ## Web UI
 
-Open `/` (it redirects to `/ui/`) and log in with `AGENTHOST_TOKEN`. It lists agents with status and CPU/memory use (refreshing every 10 s), creates agents, and starts, stops, restarts and deletes them. Delete asks you to type the agent's name. There is also a button to rebuild the image. The UI is `agenthost/web.py`: no JavaScript and no template engine. Every action calls the same function as the API, so it can do nothing the API can't, and it is audited the same way.
+Open `/` (it redirects to `/ui/`) and log in with `AGENTHOST_TOKEN`. It lists agents with status, CPU/memory use and how far their setup got (refreshing every 10 s), adds agents, and starts, stops, restarts, repairs and deletes them. Delete asks you to type the agent's name. There is also a button to rebuild the image. The UI is `agenthost/web.py`: no JavaScript and no template engine. Every action calls the same function as the API, so it can do nothing the API can't, and it is audited the same way.
 
-**New agent** asks for a name, CPUs, memory, and optional Environment and Credentials (one `NAME=value` per line; credentials are write-only). There is no provider to choose: every agent uses wuji.
+**Add agent** asks for a name, CPUs, memory, a harness and a model (empty: the harness's default; a harness this AgentHost can't run is shown disabled, with what it needs), and optional Environment and Credentials (one `NAME=value` per line; credentials are write-only). There is no provider to choose: every model call goes through wuji. The form says which setup steps this AgentHost does (see [Adding an agent](#adding-an-agent)); the agent's page then shows each step as it finishes, with **Repair** to redo any that failed.
 
 - **Session:** logging in sets a signed cookie that expires after 8 h (`HttpOnly; SameSite=Strict; Path=/ui`, plus `Secure` when the request came over HTTPS). The cookie is derived from `AGENTHOST_TOKEN`, so rotating the token logs everyone out. A UI session is not an API credential.
 - **Signed in by a proxy:** a request carrying the API's own header, `Authorization: Bearer $AGENTHOST_TOKEN`, is logged in to the UI as well, with no cookie and no Log out button. This is how Northworld's front door signs you in when your browser has signed in on its home page. Browsers never send this header by themselves, and another site can't make them (that would need CORS, which AgentHost doesn't offer).
@@ -69,9 +92,10 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 | Method | Path | |
 |---|---|---|
 | `GET` | `/agents` | list with status and CPU/memory usage |
-| `POST` | `/agents` | create and start from a spec |
+| `POST` | `/agents` | add an agent from a spec: create and start it, then its team and Multica agent (`setup` shows progress) |
 | `GET` | `/agents/{name}` | one agent |
 | `POST` | `/agents/{name}/start` · `/restart` | start / restart; the container is recreated only if its config or the image changed |
+| `POST` | `/agents/{name}/repair` | check every setup step again and redo what is missing |
 | `POST` | `/agents/{name}/stop` | stop |
 | `DELETE` | `/agents/{name}` | remove the container and its home volume (the Forgejo user is kept) |
 | `GET` | `/agents/{name}/logs?tail=200` | container logs with secrets redacted |
@@ -79,13 +103,20 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 
 ```sh
 curl -H "Authorization: Bearer $T" -X POST localhost:8000/agents -H 'content-type: application/json' -d '{
-  "name": "tim-1", "secrets": {"CLAUDE_CODE_OAUTH_TOKEN": "..."}, "cpus": 2, "memory_mb": 4096
+  "name": "tim-1", "harness": "opencode", "model": "wuji/glm-5.3", "secrets": {"MY_API_KEY": "..."}, "cpus": 2, "memory_mb": 4096
 }'
 ```
 
-Responses include `forgejo_user` (the agent's Forgejo login) but never its token.
+Responses include `forgejo_user` (the agent's Forgejo login) but never its token, `multica_agent` (its Multica agent's name, when step 3 is on), and `setup`:
 
-Failed provisioning returns `502` with the redacted Docker error. The agent is kept, with that error in `last_error`.
+```json
+{"complete": false, "failed": false, "steps": [
+  {"step": "rookery", "state": "done", "detail": "container agenthost-richard, Forgejo user agenthost-richard, wuji token"},
+  {"step": "forgejo_team", "state": "done", "detail": "agenthost-richard is in northworld/agents"},
+  {"step": "multica_agent", "state": "working", "detail": "waiting for its container to register its claude runtime in Multica"}]}
+```
+
+Failed provisioning returns `502` with the redacted Docker error. The agent is kept, with that error in `last_error`. Steps 2 and 3 never fail the request: their errors are in `setup`.
 
 ## Behaviour on restart
 
@@ -115,7 +146,7 @@ On rootless Docker, set `DOCKER_SOCKET=/run/user/<uid>/docker.sock` and make sur
 
 ## Tests
 
-Integration tests against the local Docker daemon, with a stand-in image and a stub Forgejo. They use the `ahtest` prefix and clean up after themselves:
+Integration tests against the local Docker daemon, with a stand-in image and a stub Forgejo. They use the `ahtest` prefix and clean up after themselves. `tests/test_setup.py` covers the setup steps and Repair against stub Forgejo and Multica servers, and needs no Docker daemon:
 
 ```sh
 uv venv && uv pip install -r requirements.txt pytest httpx && PYTHONPATH=. .venv/bin/pytest -q tests
