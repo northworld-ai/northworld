@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -32,7 +33,8 @@ from pathlib import Path
 import docker
 from docker.errors import DockerException, ImageNotFound, NotFound
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # --- Configuration (.env) ----------------------------------------------------
@@ -50,6 +52,9 @@ TOTAL_CPUS = float(E.get("AGENTHOST_TOTAL_CPUS", os.cpu_count()))  # all agents 
 TOTAL_MEMORY_MB = int(E.get("AGENTHOST_TOTAL_MEMORY_MB",
                             os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20 // 2))
 PIDS_LIMIT = int(E.get("AGENTHOST_PIDS_LIMIT", "1024"))
+# The compose project whose services `GET /heartbeat` reports (the Northworld home page shows
+# them). When empty, the heartbeat falls back to detecting the stack this AgentHost runs in.
+HEARTBEAT_STACK = E.get("AGENTHOST_HEARTBEAT_STACK", "")
 # Multica: every agent registers its daemon with this server using this token.
 MULTICA_SERVER_URL = E.get("MULTICA_SERVER_URL", "")
 MULTICA_TOKEN = E.get("MULTICA_TOKEN", "")
@@ -393,6 +398,54 @@ def limits_source() -> str:
     return f"default: {' and '.join(unset)} not set" if unset else "from AGENTHOST_TOTAL_CPUS/AGENTHOST_TOTAL_MEMORY_MB"
 
 
+# --- Heartbeat ----------------------------------------------------------------
+# `GET /heartbeat` answers without the token (the middleware below serves it): the Northworld
+# home page shows it. It reports states only — which compose services are up, which agents
+# exist and whether they run, and the capacity in use — never env, secrets, error texts or logs.
+def hb_status(n: str) -> str:
+    try:
+        c = container(n)
+    except HTTPException:  # the name collides with a container AgentHost does not manage
+        return "unmanaged"
+    return c.status if c else "missing"
+
+
+def hb_services() -> list[dict]:
+    """The daemon services of the compose stack this AgentHost runs in, as name/state/health.
+    One-shot containers (restart policy "no": setup, the *-init jobs) are skipped, and so is
+    anything outside the stack. Empty when not running under compose."""
+    try:
+        stack = HEARTBEAT_STACK or None
+        if not stack:
+            me = socket.gethostname()  # Docker's default: the short container ID
+            stack = next((c.labels.get("com.docker.compose.project") for c in dk.containers.list()
+                          if c.id.startswith(me) or c.name == me), None)
+        if not stack:
+            return []
+        out = []
+        for c in dk.containers.list(all=True, filters={"label": f"com.docker.compose.project={stack}"}):
+            if c.attrs["HostConfig"]["RestartPolicy"]["Name"] == "no":
+                continue
+            s = c.attrs["State"]
+            out.append({"name": c.labels.get("com.docker.compose.service", c.name), "state": s["Status"],
+                        "health": (s.get("Health") or {}).get("Status")})
+        return sorted(out, key=lambda s: s["name"])
+    except (DockerException, OSError, KeyError, TypeError):  # a heartbeat never fails the page
+        return []
+
+
+def heartbeat() -> Response:
+    """The home page's live status: agents, capacity and compose services. States only."""
+    body = {"agents": [{"name": n, "status": hb_status(n), "error": bool(a["last_error"])}
+                       for n, a in sorted(state.items())],
+            "capacity": {"agents": len(state), "max_agents": MAX_AGENTS,
+                         "cpus": sum(a["spec"]["cpus"] for a in state.values()), "max_cpus": TOTAL_CPUS,
+                         "memory_mb": sum(a["spec"]["memory_mb"] for a in state.values()),
+                         "max_memory_mb": TOTAL_MEMORY_MB},
+            "services": hb_services()}
+    return Response(json.dumps(body), media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
 # --- API ---------------------------------------------------------------------
 def auth(authorization: str = Header("")):
     if not hmac.compare_digest(authorization.encode(), f"Bearer {TOKEN}".encode()):
@@ -525,7 +578,12 @@ app.mount("/ui", ui)
 
 @app.middleware("http")
 async def home(req, call_next):
-    """`/` and `/ui` go to the UI. A middleware, because every app route requires the bearer token."""
-    if req.method in ("GET", "HEAD") and req.url.path in ("/", "/ui"):
-        return RedirectResponse("/ui/", 307)
+    """`/` and `/ui` go to the UI; `/heartbeat` answers without the token, for the home page
+    (states only, nothing sensitive — see the heartbeat section above). A middleware, because
+    every app route requires the bearer token."""
+    if req.method in ("GET", "HEAD"):
+        if req.url.path in ("/", "/ui"):
+            return RedirectResponse("/ui/", 307)
+        if req.url.path == "/heartbeat":
+            return await run_in_threadpool(heartbeat)
     return await call_next(req)

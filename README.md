@@ -47,7 +47,7 @@ Which model an agent uses is otherwise chosen in Multica.
 - **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage.
 - **Secrets** (yours, each agent's Forgejo and wuji tokens, `MULTICA_TOKEN`, the Claude login) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
-- **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off.
+- **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off. One exception: `GET /heartbeat` answers without the token, for the Northworld home page (the front door proxies it). It reports states only — compose services (name, state, health; set `AGENTHOST_HEARTBEAT_STACK` to name the stack, else it is detected), agent names, statuses and capacity in use — never env, secrets, error texts or logs.
 - **Audit:** every mutation logs one JSON line to stdout (`docker logs agenthost`).
 
 ## Web UI

@@ -81,6 +81,18 @@ def test_logs_redacted(client):
     assert r.status_code == 200 and "token=[REDACTED]" in r.text and SECRET not in r.text
 
 
+def test_heartbeat_open_and_safe(client):
+    r = client.get("/heartbeat")  # no Authorization header: the home page shows it
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["agents"] == [{"name": "a1", "status": "running", "error": False}]
+    cap = body["capacity"]
+    assert cap["agents"] == 1 and cap["max_agents"] == 3 and cap["memory_mb"] == 256
+    assert all(set(s) == {"name", "state", "health"} for s in body["services"])
+    assert SECRET not in r.text and H["Authorization"] not in r.text  # states only: no secrets, no token
+    assert client.get("/heartbeat/", headers=H).status_code == 404  # exactly /heartbeat is open
+
+
 def test_capacity(client):
     assert client.post("/agents", json=spec("a1"), headers=H).status_code == 409  # duplicate
     r = client.post("/agents", json=spec("a2", cpus=1), headers=H)
