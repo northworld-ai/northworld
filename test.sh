@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Static checks for this folder that need no Docker daemon: compose.yaml
 # parses, the design's network and port rules hold, and the scripts, doors
 # and home page it mounts lint and run. Needs the docker CLI with the compose
@@ -92,7 +93,7 @@ page_env = {k: v for k, v in svc["front-door"]["environment"].items() if k != "N
 assert page_env == {"NW_DOMAIN": "northworld.internal", "NW_PORT_SUFFIX": "", "NW_ORG": "northworld",
                     "NW_USER": "owner", "NW_EMAIL": "owner@northworld.internal"}, page_env
 assert set(re.findall(r'env "(\w+)"', home)) == set(page_env), "the page reads exactly what compose.yaml gives it"
-assert "${" not in home, "the home page is not interpolated by Compose any more"
+assert "${" not in home, "the home page is not interpolated by Compose"
 assert "http://git.{{$domain}}{{$port}}/" in home
 assert 'fetch("/heartbeat"' in home and "hb-services" in home and "hb-agents" in home
 caddy = read("front-door.Caddyfile")

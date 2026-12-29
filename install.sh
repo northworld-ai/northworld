@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Northworld's install wizard. It checks this machine, asks for the few settings
 # Northworld needs, writes them to .env, points Northworld's names at this
 # machine, starts everything, and waits until your agents are ready.
@@ -638,7 +639,7 @@ settings_step() {
   fi
   ask_valid ssh_port "Git SSH port" "$def" valid_ssh_port
   if [ "$STARTED" = 1 ] && [ "$ssh_port" != "$(setting NORTHWORLD_SSH_PORT 2222)" ]; then
-    hint "Clones that use the old port need it changed once: git remote set-url (README, \"Upgrading\")."
+    hint "Clones that use the old port need it changed once: git remote set-url (README, \"Day to day\")."
   fi
 
   SUFFIX=''; [ "$port" = 80 ] || SUFFIX=":$port"

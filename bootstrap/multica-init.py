@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Multica first-run setup: sign in as the Northworld admin, create the
 workspace, and mint the token every agent's daemon registers with, plus
 a second one for your browser that only your front door reads (it signs

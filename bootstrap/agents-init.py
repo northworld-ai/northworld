@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Add the starting agents listed in NORTHWORLD_AGENTS, through the Rookery.
 
 NORTHWORLD_AGENTS is comma-separated NAME=HARNESS:MODEL, e.g.
@@ -154,12 +155,7 @@ def settle(names):
     while pending:
         for name in list(pending):
             agent = rookery("GET", f"/agents/{name}")
-            setup = agent.get("setup")
-            if setup is None:
-                log(f"{name}: this Rookery is older than agents-init; update it: just update")
-                pending.remove(name)
-                ok = False
-                continue
+            setup = agent["setup"]
             for s in setup["steps"]:
                 line = f"{s['state']}, {s['detail']}"
                 if seen.get((name, s["step"])) != line:
