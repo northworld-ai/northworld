@@ -59,7 +59,7 @@ bootstrap:
     echo "multica-init has the code and finishes Multica setup on its own."
     echo "Progress: just ps, or just logs multica-init"
 
-# Addresses, your login, and the newest Multica sign-in code
+# Addresses, your login and sign-in link, and the newest Multica sign-in code
 show:
     #!/bin/sh
     set -eu

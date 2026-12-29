@@ -37,6 +37,9 @@
 #   * The Rookery holds the Docker socket and the admin tokens, and is never on
 #     the agents' network. MLflow holds the provider keys; only wuji calls it.
 #   * Each service mounts only its own share of the generated secrets.
+#   * Your front door signs you in to everything, but only for a browser that
+#     holds the northworld_you cookie, which it hands out for your password or
+#     the sign-in link `just show` prints. The agents' door never does.
 
 name: northworld
 
@@ -103,6 +106,8 @@ services:
         target: /srv/northworld/index.html
     volumes:
       - {type: volume, source: secrets, target: /run/northworld/caddy, read_only: true, volume: {subpath: caddy}}
+      # Your browser's own Multica token (multica-init mints it), read per request.
+      - {type: volume, source: secrets, target: /run/northworld/multica-browser, read_only: true, volume: {subpath: multica-browser}}
     # Services reach each other by the public names too: the Rookery calls
     # Forgejo's API, and Forgejo and Multica send each other webhooks.
     networks:
@@ -151,6 +156,13 @@ services:
       FORGEJO__security__SECRET_KEY_URI: file:///run/northworld/forgejo/secret_key
       FORGEJO__service__DISABLE_REGISTRATION: "true"
       FORGEJO__webhook__ALLOWED_HOST_LIST: private
+      # Your front door signs you in by naming you in X-WEBAUTH-USER (web pages
+      # only, never the API). Both doors remove that header from everything
+      # else, and only they, forgejo-init and agents-init can reach Forgejo.
+      FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION: "true"
+      FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API: "false"
+      FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: "false"
+      FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: "*"
     volumes:
       - forgejo-data:/var/lib/gitea
       - {type: volume, source: secrets, target: /run/northworld/forgejo, read_only: true, volume: {subpath: forgejo}}
@@ -255,6 +267,7 @@ services:
         target: /northworld/multica-init.py
     volumes:
       - {type: volume, source: secrets, target: /run/northworld/multica-token, volume: {subpath: multica-token}}
+      - {type: volume, source: secrets, target: /run/northworld/multica-browser, volume: {subpath: multica-browser}}
     networks: [multica]
 
   # --- Model calls: MLflow AI Gateway, and wuji in front of it ----------------
@@ -404,7 +417,10 @@ configs:
       #
       #   init   create every internal secret once (kept in /secrets/setup, which only
       #          this container mounts), then give each service only its own share.
-      #   show   print the addresses and your login.
+      #   show   print the addresses, your login and your sign-in link.
+      #   signin-link
+      #          print only the sign-in link: opened once in a browser, it makes
+      #          the home page's links sign you in (the wizard opens it for you).
       #   hosts  print the lines that point Northworld's names at this machine, for
       #          /etc/hosts (not needed when NORTHWORLD_DOMAIN has a DNS record).
       #   signin-code CODE
@@ -477,14 +493,21 @@ configs:
         keep postgres_password rand_hex
         keep forgejo_secret_key rand_hex
         keep mlflow_kek_passphrase rand_hex
+        keep you_key rand_hex
         if [ ! -s "$$M/admin_password_hash" ]; then
           caddy hash-password --plaintext "$$(val admin_password)" > "$$M/admin_password_hash.tmp"
           mv "$$M/admin_password_hash.tmp" "$$M/admin_password_hash"
         fi
 
         umask 022
-        # The front door: your login, for the MLflow page.
-        { kv NW_ADMIN_USER "$$NW_USER"; kv NW_ADMIN_HASH "$$(val admin_password_hash)"; } | share caddy caddy.env
+        # The front door: your login (its hash), the key of your browser's
+        # northworld_you cookie, and the Rookery token it signs you in with.
+        {
+          kv NW_ADMIN_USER "$$NW_USER"
+          kv NW_ADMIN_HASH "$$(val admin_password_hash)"
+          kv NW_YOU_KEY "$$(val you_key)"
+          kv NW_ROOKERY_TOKEN "$$(val agenthost_token)"
+        } | share caddy caddy.env
         # Forgejo: its own secret key, and your password for forgejo-init to set.
         val forgejo_secret_key | share forgejo secret_key
         { kv NW_ADMIN_PASSWORD "$$(val admin_password)"; kv NW_PASSWORD_FROM_ENV "$${NW_PASSWORD:+yes}"; } | share forgejo admin.env
@@ -503,9 +526,9 @@ configs:
         # agents-init creates the starting agents through the Rookery's API.
         kv AGENTHOST_TOKEN "$$(val agenthost_token)" | share agents-init rookery.env
         # Written later by forgejo-init (uid 1000) and multica-init.
-        mkdir -p "$$S/forgejo-token" "$$S/forgejo-team" "$$S/multica-token"
+        mkdir -p "$$S/forgejo-token" "$$S/forgejo-team" "$$S/multica-token" "$$S/multica-browser"
         chown 1000:1000 "$$S/forgejo-token" "$$S/forgejo-team" || [ "$$(id -u)" != 0 ]
-        chmod 0755 "$$S/forgejo-token" "$$S/forgejo-team" "$$S/multica-token"
+        chmod 0755 "$$S/forgejo-token" "$$S/forgejo-team" "$$S/multica-token" "$$S/multica-browser"
         echo "setup: secrets ready. Addresses and your login: docker compose run --rm setup show"
       }
 
@@ -525,9 +548,19 @@ configs:
         Rookery  http://rookery.$$NW_DOMAIN$$p token $$(val agenthost_token)
         MLflow   http://mlflow.$$NW_DOMAIN$$p
 
+        Sign in to all of them at once: open this link once in your browser
+                 $$(signin_link)
+                 (or Sign in on the home page, with your password)
+
       If these names don't open, point them at this machine: docker compose run --rm setup hosts
 
       EOF
+      }
+
+      # The home page's sign-in link: it sets this browser's northworld_you cookie.
+      signin_link() {
+        [ -s "$$M/you_key" ] || { echo "Northworld has not been started yet: run docker compose up -d first." >&2; exit 1; }
+        echo "http://$$NW_DOMAIN$$NW_PORT_SUFFIX/sign-in?key=$$(val you_key)"
       }
 
       # multica-init waits for this: the code it asked for, in its own share of
@@ -554,7 +587,8 @@ configs:
         show) show ;;
         hosts) hosts ;;
         signin-code) signin_code "$${2:-}" ;;
-        *) echo "usage: setup [init|show|hosts|signin-code CODE]" >&2; exit 2 ;;
+        signin-link) signin_link ;;
+        *) echo "usage: setup [init|show|hosts|signin-code CODE|signin-link]" >&2; exit 2 ;;
       esac
   forgejo-init.sh:
     content: |
@@ -636,7 +670,9 @@ configs:
   multica-init.py:
     content: |
       """Multica first-run setup: sign in as the Northworld admin, create the
-      workspace, and mint the token every agent's daemon registers with.
+      workspace, and mint the token every agent's daemon registers with, plus
+      a second one for your browser that only your front door reads (it signs
+      you in to Multica; see the Caddyfile).
 
       No email is configured, so the backend logs each one-time code. This asks
       for one and then waits for it to be handed back through the secrets volume
@@ -659,6 +695,7 @@ configs:
       OUT = os.environ.get("NW_MULTICA_TOKEN_FILE", "/run/northworld/multica-token/multica.env")
       CODE_FILE = os.environ.get(
           "NW_SIGNIN_CODE_FILE", os.path.join(os.path.dirname(OUT), "signin-code"))
+      BROWSER_OUT = os.environ.get("NW_MULTICA_BROWSER_TOKEN_FILE", "/run/northworld/multica-browser/token")
 
 
       class HTTPStatusError(RuntimeError):
@@ -707,6 +744,47 @@ configs:
           except FileNotFoundError:
               return None
           return m.group(1) if m else None
+
+
+      def works(token):
+          try:
+              call("GET", f"{API}/api/me", token=token)
+              return True
+          except HTTPStatusError as e:
+              if e.status not in (401, 403):
+                  raise
+              return False
+
+
+      def write_file(path, content):
+          tmp = path + ".tmp"
+          if os.path.exists(tmp):
+              os.remove(tmp)
+          with open(tmp, "w") as f:
+              f.write(content)
+          os.chmod(tmp, 0o444)
+          os.replace(tmp, path)
+
+
+      def mint(token, name):
+          pat = call("POST", f"{API}/api/tokens", {"name": name}, token=token)["token"]
+          if not re.fullmatch(r"[A-Za-z0-9_\-.]+", pat):
+              raise RuntimeError("unexpected token format")
+          return pat
+
+
+      def browser_token(token):
+          """Your browser's own token: the front door sends it for you (only for a
+          browser holding the northworld_you cookie). Kept while it works."""
+          try:
+              with open(BROWSER_OUT) as f:
+                  saved = f.read().strip()
+          except FileNotFoundError:
+              saved = ""
+          if saved and works(saved):
+              return
+          write_file(BROWSER_OUT, mint(token, "northworld-browser") + "\n")
+          log("issued your browser's Multica token (the front door signs you in with it)")
 
 
       def delivered_code():
@@ -766,30 +844,19 @@ configs:
       def main():
           wait_for(f"{API}/readyz")
           token = saved_token()
-          if token:
-              try:
-                  call("GET", f"{API}/api/me", token=token)
-                  log("the agents' Multica token still works")
-                  delivered_code()  # a leftover handed-over code, if any
-                  return 0
-              except HTTPStatusError as e:
-                  if e.status not in (401, 403):
-                      raise
-                  log(f"saved token no longer works ({e.status}); minting a new one")
-          jwt = sign_in()
-          log(f"signed in as {EMAIL}")
-          ws = workspace(jwt)
-          pat = call("POST", f"{API}/api/tokens", {"name": "northworld-rookery"}, token=jwt)["token"]
-          if not re.fullmatch(r"[A-Za-z0-9_\-.]+", pat):
-              raise RuntimeError("unexpected token format")
-          tmp = OUT + ".tmp"
-          if os.path.exists(tmp):
-              os.remove(tmp)
-          with open(tmp, "w") as f:
-              f.write(f"MULTICA_TOKEN='{pat}'\n")
-          os.chmod(tmp, 0o444)
-          os.replace(tmp, OUT)
-          log(f"issued the agents' Multica token (workspace {ws.get('slug', WS_SLUG)})")
+          if token and works(token):
+              log("the agents' Multica token still works")
+              delivered_code()  # a leftover handed-over code, if any
+          else:
+              if token:
+                  log("saved token no longer works; minting a new one")
+              jwt = sign_in()
+              log(f"signed in as {EMAIL}")
+              ws = workspace(jwt)
+              token = mint(jwt, "northworld-rookery")
+              write_file(OUT, f"MULTICA_TOKEN='{token}'\n")
+              log(f"issued the agents' Multica token (workspace {ws.get('slug', WS_SLUG)})")
+          browser_token(token)
           return 0
 
 
@@ -965,6 +1032,34 @@ configs:
       	}
       }
 
+      # You, signed in: a browser holding the northworld_you cookie. This door
+      # sets it at /sign-in, for your password or the link `just show` prints,
+      # and only for requests that carry it does it sign you in to Forgejo,
+      # Multica, the Rookery and MLflow. SameSite=Strict: other sites' pages
+      # can't send it, so they can't act as you. Agents never get it: its key
+      # is in this door's share of the secrets alone.
+      (you_cookie) {
+      	expression `"{$$NW_YOU_KEY}".size() >= 32 && {http.request.cookie.northworld_you} == "{$$NW_YOU_KEY}"`
+      }
+
+      (you) {
+      	@you {
+      		import you_cookie
+      	}
+      	@not_you {
+      		not {
+      			import you_cookie
+      		}
+      	}
+      }
+
+      # In a route: in order, so the cookie is set only once the login passed.
+      (set_you) {
+      	header Set-Cookie "northworld_you={$$NW_YOU_KEY}; Domain={$$NW_DOMAIN}; Path=/; Max-Age=34560000; HttpOnly; SameSite=Strict"
+      	header Cache-Control no-store
+      	redir * / 303
+      }
+
       (multica) {
       	@ws path /ws /ws/* /collab /api/daemon/ws
       	handle @ws {
@@ -984,22 +1079,41 @@ configs:
       	}
       }
 
+      # Signed in: your browser's own token (multica-init mints it; read per
+      # request, so it works as soon as it exists). The realtime socket reads
+      # it from the cookie Multica's own sign-in would set.
       http://multica.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	import you
+      	@you_ws {
+      		import you_cookie
+      		path /ws /ws/*
+      	}
+      	request_header @you Authorization "Bearer {file./run/northworld/multica-browser/token}"
+      	request_header @you_ws Cookie "multica_auth={file./run/northworld/multica-browser/token}"
       	import multica
       }
 
+      # Signed in: Forgejo's reverse-proxy sign-in names you. Nobody else may.
       http://git.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	import you
+      	request_header @not_you -X-Webauth-User
+      	request_header @you X-Webauth-User {$$NW_ADMIN_USER}
       	reverse_proxy forgejo:3000
       }
 
-      # The Rookery has its own login (its token).
+      # The Rookery has its own login (its token). Signed in: this door sends it.
       http://rookery.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	import you
+      	request_header @you Authorization "Bearer {$$NW_ROOKERY_TOKEN}"
       	reverse_proxy rookery:8000
       }
 
-      # MLflow has no login of its own: it gets yours.
+      # MLflow has no login of its own: it gets yours. Signed in: none asked.
       http://mlflow.{$$NW_DOMAIN}:{$$NW_PORT} {
-      	import your_login
+      	import you
+      	basic_auth @not_you {
+      		{$$NW_ADMIN_USER} {$$NW_ADMIN_HASH}
+      	}
       	reverse_proxy mlflow:5000
       }
 
@@ -1008,8 +1122,38 @@ configs:
       # only, no token; see the Rookery's README), proxied here so the page can
       # read it same-origin. Agents never reach this door.
       http://:{$$NW_PORT} {
+      	import you
       	handle /heartbeat {
       		reverse_proxy rookery:8000
+      	}
+      	# Sign in once per browser: with the link `just show` prints, or with
+      	# your password. Sign out forgets the cookie (each service's own session
+      	# may last a little longer; sign out there too).
+      	@signin_link {
+      		path /sign-in
+      		expression `"{$$NW_YOU_KEY}".size() >= 32 && {http.request.uri.query.key} == "{$$NW_YOU_KEY}"`
+      	}
+      	handle @signin_link {
+      		route {
+      			import set_you
+      		}
+      	}
+      	handle /sign-in {
+      		route {
+      			import your_login
+      			import set_you
+      		}
+      	}
+      	handle /sign-out {
+      		header Set-Cookie "northworld_you=; Domain={$$NW_DOMAIN}; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+      		redir * / 303
+      	}
+      	# For the home page: is this browser signed in?
+      	handle /signed-in {
+      		header Content-Type application/json
+      		header Cache-Control no-store
+      		respond @you `{"signed_in": true}`
+      		respond `{"signed_in": false}`
       	}
       	handle {
       		root * /srv/northworld
@@ -1050,7 +1194,10 @@ configs:
       	}
       }
 
+      # Your front door signs you in to Forgejo by naming you in this header;
+      # here nobody may.
       http://git.{$$NW_DOMAIN}:{$$NW_PORT} {
+      	request_header -X-Webauth-User
       	reverse_proxy forgejo:3000
       }
 
@@ -1087,6 +1234,9 @@ configs:
                 border-radius: 999px; padding: 4px 12px; font: 13px ui-monospace, monospace; }
         .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
         .chip.ok i { background: var(--green); } .chip.warn i { background: var(--gold); } .chip.down i { background: var(--red); }
+        #you { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
+               margin: 0 0 18px; font-size: 15px; }
+        #you a { color: var(--gold); }
         #hb-line { color: var(--muted); font-size: 14px; margin: 0; }
         #hb-line.down { color: var(--red); }
         footer { color: var(--muted); font-size: 13px; margin-top: 40px; border-top: 1px solid var(--line); padding-top: 12px; }
@@ -1097,10 +1247,12 @@ configs:
         <h1>Northworld</h1>
         <p class="sub">Coding agents with one way in, one way out for model calls, and one way out for code.</p>
 
+        <p id="you"><a href="/sign-in">Sign in</a> once in this browser, and these links open signed in.</p>
+
         <div class="grid">
-          <a class="card" style="--c: var(--blue)" href="http://multica.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+          <a class="card" style="--c: var(--blue)" href="http://multica.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/northworld/issues">
             <b>Multica</b> <span class="url">multica.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
-            <p>The task board. Write work and assign it to an agent. Sign in as <code>${NORTHWORLD_EMAIL:-owner@northworld.internal}</code>; the code is in the logs: <code>just show</code>.</p>
+            <p>The task board. Write work and assign it to an agent. Not signed in here? Sign in as <code>${NORTHWORLD_EMAIL:-owner@northworld.internal}</code>; the code is in the logs: <code>just show</code>.</p>
           </a>
           <a class="card" style="--c: var(--green)" href="http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
             <b>Forgejo</b> <span class="url">git.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
@@ -1123,7 +1275,12 @@ configs:
         <noscript><p>Enable JavaScript for the live heartbeat, or open the Rookery.</p></noscript>
 
         <h2>Logins</h2>
-        <p>You are <code>${NORTHWORLD_USER:-owner}</code> in Forgejo and MLflow, with the password from <code>.env</code>
+        <p><b>Signed in, in one go.</b> <a href="/sign-in">Sign in</a> here once per browser, with your password, or open the
+           sign-in link that <code>just show</code> prints (the install wizard opens it for you). From then on this browser is
+           <code>${NORTHWORLD_USER:-owner}</code> in Forgejo, you in Multica, and in the Rookery and MLflow, with no login pages.
+           It keeps that for a year, or until you <a href="/sign-out">sign out</a> here. Only your browser gets this: the agents
+           can't, and nor can other websites you visit.</p>
+        <p><b>By hand</b>, as before: you are <code>${NORTHWORLD_USER:-owner}</code> in Forgejo and MLflow, with the password from <code>.env</code>
            (or the generated one: <code>just show</code>, or <code>docker compose run --rm setup show</code>). The Rookery asks for its own token, which <code>show</code> prints. Multica sign-in codes are printed to the backend's logs: <code>just show</code> lists the newest.</p>
 
         <h2>Hand an agent some work</h2>
@@ -1141,6 +1298,7 @@ configs:
         // front door: service and agent states and capacity — nothing sensitive.
         // One fetch every 30 s, no libraries.
         "use strict";
+        var you = document.getElementById("you");
         var line = document.getElementById("hb-line");
         var services = document.getElementById("hb-services");
         var agents = document.getElementById("hb-agents");
@@ -1186,6 +1344,19 @@ configs:
             line.textContent = "The Rookery is not answering, so there is no heartbeat. Open the Rookery to see what is wrong.";
           });
         }
+
+        // Signed in? Only the front door can tell: the cookie is HttpOnly.
+        function link(href, text) {
+          var a = document.createElement("a");
+          a.href = href;
+          a.textContent = text;
+          return a;
+        }
+        fetch("/signed-in", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (s) {
+          if (!s.signed_in) { return; }
+          you.textContent = "Signed in in this browser: these links open Forgejo, Multica, the Rookery and MLflow as you. ";
+          you.appendChild(link("/sign-out", "Sign out"));
+        }).catch(function () {});
 
         pulse();
         setInterval(pulse, 30000);
