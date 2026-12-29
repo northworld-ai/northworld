@@ -1,6 +1,6 @@
 # Northworld
 
-This repository runs all of Northworld on one computer, such as a work laptop: Forgejo (git), Multica (the task board), the MLflow AI Gateway, wuji, the Rookery, and a home page that links to them and shows a live heartbeat of what is running. It is one `compose.yaml`, an install wizard (`install.sh`), and `.env.example` and a `Justfile` for convenience. Nothing is reachable from the network. You and the agents use the same addresses.
+This repository runs all of Northworld on one computer, such as a work laptop: Forgejo (git), Multica (the task board), the MLflow AI Gateway, wuji, the Rookery, and a home page that links to them and shows a live heartbeat of what is running. It is a `compose.yaml` that wires the services together, the scripts, proxy configs and home page they run (see [What's where](#whats-where)), an install wizard (`install.sh`), and `.env.example` and a `Justfile` for convenience. Nothing is reachable from the network. You and the agents use the same addresses.
 
 ## What you need
 
@@ -156,6 +156,22 @@ What each part can reach:
 - **Changing `NORTHWORLD_DOMAIN`, `NORTHWORLD_PORT`, your user or the organisation after the first start** isn't handled for you. Forgejo has already written addresses into clone URLs, and the accounts already exist. Settle them before the first `just up`.
 - **Setup runs on every start** and changes nothing that already exists. If a step fails, `just ps` shows which one, `just logs <it>` shows why, and `just up` tries again.
 
+## What's where
+
+`compose.yaml` says which services run and how they connect: images, networks, the one port, volumes, start order and settings. What the services run are ordinary files, which `compose.yaml` mounts read-only (its `configs:`). Compose doesn't rewrite them, so what you open is what runs. Each one reads its settings from its service's environment. They are mounted from this folder as they are, so keep them readable by everyone, as git leaves them (`forgejo-init` doesn't run as root).
+
+| File | Run by | What it does |
+|---|---|---|
+| `bootstrap/setup.sh` | `setup` | creates the secrets and gives each service its share; `show`, `hosts`, `signin-link` and `signin-code` for you |
+| `bootstrap/forgejo-init.sh` | `forgejo-init` | your Forgejo account, the agents' organisation and team, and the Rookery's and agents-init's tokens |
+| `bootstrap/multica-init.py` | `multica-init` | signs in to Multica, creates the workspace, mints the agents' and your browser's tokens |
+| `bootstrap/agents-init.py` | `agents-init` | creates the agents in `NORTHWORLD_AGENTS` in the Rookery, Forgejo and Multica |
+| `doors/front-door.Caddyfile` | `front-door` | your door: every name, git over SSH, and signing you in |
+| `doors/agent-door.Caddyfile` | `agent-door` | the agents' door: Multica and Forgejo only, and never signed in |
+| `home/index.html` | `front-door` | the home page, a Caddy template the front door fills in with your domain, port, organisation and logins |
+
+To run a bootstrap step by hand, set the variables its service sets in `compose.yaml`. The paths and addresses a script uses are at its top, each with a variable that changes it (`NW_SECRETS_DIR` for `setup.sh`, `NW_RUN_DIR` for `forgejo-init.sh` and `agents-init.py`, the `NW_*_FILE` variables for `multica-init.py`, and the service addresses), so you can point it at a scratch directory or at stand-ins. `agents-init.py` shows an example in its header.
+
 ## Testing
 
 `./test.sh` checks this repository without a Docker daemon:
@@ -164,9 +180,10 @@ What each part can reach:
 - there is exactly one published port, on `127.0.0.1`;
 - agents share their network with only their door and wuji;
 - the Docker socket and the names are where this README says;
-- the home page's heartbeat is wired: the page reads `/heartbeat`, and the front door proxies it to the Rookery;
+- every config `compose.yaml` mounts is the file in this repository that the table above names;
+- the home page's heartbeat is wired: the page reads `/heartbeat`, and the front door proxies it to the Rookery. The front door gives the page every value it shows, and, with `caddy`, serves it with the domain, port, organisation and logins filled in;
 - signing you in is wired: Forgejo trusts the header, the browser's Multica token is only multica-init's and the front door's, and the agents' door strips the header. With a `caddy` that has caddy-l4, both doors also run in front of stand-ins: only a request with your cookie is signed in, the cookie is given only for the key or your password (never with a `401`), and the agents' door never signs anyone in;
-- the embedded scripts and `install.sh` lint and run;
+- the bootstrap scripts and `install.sh` lint and run, and `agents-init.py` runs on its own (it refuses a bad agent name before calling anything);
 - the wizard runs end to end against a stand-in for Docker. It writes `.env` and the hosts entries from the answers it's given, and hands `multica-init` its sign-in code while `up` waits. A second run with `--yes` changes nothing, and a missing model key is refused.
 
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.
