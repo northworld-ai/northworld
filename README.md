@@ -180,8 +180,16 @@ What each part can reach:
 | `doors/front-door.Caddyfile` | `front-door` | your door: every web name, and signing you in |
 | `doors/agent-door.Caddyfile` | `agent-door` | the agents' door: Multica and Forgejo only (web and git over SSH), and never signed in |
 | `home/index.html` | `front-door` | the home page, a Caddy template the front door fills in with your domain, port, organisation and logins |
+| `theme/northworld-tokens.css` | `front-door`, `forgejo` | the look as variables (silver and black): the home page links it and Forgejo's theme imports it |
+| `theme/forgejo-theme.css`, `forgejo-logo.svg`, `forgejo-favicon.svg` | `forgejo` | the **northworld** theme (Forgejo's dark theme, repainted), logo and icon, installed as Forgejo custom assets |
 
 To run a bootstrap step by hand, set the variables its service sets in `compose.yaml`. The paths and addresses a script uses are at its top, each with a variable that changes it (`NW_SECRETS_DIR` for `setup.sh`, `NW_RUN_DIR` for `forgejo-init.sh` and `agents-init.py`, the `NW_*_FILE` variables for `multica-init.py`, and the service addresses), so you can point it at a scratch directory or at stand-ins. `agents-init.py` shows an example in its header.
+
+## Look and feel
+
+Forgejo's default theme is **northworld**: black and brushed silver, like the home page. It is Forgejo's own dark theme with a new palette (`theme/forgejo-theme.css`), so code, diffs and everything else keep working. The palette is one file, `theme/northworld-tokens.css`, which the home page and the theme both read; change a colour there and both follow. The other Forgejo themes stay in **Settings → Appearance**.
+
+An account made before this theme existed keeps the theme it had: pick **northworld** once in **Settings → Appearance**. Browsers cache a theme for a few hours, so after changing it a hard refresh shows it at once.
 
 ## Upgrading
 

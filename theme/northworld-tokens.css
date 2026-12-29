@@ -1,0 +1,59 @@
+/*
+  Northworld's look, as variables: silver and black, brushed metal, a little
+  light on every edge. Everything that wears it reads these and nothing else
+  invents a colour:
+
+    home/index.html           the home page      <link>s this file
+    theme/forgejo-theme.css   Forgejo's theme    @imports this file
+
+  Plain CSS custom properties with no template actions, so the front door
+  serves it as it is. Another service's theme (Multica's, next) starts here
+  too: map its own variables onto these.
+*/
+:root {
+  /* One cool-grey scale, 900 (black) to 100 (white). */
+  --nw-gray-900: #060708;
+  --nw-gray-850: #0a0b0d;
+  --nw-gray-800: #0e1013;
+  --nw-gray-750: #121417;
+  --nw-gray-700: #181b1f;
+  --nw-gray-650: #1e2227;
+  --nw-gray-600: #262a30;
+  --nw-gray-550: #30353c;
+  --nw-gray-500: #3d434a;
+  --nw-gray-450: #4a5058;
+  --nw-gray-400: #5d646d;
+  --nw-gray-350: #707882;
+  --nw-gray-300: #8b939d;
+  --nw-gray-250: #a3abb4;
+  --nw-gray-200: #c3cad2;
+  --nw-gray-150: #dde2e7;
+  --nw-gray-100: #f1f4f7;
+
+  /* Roles. */
+  --nw-bg: var(--nw-gray-900);
+  --nw-line: var(--nw-gray-600);
+  --nw-dim: var(--nw-gray-400);
+  --nw-muted: var(--nw-gray-300);
+  --nw-silver: var(--nw-gray-200);
+  --nw-fg: var(--nw-gray-100);
+
+  /* Status: a lit indicator on black, never a flood of colour. */
+  --nw-ok: #7fe0a8;
+  --nw-warn: #ecd185;
+  --nw-down: #ff8b82;
+
+  /* Surfaces. */
+  --nw-rim: linear-gradient(150deg, #aab2bc 0%, #3d434a 18%, #1a1d21 45%, #2c3137 70%, #b8c0c9 100%);
+  --nw-plate: linear-gradient(180deg, #1c2024 0%, #121417 55%, #0e1013 100%);
+  --nw-brush: repeating-linear-gradient(90deg, rgba(255, 255, 255, .014) 0 1px, transparent 1px 3px);
+  --nw-chrome: linear-gradient(180deg, #ffffff 0%, #e3e8ed 34%, #7d8690 50%, #c4cbd3 64%, #f7f9fb 100%);
+  --nw-metal: linear-gradient(180deg, #f6f8fa 0%, #c9d0d8 48%, #a6aeb8 52%, #dde2e7 100%);
+  --nw-metal-dark: linear-gradient(180deg, #2a2f35, #16191d);
+  --nw-well: #0a0b0d;
+  --nw-sky: radial-gradient(70% 45% at 50% 0%, rgba(170, 182, 196, .13) 0%, transparent 70%);
+  --nw-grid: linear-gradient(rgba(190, 200, 210, .03) 1px, transparent 1px) 0 0 / 40px 40px,
+             linear-gradient(90deg, rgba(190, 200, 210, .03) 1px, transparent 1px) 0 0 / 40px 40px;
+
+  --nw-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
