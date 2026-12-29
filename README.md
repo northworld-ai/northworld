@@ -246,3 +246,5 @@ Use your own domain, port, owner and repository; Forgejo's SSH URL for the repos
 - the wizard runs end to end against a stand-in for Docker. It finds both default ports taken and offers others, refuses the web port as the SSH port, writes `.env` and the hosts entries from the answers it's given, hands `multica-init` its sign-in code while `up` waits, and sees git over SSH answer. A second run with `--yes` changes nothing, and a missing model key is refused.
 
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.
+
+When a Docker daemon answers, it also starts Forgejo from `compose.yaml` as shipped, theme files and all, in a throwaway Compose project with new volumes, and checks that it becomes healthy and serves the northworld theme. It does this twice: on a new volume, and on one where an earlier start left Forgejo's `custom` directory owned by root (Docker creates it for the theme files; `forgejo-volume` hands it back to Forgejo before Forgejo starts). It pulls Forgejo's image, takes a minute or two, and removes what it created. `NW_TEST_DOCKER=0 ./test.sh` skips it.

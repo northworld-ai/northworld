@@ -171,11 +171,28 @@ services:
         aliases: *service-names
 
   # --- Forgejo: git hosting ---------------------------------------------------
+  # Prepares Forgejo's data volume before Forgejo starts. Forgejo's theme files
+  # (below) are mounted under custom/public/assets, and on an empty volume Docker
+  # creates the missing directories for them as root. Forgejo runs as 1000:1000
+  # and must still create custom/conf next to them, so this makes custom
+  # Forgejo's first, and corrects it if an earlier start left it root's. It
+  # mounts the volume without the theme files, and uses Forgejo's image, so a new
+  # volume starts out Forgejo's too. Forgejo itself still runs as its own user.
+  forgejo-volume:
+    image: &forgejo-image codeberg.org/forgejo/forgejo:15-rootless
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c", "mkdir -p /var/lib/gitea/custom && chown 1000:1000 /var/lib/gitea/custom"]
+    volumes:
+      - forgejo-data:/var/lib/gitea
+
   forgejo:
-    image: codeberg.org/forgejo/forgejo:15-rootless
+    image: *forgejo-image
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
+      forgejo-volume: {condition: service_completed_successfully}
     environment:
       FORGEJO__database__DB_TYPE: sqlite3
       FORGEJO__server__DOMAIN: &git-host git.${NORTHWORLD_DOMAIN:-northworld.internal}
@@ -224,7 +241,7 @@ services:
       retries: 30
 
   forgejo-init:
-    image: codeberg.org/forgejo/forgejo:15-rootless
+    image: *forgejo-image
     restart: "no"
     depends_on:
       forgejo: {condition: service_healthy}
