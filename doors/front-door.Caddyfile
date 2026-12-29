@@ -1,0 +1,155 @@
+# Northworld's front door, for you: one port on this machine for everything.
+# Web traffic is routed by name; git over SSH is recognised on the same port
+# and passed to Forgejo. Agents never reach this door (see agent-door.Caddyfile).
+{
+	admin off
+	auto_https off
+	servers :{$NW_PORT} {
+		listener_wrappers {
+			layer4 {
+				@ssh ssh
+				route @ssh {
+					proxy forgejo:2222
+				}
+			}
+		}
+	}
+}
+
+(your_login) {
+	basic_auth {
+		{$NW_ADMIN_USER} {$NW_ADMIN_HASH}
+	}
+}
+
+# You, signed in: a browser holding the northworld_you cookie. This door
+# sets it at /sign-in, for your password or the link `just show` prints,
+# and only for requests that carry it does it sign you in to Forgejo,
+# Multica, the Rookery and MLflow. SameSite=Strict: other sites' pages
+# can't send it, so they can't act as you. Agents never get it: its key
+# is in this door's share of the secrets alone.
+(you_cookie) {
+	expression `"{$NW_YOU_KEY}".size() >= 32 && {http.request.cookie.northworld_you} == "{$NW_YOU_KEY}"`
+}
+
+(you) {
+	@you {
+		import you_cookie
+	}
+	@not_you {
+		not {
+			import you_cookie
+		}
+	}
+}
+
+# In a route: in order, so the cookie is set only once the login passed.
+(set_you) {
+	header Set-Cookie "northworld_you={$NW_YOU_KEY}; Domain={$NW_DOMAIN}; Path=/; Max-Age=34560000; HttpOnly; SameSite=Strict"
+	header Cache-Control no-store
+	redir * / 303
+}
+
+(multica) {
+	@ws path /ws /ws/* /collab /api/daemon/ws
+	handle @ws {
+		reverse_proxy multica-api:8080 {
+			flush_interval -1
+		}
+	}
+	@auth {
+		method POST
+		path /auth/*
+	}
+	handle @auth {
+		reverse_proxy multica-api:8080
+	}
+	handle {
+		reverse_proxy multica-web:3000
+	}
+}
+
+# Signed in: your browser's own token (multica-init mints it; read per
+# request, so it works as soon as it exists). The realtime socket reads
+# it from the cookie Multica's own sign-in would set.
+http://multica.{$NW_DOMAIN}:{$NW_PORT} {
+	import you
+	@you_ws {
+		import you_cookie
+		path /ws /ws/*
+	}
+	request_header @you Authorization "Bearer {file./run/northworld/multica-browser/token}"
+	request_header @you_ws Cookie "multica_auth={file./run/northworld/multica-browser/token}"
+	import multica
+}
+
+# Signed in: Forgejo's reverse-proxy sign-in names you. Nobody else may.
+http://git.{$NW_DOMAIN}:{$NW_PORT} {
+	import you
+	request_header @not_you -X-Webauth-User
+	request_header @you X-Webauth-User {$NW_ADMIN_USER}
+	reverse_proxy forgejo:3000
+}
+
+# The Rookery has its own login (its token). Signed in: this door sends it.
+http://rookery.{$NW_DOMAIN}:{$NW_PORT} {
+	import you
+	request_header @you Authorization "Bearer {$NW_ROOKERY_TOKEN}"
+	reverse_proxy rookery:8000
+}
+
+# MLflow has no login of its own: it gets yours. Signed in: none asked.
+http://mlflow.{$NW_DOMAIN}:{$NW_PORT} {
+	import you
+	basic_auth @not_you {
+		{$NW_ADMIN_USER} {$NW_ADMIN_HASH}
+	}
+	reverse_proxy mlflow:5000
+}
+
+# Home, and anything else (a bare IP, an unknown name): links and first steps.
+# The page's heartbeat is the Rookery's /heartbeat (service and agent states
+# only, no token; see the Rookery's README), proxied here so the page can
+# read it same-origin. Agents never reach this door.
+http://:{$NW_PORT} {
+	import you
+	handle /heartbeat {
+		reverse_proxy rookery:8000
+	}
+	# Sign in once per browser: with the link `just show` prints, or with
+	# your password. Sign out forgets the cookie (each service's own session
+	# may last a little longer; sign out there too).
+	@signin_link {
+		path /sign-in
+		expression `"{$NW_YOU_KEY}".size() >= 32 && {http.request.uri.query.key} == "{$NW_YOU_KEY}"`
+	}
+	handle @signin_link {
+		route {
+			import set_you
+		}
+	}
+	handle /sign-in {
+		route {
+			import your_login
+			import set_you
+		}
+	}
+	handle /sign-out {
+		header Set-Cookie "northworld_you=; Domain={$NW_DOMAIN}; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+		redir * / 303
+	}
+	# For the home page: is this browser signed in?
+	handle /signed-in {
+		header Content-Type application/json
+		header Cache-Control no-store
+		respond @you `{"signed_in": true}`
+		respond `{"signed_in": false}`
+	}
+	# The home page (home/index.html) is a template: it fills in the domain,
+	# port, organisation and your logins from this door's environment.
+	handle {
+		root * /srv/northworld
+		templates
+		file_server
+	}
+}

@@ -1,0 +1,42 @@
+# The agents' door: the only Northworld service on the agents' network.
+# Agents resolve multica.<domain> and git.<domain> to it, so they use exactly
+# the addresses you do. It serves those two and nothing else: no Rookery, no
+# MLflow, not even the home page. Sign-in codes live in the backend's logs,
+# which only the host can read.
+{
+	admin off
+	auto_https off
+	# Forgejo's SSH for git push and pull. A port of its own: the agent's setup
+	# reads Forgejo's host key with ssh-keyscan, which waits for the server to
+	# speak first, so it can't share the web port the way your door does.
+	layer4 {
+		:2222 {
+			route {
+				proxy forgejo:2222
+			}
+		}
+	}
+}
+
+http://multica.{$NW_DOMAIN}:{$NW_PORT} {
+	@ws path /ws /ws/* /api/daemon/ws
+	handle @ws {
+		reverse_proxy multica-api:8080 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy multica-web:3000
+	}
+}
+
+# Your front door signs you in to Forgejo by naming you in this header;
+# here nobody may.
+http://git.{$NW_DOMAIN}:{$NW_PORT} {
+	request_header -X-Webauth-User
+	reverse_proxy forgejo:3000
+}
+
+http://:{$NW_PORT} {
+	respond "Not here." 404
+}

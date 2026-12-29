@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Static checks for this folder that need no Docker daemon: compose.yaml
-# parses, the design's network and port rules hold, and the scripts embedded
-# in it lint and run. Needs the docker CLI with the compose plugin and python3;
-# uses shellcheck, just, and a caddy built with caddy-l4 when they are on PATH.
+# parses, the design's network and port rules hold, and the scripts, doors
+# and home page it mounts lint and run. Needs the docker CLI with the compose
+# plugin and python3; uses shellcheck, just, and a caddy built with caddy-l4
+# when they are on PATH.
 #   ./test.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -25,14 +26,18 @@ docker compose --env-file "$tmp/empty.env" config --format json > "$tmp/config.j
 docker compose --env-file "$tmp/custom.env" config --format json > "$tmp/config-custom.json"
 echo "ok: compose.yaml parses with no settings, and with .env.example"
 
-# `config` re-escapes $ as $$; undo that to get each file as the container sees it.
 python3 - "$tmp" <<'EOF'
 import json, os, re, sys
 d = sys.argv[1]
 c = json.load(open(os.path.join(d, "config.json")))
-for name, cfg in c["configs"].items():
-    with open(os.path.join(d, name), "w") as f:
-        f.write(cfg["content"].replace("$$", "$"))
+# Every program and page a service runs is a file in this folder, mounted as is.
+sources = {"setup.sh": "bootstrap/setup.sh", "forgejo-init.sh": "bootstrap/forgejo-init.sh",
+           "multica-init.py": "bootstrap/multica-init.py", "agents-init.py": "bootstrap/agents-init.py",
+           "front-door.Caddyfile": "doors/front-door.Caddyfile", "agent-door.Caddyfile": "doors/agent-door.Caddyfile",
+           "index.html": "home/index.html"}
+mounted = {n: os.path.relpath(cfg.get("file", ""), os.getcwd()) for n, cfg in c["configs"].items()}
+assert mounted == sources, mounted
+read = lambda name: open(sources[name]).read()
 svc = c["services"]
 nets = {n: set(s.get("networks") or {}) for n, s in svc.items()}
 
@@ -51,11 +56,18 @@ assert env["MULTICA_SERVER_URL"] == "http://multica.northworld.internal", env
 assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
 assert "NW_HAS_CLAUDE_LOGIN" not in svc["agents-init"]["environment"] or not svc["agents-init"]["environment"]["NW_HAS_CLAUDE_LOGIN"]
-home = open(os.path.join(d, "index.html")).read()
-init = open(os.path.join(d, "multica-init.py")).read()
-assert "http://git.northworld.internal/" in home
+home = read("index.html")
+init = read("multica-init.py")
+# The home page is a Caddy template; the front door hands it every value it shows.
+page_env = {k: v for k, v in svc["front-door"]["environment"].items() if k != "NW_PORT"}
+assert page_env == {"NW_DOMAIN": "northworld.internal", "NW_PORT_SUFFIX": "", "NW_ORG": "northworld",
+                    "NW_USER": "owner", "NW_EMAIL": "owner@northworld.internal"}, page_env
+assert set(re.findall(r'env "(\w+)"', home)) == set(page_env), "the page reads exactly what compose.yaml gives it"
+assert "${" not in home, "the home page is not interpolated by Compose any more"
+assert "http://git.{{$domain}}{{$port}}/" in home
 assert 'fetch("/heartbeat"' in home and "hb-services" in home and "hb-agents" in home
-caddy = open(os.path.join(d, "Caddyfile")).read()
+caddy = read("front-door.Caddyfile")
+assert re.search(r"root \* /srv/northworld\s+templates\s+file_server", caddy), "the front door renders the home page"
 assert re.search(r"handle\s+/heartbeat\s*\{[^}]*reverse_proxy rookery:8000", caddy), "the front door must proxy /heartbeat to the Rookery"
 assert caddy.index("handle /heartbeat") < caddy.rindex("handle {"), "the heartbeat handle comes first"
 print("ok: the home page reads /heartbeat, which the front door proxies to the Rookery")
@@ -64,7 +76,7 @@ print("ok: the home page reads /heartbeat, which the front door proxies to the R
 # only), the browser's Multica token is only multica-init's and your door's,
 # and the agents' door strips the header.
 assert 'href="/sign-in"' in home and 'fetch("/signed-in"' in home and 'href="/sign-out"' in home
-assert "http://multica.northworld.internal/northworld/issues" in home
+assert "http://multica.{{$domain}}{{$port}}/northworld/issues" in home
 fj = svc["forgejo"]["environment"]
 assert fj["FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION"] == "true"
 assert fj["FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API"] == "false"
@@ -72,7 +84,7 @@ assert fj["FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION"] == "false"
 browser = sorted(n for n, s in svc.items() for v in s.get("volumes", []) if (v.get("volume") or {}).get("subpath") == "multica-browser")
 assert browser == ["front-door", "multica-init"], browser
 assert [v.get("read_only") for v in svc["front-door"]["volumes"] if (v.get("volume") or {}).get("subpath") == "multica-browser"] == [True]
-agent_door = open(os.path.join(d, "agent-door.Caddyfile")).read()
+agent_door = read("agent-door.Caddyfile")
 assert re.search(r"git\.\{\$NW_DOMAIN\}:\{\$NW_PORT\} \{\s*request_header -X-Webauth-User", agent_door), "the agents' door must strip X-Webauth-User"
 assert "northworld_you" not in agent_door and "NW_YOU_KEY" not in agent_door
 assert "BROWSER_OUT" in init and "northworld-browser" in init
@@ -87,31 +99,42 @@ assert "mailpit" not in svc, sorted(svc)
 assert "mailpit-data" not in c["volumes"], sorted(c["volumes"])
 assert "mailpit" not in init and "MAILPIT_URL" not in init
 assert "signin-code" in init
-assert "inbox." not in open(os.path.join(d, "Caddyfile")).read()
+assert "inbox." not in caddy
 
 cc = json.load(open(os.path.join(d, "config-custom.json")))["services"]
 p = cc["front-door"]["ports"][0]
 assert (p["published"], p["target"]) == ("8080", 8080), p
+fd_env = cc["front-door"]["environment"]
+assert (fd_env["NW_DOMAIN"], fd_env["NW_PORT_SUFFIX"], fd_env["NW_PORT"]) == ("nw.example.com", ":8080", "8080"), fd_env
 assert cc["rookery"]["environment"]["MULTICA_SERVER_URL"] == "http://multica.nw.example.com:8080"
 assert cc["forgejo"]["environment"]["FORGEJO__server__ROOT_URL"] == "http://git.nw.example.com:8080/"
 assert cc["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "8080"
 print("ok: one port on 127.0.0.1; agents see only their door and wuji; the socket, names and MLflow are where the design says")
 EOF
 
-python3 -m py_compile "$tmp/multica-init.py" "$tmp/agents-init.py"
+PYTHONPYCACHEPREFIX=$tmp/pycache python3 -m py_compile bootstrap/multica-init.py bootstrap/agents-init.py
 if command -v shellcheck >/dev/null; then
-  shellcheck -s sh "$tmp/setup.sh"
-  shellcheck -s bash "$tmp/forgejo-init.sh" install.sh
+  shellcheck -s sh bootstrap/setup.sh
+  shellcheck -s bash bootstrap/forgejo-init.sh install.sh
 else
-  sh -n "$tmp/setup.sh"; bash -n "$tmp/forgejo-init.sh"; bash -n install.sh
+  sh -n bootstrap/setup.sh; bash -n bootstrap/forgejo-init.sh; bash -n install.sh
 fi
 command -v just >/dev/null && just --list >/dev/null
-echo "ok: embedded scripts, install.sh (and the Justfile) lint"
+echo "ok: the bootstrap scripts, install.sh (and the Justfile) lint"
+
+# agents-init runs outside Compose too: it checks its list before it needs any service.
+out=$(NW_ORG=northworld NW_AGENTS='' python3 -I bootstrap/agents-init.py)
+[ "$out" = "agents-init: NORTHWORLD_AGENTS is empty; nothing to create" ] || { echo "FAIL: agents-init, no agents: $out"; exit 1; }
+if out=$(NW_ORG=northworld NW_AGENTS='richard,Bad_Name!' python3 -I bootstrap/agents-init.py); then
+  echo "FAIL: agents-init accepted a bad agent name"; exit 1
+fi
+case $out in *"lowercase letters"*) ;; *) echo "FAIL: agents-init, bad name: $out"; exit 1 ;; esac
+echo "ok: agents-init runs on its own and refuses bad agent names before it calls anything"
 
 # The wizard, end to end, against a stand-in for Docker: answers on stdin, the
 # names go to a scratch hosts file, and port 80 is taken by "another program".
 mkdir -p "$tmp/wizard" "$tmp/bin"
-cp install.sh compose.yaml .env.example "$tmp/wizard/"
+cp -R install.sh compose.yaml .env.example bootstrap doors home "$tmp/wizard/"
 real_docker=$(command -v docker)
 cat > "$tmp/bin/docker" <<EOF
 #!/bin/sh
@@ -126,7 +149,7 @@ case "\$*" in
   "volume inspect northworld_secrets") [ -f started ] ;;
   "ps "*) ;;
   "compose config"*) exec "$real_docker" "\$@" ;;
-  "compose run --rm --no-deps setup hosts") NW_DOMAIN=\${domain:-northworld.internal} sh "$tmp/setup.sh" hosts ;;
+  "compose run --rm --no-deps setup hosts") NW_DOMAIN=\${domain:-northworld.internal} sh bootstrap/setup.sh hosts ;;
   "compose run --rm --no-deps setup show") echo "Northworld at http://\${domain:-northworld.internal}"; echo "If these names don't open, ..." ;;
   "compose run --rm --no-deps setup signin-link") echo "http://\${domain:-northworld.internal}/sign-in?key=0123" ;;
   # A first start: \`up\` waits until multica-init has its sign-in code.
@@ -180,10 +203,14 @@ cmp -s "$tmp/env.before" "$tmp/wizard/.env" || { diff "$tmp/env.before" "$tmp/wi
 [ "$(grep -c northworld.internal "$tmp/hosts")" = 5 ] || { echo "FAIL: a re-run added the names again"; exit 1; }
 grep -q "handed multica-init" "$tmp/wizard.out" && { echo "FAIL: a re-run handed over a sign-in code nobody asked for"; exit 1; }
 wizard check > /dev/null
+mv "$tmp/wizard/home" "$tmp/home.away"
+if wizard check > "$tmp/wizard.out" 2>&1; then echo "FAIL: the wizard ran without home/index.html"; exit 1; fi
+grep -q "home/index.html isn't here" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no word on the missing file"; exit 1; }
+mv "$tmp/home.away" "$tmp/wizard/home"
 sed -i.bak '/^CLAUDE_CODE_OAUTH_TOKEN=/d' "$tmp/wizard/.env"
 if wizard --yes > "$tmp/wizard.out" 2>&1; then echo "FAIL: --yes started without a model key"; exit 1; fi
 grep -q "No model key" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no model key, but no 'No model key'"; exit 1; }
-echo "ok: the install wizard writes .env and the hosts file, hands over the sign-in code, re-runs without changes, and refuses bad settings"
+echo "ok: the install wizard writes .env and the hosts file, hands over the sign-in code, re-runs without changes, and refuses bad settings and missing files"
 
 # Signing you in, for real: both doors run on spare ports in front of stand-ins
 # that echo the headers they get. Only a browser with the northworld_you
@@ -210,13 +237,15 @@ EOF
     python3 -I "$tmp/doors/echo.py" "${s#*:}" "${s%%:*}" & pids+=($!)
   done
   echo mul_browser > "$tmp/doors/browser-token"
-  for f in Caddyfile agent-door.Caddyfile; do
+  for f in front-door.Caddyfile agent-door.Caddyfile; do
     sed -e 's/forgejo:3000/127.0.0.1:18473/; s/rookery:8000/127.0.0.1:18474/g; s/multica-api:8080/127.0.0.1:18475/g' \
         -e 's/multica-web:3000/127.0.0.1:18476/; s/mlflow:5000/127.0.0.1:18477/; s/forgejo:2222/127.0.0.1:18478/' \
         -e 's/:2222 {/:18479 {/' -e "s#/run/northworld/multica-browser/token#$tmp/doors/browser-token#" \
-        "$tmp/$f" > "$tmp/doors/$f"
+        -e "s#/srv/northworld#$PWD/home#" "doors/$f" > "$tmp/doors/$f"
   done
-  (set -a; . "$tmp/secrets/caddy/caddy.env"; NW_PORT=$fd; exec caddy run --config "$tmp/doors/Caddyfile" --adapter caddyfile) \
+  # The home page's values, as compose.yaml would give them for NORTHWORLD_PORT=8080.
+  (set -a; . "$tmp/secrets/caddy/caddy.env"; NW_PORT=$fd; NW_PORT_SUFFIX=:8080
+   exec caddy run --config "$tmp/doors/front-door.Caddyfile" --adapter caddyfile) \
     > "$tmp/doors/front.log" 2>&1 & pids+=($!)
   (NW_PORT=$ad exec caddy run --config "$tmp/doors/agent-door.Caddyfile" --adapter caddyfile) > "$tmp/doors/agent.log" 2>&1 & pids+=($!)
   # shellcheck disable=SC2064
@@ -285,39 +314,52 @@ assert (status, loc) == (303, "/") and c.startswith("northworld_you=;") and "Max
 assert get(fd, "northworld.internal", "/signed-in")[2] == {"signed_in": False}
 assert get(fd, "northworld.internal", "/signed-in", Cookie=you)[2] == {"signed_in": True}
 assert "authorization" not in sent(fd, "northworld.internal", "/heartbeat", Cookie=you)
+# The home page, rendered: every address and login filled in, no template left.
+status, h, page = get(fd, "northworld.internal", "/")
+page = page.decode()
+assert status == 200 and h.get("Content-Type", "").startswith("text/html"), (status, h)
+assert page.startswith("<!doctype html>"), page[:80]
+for want in ("http://multica.northworld.internal:8080/northworld/issues", "http://git.northworld.internal:8080/",
+             "http://rookery.northworld.internal:8080/", "http://mlflow.northworld.internal:8080/",
+             '<span class="url">git.northworld.internal</span>',
+             "git push http://git.northworld.internal:8080/northworld/myrepo.git main",
+             "<code>owner</code>", "<code>owner@northworld.internal</code>"):
+    assert want in page, want
+assert "{{" not in page and "NW_" not in page, "template left in the page"
 EOF
   kill "${pids[@]}" 2>/dev/null || true
   echo "ok: the front door signs in only the browser with your cookie, which it sets only for your key or password; the agents' door never does"
+  echo "ok: the front door renders the home page with your domain, port, organisation and logins"
 }
 
 if command -v caddy >/dev/null; then
   mkdir "$tmp/secrets"
   export NW_SECRETS_DIR=$tmp/secrets NW_USER=owner NW_EMAIL=owner@northworld.internal NW_ORG=northworld \
          NW_DOMAIN=northworld.internal NW_PORT_SUFFIX=
-  sh "$tmp/setup.sh" init >/dev/null
-  NW_PASSWORD=correct-horse sh "$tmp/setup.sh" init >/dev/null
+  sh bootstrap/setup.sh init >/dev/null
+  NW_PASSWORD=correct-horse sh bootstrap/setup.sh init >/dev/null
   grep -q "NW_ADMIN_PASSWORD='correct-horse'" "$tmp/secrets/forgejo/admin.env"
   grep -q "NW_PASSWORD_FROM_ENV='yes'" "$tmp/secrets/forgejo/admin.env"
-  if NW_PASSWORD=short sh "$tmp/setup.sh" init 2>/dev/null; then echo "FAIL: short password accepted"; exit 1; fi
-  if NW_ORG=owner sh "$tmp/setup.sh" init 2>/dev/null; then echo "FAIL: user and org may not share a name"; exit 1; fi
+  if NW_PASSWORD=short sh bootstrap/setup.sh init 2>/dev/null; then echo "FAIL: short password accepted"; exit 1; fi
+  if NW_ORG=owner sh bootstrap/setup.sh init 2>/dev/null; then echo "FAIL: user and org may not share a name"; exit 1; fi
   grep -q "^NW_YOU_KEY='[0-9a-f]\{64\}'$" "$tmp/secrets/caddy/caddy.env"
   [ -d "$tmp/secrets/multica-browser" ]
-  sh "$tmp/setup.sh" signin-link | grep -q "^http://northworld.internal/sign-in?key=[0-9a-f]\{64\}$"
-  sh "$tmp/setup.sh" show | grep -q "/sign-in?key="
+  sh bootstrap/setup.sh signin-link | grep -q "^http://northworld.internal/sign-in?key=[0-9a-f]\{64\}$"
+  sh bootstrap/setup.sh show | grep -q "/sign-in?key="
   for f in caddy/caddy.env forgejo/secret_key forgejo/admin.env postgres/password multica/multica.env \
            mlflow/mlflow.env wuji/wuji.env rookery/rookery.env agents-init/rookery.env; do
     [ -s "$tmp/secrets/$f" ] || { echo "FAIL: setup did not write $f"; exit 1; }
   done
   ! grep -q WUJI "$tmp/secrets/agents-init/rookery.env"
-  [ "$(sh "$tmp/setup.sh" hosts | grep -c '^127.0.0.1 ')" = 5 ]
-  sh "$tmp/setup.sh" signin-code 654321 >/dev/null
+  [ "$(sh bootstrap/setup.sh hosts | grep -c '^127.0.0.1 ')" = 5 ]
+  sh bootstrap/setup.sh signin-code 654321 >/dev/null
   [ "$(cat "$tmp/secrets/multica-token/signin-code")" = 654321 ]
-  if sh "$tmp/setup.sh" signin-code 65432 2>/dev/null; then echo "FAIL: a short sign-in code was accepted"; exit 1; fi
+  if sh bootstrap/setup.sh signin-code 65432 2>/dev/null; then echo "FAIL: a short sign-in code was accepted"; exit 1; fi
   echo "ok: setup writes each service's secrets, takes the password from .env, delivers sign-in codes, and lists the names"
   if caddy list-modules 2>/dev/null | grep -q '^layer4$'; then
-    for f in Caddyfile agent-door.Caddyfile; do
+    for f in front-door.Caddyfile agent-door.Caddyfile; do
       (set -a; . "$tmp/secrets/caddy/caddy.env"; NW_PORT=80 \
-        caddy validate --config "$tmp/$f" --adapter caddyfile >/dev/null 2>&1) || { echo "FAIL: $f"; exit 1; }
+        caddy validate --config "doors/$f" --adapter caddyfile >/dev/null 2>&1) || { echo "FAIL: $f"; exit 1; }
     done
     echo "ok: both Caddyfiles are valid"
     signin_check

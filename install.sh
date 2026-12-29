@@ -626,6 +626,12 @@ main() {
     esac
   done
   [ -f compose.yaml ] || die "compose.yaml isn't next to install.sh"
+  # The scripts and configs compose.yaml mounts (its `configs:`): Docker would
+  # otherwise fail on the first start with a confusing mount error.
+  local f
+  while read -r f; do
+    [ -f "$f" ] || die "$f isn't here: Northworld needs the whole repository, not only compose.yaml"
+  done < <(sed -n 's|^ *file: \./||p' compose.yaml)
   ROOTLESS=0
   STARTED=0
 
