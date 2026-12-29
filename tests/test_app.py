@@ -304,6 +304,19 @@ def test_ui_auth(client):
     assert ui.get("/agents").status_code == 401  # a UI session is not an API credential
 
 
+def test_ui_bearer(client):
+    """A proxy holding the token signs its user in: the API's bearer header works for the UI too."""
+    ui = TestClient(ah.app, base_url="http://rookery.northworld.internal")
+    page = ui.get("/ui/", headers=H, follow_redirects=False)
+    assert page.status_code == 200 and "<h1>Agents</h1>" in page.text
+    assert "Log out" not in page.text  # it would sign you straight back in
+    assert ui.get("/ui/", headers={"Authorization": "Bearer nope"}, follow_redirects=False).status_code == 303
+    assert ui.get("/ui/", headers={"Authorization": "t" * 32}, follow_redirects=False).status_code == 303
+    # Still refused from another origin, even with the header.
+    r = ui.post("/ui/images/rebuild", headers={**H, "Origin": "http://evil.example"}, follow_redirects=False)
+    assert r.status_code == 403
+
+
 def test_root_redirects_to_ui(client):
     for path in ("/", "/ui"):
         assert client.get(path, follow_redirects=False).headers["location"] == "/ui/"
