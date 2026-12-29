@@ -3,7 +3,8 @@
 #
 #   Forgejo (git), Multica (task board), the MLflow AI Gateway (model calls),
 #   wuji (each agent's model token), the Rookery (creates and supervises the
-#   agents), and a front door with a home page that links to all of it.
+#   agents), and a front door with a home page that links to all of it and
+#   shows a live heartbeat of what is running.
 #
 # Quick start (README.md has the details; the Justfile has these as recipes):
 #
@@ -19,7 +20,7 @@
 #
 # Everything is on one port of this machine (80 unless NORTHWORLD_PORT says
 # otherwise), bound to 127.0.0.1, routed by name under NORTHWORLD_DOMAIN:
-#   northworld.internal          home: links and first steps
+#   northworld.internal          home: links, first steps and a heartbeat
 #   multica.northworld.internal  the task board
 #   git.northworld.internal      Forgejo, web and git over SSH
 #   rookery.northworld.internal  the agents
@@ -331,6 +332,8 @@ services:
       # Agents reach Forgejo's SSH on the agents' door (see agent-door.Caddyfile).
       FORGEJO_SSH_PORT: "2222"
       WUJI_URL: http://wuji:8080
+      # Whose containers the heartbeat reports on the home page: this compose project.
+      AGENTHOST_HEARTBEAT_STACK: northworld
       AGENTHOST_NETWORK: northworld-agents
       AGENTHOST_MAX_AGENTS: ${AGENTHOST_MAX_AGENTS:-10}
       AGENTHOST_MAX_CPUS: ${AGENTHOST_MAX_CPUS:-4}
@@ -1000,9 +1003,17 @@ configs:
       }
 
       # Home, and anything else (a bare IP, an unknown name): links and first steps.
+      # The page's heartbeat is the Rookery's /heartbeat (service and agent states
+      # only, no token; see the Rookery's README), proxied here so the page can
+      # read it same-origin. Agents never reach this door.
       http://:{$$NW_PORT} {
-      	root * /srv/northworld
-      	file_server
+      	handle /heartbeat {
+      		reverse_proxy rookery:8000
+      	}
+      	handle {
+      		root * /srv/northworld
+      		file_server
+      	}
       }
   agent-door.Caddyfile:
     content: |
@@ -1070,6 +1081,13 @@ configs:
         .card p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
         ol { padding-left: 22px; } li { margin: 6px 0; }
         code { background: #222; border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: 14px; }
+        .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+        .chip { display: inline-flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line);
+                border-radius: 999px; padding: 4px 12px; font: 13px ui-monospace, monospace; }
+        .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+        .chip.ok i { background: var(--green); } .chip.warn i { background: var(--gold); } .chip.down i { background: var(--red); }
+        #hb-line { color: var(--muted); font-size: 14px; margin: 0; }
+        #hb-line.down { color: var(--red); }
         footer { color: var(--muted); font-size: 13px; margin-top: 40px; border-top: 1px solid var(--line); padding-top: 12px; }
       </style>
       </head>
@@ -1097,6 +1115,12 @@ configs:
           </a>
         </div>
 
+        <h2>Heartbeat</h2>
+        <p id="hb-line">Asking the Rookery what is running…</p>
+        <div id="hb-services" class="chips"></div>
+        <div id="hb-agents" class="chips"></div>
+        <noscript><p>Enable JavaScript for the live heartbeat, or open the Rookery.</p></noscript>
+
         <h2>Logins</h2>
         <p>You are <code>${NORTHWORLD_USER:-owner}</code> in Forgejo and MLflow, with the password from <code>.env</code>
            (or the generated one: <code>just show</code>, or <code>docker compose run --rm setup show</code>). The Rookery asks for its own token, which <code>show</code> prints. Multica sign-in codes are printed to the backend's logs: <code>just show</code> lists the newest.</p>
@@ -1111,5 +1135,59 @@ configs:
 
         <footer>Northworld · nothing here is reachable from the network; agents reach only Multica, Forgejo, their model gateway and the internet.</footer>
       </main>
+      <script>
+        // The heartbeat is the Rookery's, proxied same-origin at /heartbeat by the
+        // front door: service and agent states and capacity — nothing sensitive.
+        // One fetch every 30 s, no libraries.
+        "use strict";
+        var line = document.getElementById("hb-line");
+        var services = document.getElementById("hb-services");
+        var agents = document.getElementById("hb-agents");
+
+        function chip(parent, kind, label, title) {
+          var c = document.createElement("span");
+          c.className = "chip " + kind;
+          if (title) { c.title = title; }
+          var dot = document.createElement("i");
+          c.appendChild(dot);
+          c.appendChild(document.createTextNode(label));
+          parent.appendChild(c);
+        }
+
+        function serviceKind(s) {
+          if (s.state !== "running" || s.health === "unhealthy") { return "down"; }
+          if (s.health === "starting") { return "warn"; }
+          return "ok";
+        }
+
+        function agentKind(a) {
+          if (a.error) { return "warn"; }
+          return a.status === "running" ? "ok" : "down";
+        }
+
+        function pulse() {
+          fetch("/heartbeat", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (hb) {
+            line.className = "";
+            line.textContent = hb.capacity.agents + " of " + hb.capacity.max_agents + " agents · " +
+                               hb.capacity.cpus + " of " + hb.capacity.max_cpus + " CPUs · " +
+                               hb.capacity.memory_mb + " of " + hb.capacity.max_memory_mb +
+                               " MB reserved · updated " + new Date().toLocaleTimeString();
+            services.textContent = "";
+            hb.services.forEach(function (s) {
+              chip(services, serviceKind(s), s.name, "state: " + s.state + (s.health ? ", health: " + s.health : ""));
+            });
+            agents.textContent = "";
+            hb.agents.forEach(function (a) {
+              chip(agents, agentKind(a), a.name + (a.error ? " ⚠" : ""), "status: " + a.status + (a.error ? ", its page shows an error" : ""));
+            });
+          }).catch(function () {
+            line.className = "down";
+            line.textContent = "The Rookery is not answering, so there is no heartbeat. Open the Rookery to see what is wrong.";
+          });
+        }
+
+        pulse();
+        setInterval(pulse, 30000);
+      </script>
       </body>
       </html>

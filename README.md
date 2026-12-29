@@ -1,6 +1,6 @@
 # Northworld
 
-This repository runs all of Northworld on one computer, such as a work laptop: Forgejo (git), Multica (the task board), the MLflow AI Gateway, wuji, the Rookery, and a home page that links to them. It is one `compose.yaml`, plus `.env.example` and a `Justfile` for convenience. Nothing is reachable from the network. You and the agents use the same addresses.
+This repository runs all of Northworld on one computer, such as a work laptop: Forgejo (git), Multica (the task board), the MLflow AI Gateway, wuji, the Rookery, and a home page that links to them and shows a live heartbeat of what is running. It is one `compose.yaml`, plus `.env.example` and a `Justfile` for convenience. Nothing is reachable from the network. You and the agents use the same addresses.
 
 ## What you need
 
@@ -63,6 +63,8 @@ The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` l
 
 Everything is on port 80, bound to `127.0.0.1`. If port 80 is taken, set `NORTHWORLD_PORT` (e.g. `8080`); every address then carries that port. Rootless Docker on Linux can't open port 80 until you allow it once: `echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/90-northworld.conf && sudo sysctl --system`.
 
+The home page also shows a **heartbeat**: a dot per service and per agent, plus the capacity in use, refreshing every 30 s. It comes from the Rookery (it has the Docker socket), so a missing Rookery is itself shown as a red line.
+
 ## How it stays safe
 
 The guide's three rules, and what enforces each:
@@ -79,7 +81,7 @@ What each part can reach:
   
   They can't reach the Rookery, MLflow or the home page: nothing on their network answers for those. They can't read the sign-in codes either: with no email, those are printed to `multica-api`'s logs, which only the host can read. Agents do share that one network with each other, as in the guide, and nothing listens inside an agent unless the agent starts it.
 - **Your front door** is the only thing on the published port. It is never on the agents' network.
-- **The Rookery** is the only container with the Docker socket and the Forgejo admin token. Its page asks for its own token.
+- **The Rookery** is the only container with the Docker socket and the Forgejo admin token. Its page asks for its own token. One exception: its `/heartbeat` — service and agent states and capacity, nothing sensitive — answers without the token, and your front door proxies it to the home page. It is not on the agents' network, so no agent can read it.
 - **Secrets.** Each service mounts only its own share of the `secrets` volume:
 
   | Secret | Held by |
@@ -126,6 +128,7 @@ What each part can reach:
 - there is exactly one published port, on `127.0.0.1`;
 - agents share their network with only their door and wuji;
 - the Docker socket and the names are where this README says;
+- the home page's heartbeat is wired: the page reads `/heartbeat`, and the front door proxies it to the Rookery;
 - the embedded scripts lint and run.
 
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.
