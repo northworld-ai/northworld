@@ -52,12 +52,31 @@ assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
 assert "NW_HAS_CLAUDE_LOGIN" not in svc["agents-init"]["environment"] or not svc["agents-init"]["environment"]["NW_HAS_CLAUDE_LOGIN"]
 home = open(os.path.join(d, "index.html")).read()
+init = open(os.path.join(d, "multica-init.py")).read()
 assert "http://git.northworld.internal/" in home
 assert 'fetch("/heartbeat"' in home and "hb-services" in home and "hb-agents" in home
 caddy = open(os.path.join(d, "Caddyfile")).read()
 assert re.search(r"handle\s+/heartbeat\s*\{[^}]*reverse_proxy rookery:8000", caddy), "the front door must proxy /heartbeat to the Rookery"
 assert caddy.index("handle /heartbeat") < caddy.rindex("handle {"), "the heartbeat handle comes first"
 print("ok: the home page reads /heartbeat, which the front door proxies to the Rookery")
+
+# Signing you in: the home page offers it, Forgejo trusts its header (web pages
+# only), the browser's Multica token is only multica-init's and your door's,
+# and the agents' door strips the header.
+assert 'href="/sign-in"' in home and 'fetch("/signed-in"' in home and 'href="/sign-out"' in home
+assert "http://multica.northworld.internal/northworld/issues" in home
+fj = svc["forgejo"]["environment"]
+assert fj["FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION"] == "true"
+assert fj["FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API"] == "false"
+assert fj["FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION"] == "false"
+browser = sorted(n for n, s in svc.items() for v in s.get("volumes", []) if (v.get("volume") or {}).get("subpath") == "multica-browser")
+assert browser == ["front-door", "multica-init"], browser
+assert [v.get("read_only") for v in svc["front-door"]["volumes"] if (v.get("volume") or {}).get("subpath") == "multica-browser"] == [True]
+agent_door = open(os.path.join(d, "agent-door.Caddyfile")).read()
+assert re.search(r"git\.\{\$NW_DOMAIN\}:\{\$NW_PORT\} \{\s*request_header -X-Webauth-User", agent_door), "the agents' door must strip X-Webauth-User"
+assert "northworld_you" not in agent_door and "NW_YOU_KEY" not in agent_door
+assert "BROWSER_OUT" in init and "northworld-browser" in init
+print("ok: sign-in is wired: the home page offers it, Forgejo trusts the front door's header, the agents' door strips it")
 
 # No email: Multica gets no SMTP settings, there is no mailpit service or
 # volume, and the sign-in code is delivered through the secrets volume.
@@ -66,7 +85,6 @@ assert not [k for k in api_env if k.startswith("SMTP_")], api_env
 assert api_env["APP_ENV"] == "production", api_env
 assert "mailpit" not in svc, sorted(svc)
 assert "mailpit-data" not in c["volumes"], sorted(c["volumes"])
-init = open(os.path.join(d, "multica-init.py")).read()
 assert "mailpit" not in init and "MAILPIT_URL" not in init
 assert "signin-code" in init
 assert "inbox." not in open(os.path.join(d, "Caddyfile")).read()
@@ -110,6 +128,7 @@ case "\$*" in
   "compose config"*) exec "$real_docker" "\$@" ;;
   "compose run --rm --no-deps setup hosts") NW_DOMAIN=\${domain:-northworld.internal} sh "$tmp/setup.sh" hosts ;;
   "compose run --rm --no-deps setup show") echo "Northworld at http://\${domain:-northworld.internal}"; echo "If these names don't open, ..." ;;
+  "compose run --rm --no-deps setup signin-link") echo "http://\${domain:-northworld.internal}/sign-in?key=0123" ;;
   # A first start: \`up\` waits until multica-init has its sign-in code.
   "compose up -d") [ -f started ] || { i=0; until [ -f code ] || [ \$i -ge 50 ]; do sleep 0.1; i=\$((i + 1)); done; [ -f code ]; } && touch started ;;
   "compose logs --no-log-prefix --tail 1 multica-init") [ -f code ] || echo "multica-init: sign-in code for kaleb@example.com requested; it's in the backend's logs" ;;
@@ -140,6 +159,7 @@ printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse 
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
 grep -q "Northworld is ready" "$tmp/wizard.out"
 grep -q "handed multica-init the sign-in code" "$tmp/wizard.out"
+grep -q "Open the sign-in link" "$tmp/wizard.out"
 [ "$(stat -c %a "$tmp/wizard/.env" 2>/dev/null || stat -f %Lp "$tmp/wizard/.env")" = 600 ]
 grep -q '^# --- You' "$tmp/wizard/.env"
 [ "$(grep -c '^127.0.0.1 .*northworld.internal$' "$tmp/hosts")" = 5 ]
@@ -165,6 +185,111 @@ if wizard --yes > "$tmp/wizard.out" 2>&1; then echo "FAIL: --yes started without
 grep -q "No model key" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no model key, but no 'No model key'"; exit 1; }
 echo "ok: the install wizard writes .env and the hosts file, hands over the sign-in code, re-runs without changes, and refuses bad settings"
 
+# Signing you in, for real: both doors run on spare ports in front of stand-ins
+# that echo the headers they get. Only a browser with the northworld_you
+# cookie is signed in, the cookie is handed out only for the key or your
+# password, and nobody else can name a Forgejo user, on either door.
+signin_check() {
+  local fd=18471 ad=18472 key pw pids=()
+  mkdir -p "$tmp/doors"
+  cat > "$tmp/doors/echo.py" <<'EOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def reply(self):
+        body = json.dumps({"to": sys.argv[2], "headers": {k.lower(): v for k, v in self.headers.items()}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+    do_GET = do_POST = reply
+    def log_message(self, *a): pass
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+EOF
+  for s in forgejo:18473 rookery:18474 multica-api:18475 multica-web:18476 mlflow:18477; do
+    python3 -I "$tmp/doors/echo.py" "${s#*:}" "${s%%:*}" & pids+=($!)
+  done
+  echo mul_browser > "$tmp/doors/browser-token"
+  for f in Caddyfile agent-door.Caddyfile; do
+    sed -e 's/forgejo:3000/127.0.0.1:18473/; s/rookery:8000/127.0.0.1:18474/g; s/multica-api:8080/127.0.0.1:18475/g' \
+        -e 's/multica-web:3000/127.0.0.1:18476/; s/mlflow:5000/127.0.0.1:18477/; s/forgejo:2222/127.0.0.1:18478/' \
+        -e 's/:2222 {/:18479 {/' -e "s#/run/northworld/multica-browser/token#$tmp/doors/browser-token#" \
+        "$tmp/$f" > "$tmp/doors/$f"
+  done
+  (set -a; . "$tmp/secrets/caddy/caddy.env"; NW_PORT=$fd; exec caddy run --config "$tmp/doors/Caddyfile" --adapter caddyfile) \
+    > "$tmp/doors/front.log" 2>&1 & pids+=($!)
+  (NW_PORT=$ad exec caddy run --config "$tmp/doors/agent-door.Caddyfile" --adapter caddyfile) > "$tmp/doors/agent.log" 2>&1 & pids+=($!)
+  # shellcheck disable=SC2064
+  trap "kill ${pids[*]} 2>/dev/null; rm -rf '$tmp'" EXIT
+  for _ in $(seq 50); do
+    curl -s -o /dev/null "http://127.0.0.1:$fd/signed-in" && curl -s -o /dev/null "http://127.0.0.1:$ad/" && break
+    sleep 0.2
+  done
+  key=$(sed -n "s/^NW_YOU_KEY='\(.*\)'$/\1/p" "$tmp/secrets/caddy/caddy.env")
+  pw=$(cat "$tmp/secrets/setup/admin_password")
+  [ "${#key}" -ge 32 ] || { echo "FAIL: no NW_YOU_KEY for the front door"; exit 1; }
+  python3 - "$fd" "$ad" "$key" "$pw" "$(sed -n "s/^NW_ROOKERY_TOKEN='\(.*\)'$/\1/p" "$tmp/secrets/caddy/caddy.env")" <<'EOF'
+import base64, json, sys, urllib.error, urllib.request
+fd, ad, key, pw, rookery = sys.argv[1:]
+you = f"northworld_you={key}"
+
+class Keep(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a): return None
+op = urllib.request.build_opener(Keep)
+
+def get(port, host, path="/", **headers):
+    headers = {k.replace("_", "-"): v for k, v in headers.items()}
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Host": host, **headers})
+    try:
+        r = op.open(req, timeout=5)
+    except urllib.error.HTTPError as e:
+        r = e
+    body = r.read()
+    return r.status, r.headers, (json.loads(body) if r.headers.get("Content-Type") == "application/json" else body)
+
+def sent(port, host, path="/", **headers):
+    status, _, body = get(port, host, path, **headers)
+    assert status == 200, (host, path, status, body)
+    return body["headers"]
+
+git, mul, rk, ml = (f"{n}.northworld.internal" for n in ("git", "multica", "rookery", "mlflow"))
+# Not you: nothing is added, and nobody can name a Forgejo user.
+for h in ({}, {"Cookie": "northworld_you=nope"}, {"Cookie": "northworld_you="}):
+    assert "x-webauth-user" not in sent(fd, git, X_WEBAUTH_USER="owner", **h), h
+    assert sent(fd, rk, Authorization="Bearer theirs", **h).get("authorization") == "Bearer theirs", h
+    assert "authorization" not in sent(fd, mul, "/api/me", **h), h
+    assert get(fd, ml, **h)[0] == 401, h
+assert "x-webauth-user" not in sent(ad, git, X_WEBAUTH_USER="owner", Cookie=you), "the agents' door must strip it"
+assert "authorization" not in sent(ad, mul, "/api/me", Cookie=you), "the agents' door never signs anyone in"
+# You: signed in everywhere.
+assert sent(fd, git, X_WEBAUTH_USER="someone-else", Cookie="a=b; " + you)["x-webauth-user"] == "owner"
+assert sent(fd, rk, "/ui/", Cookie=you)["authorization"] == f"Bearer {rookery}"
+assert sent(fd, mul, "/api/me", Cookie=you)["authorization"] == "Bearer mul_browser"
+ws = sent(fd, mul, "/ws?workspace_slug=northworld", Cookie=you + "; multica_csrf=x")
+assert ws["cookie"] == "multica_auth=mul_browser", ws
+assert sent(fd, mul, "/ws", Cookie="multica_auth=theirs")["cookie"] == "multica_auth=theirs"
+assert "authorization" not in sent(fd, ml, Cookie=you)
+# The cookie: only for the key or your password, never with a 401.
+def cookie(path, **headers):
+    status, h, _ = get(fd, "northworld.internal", path, **headers)
+    return status, h.get("Set-Cookie") or "", h.get("Location")
+basic = lambda p: "Basic " + base64.b64encode(f"owner:{p}".encode()).decode()
+for status, c, loc in (cookie(f"/sign-in?key={key}"), cookie("/sign-in", Authorization=basic(pw))):
+    assert (status, loc) == (303, "/") and c.startswith(you + ";") and "SameSite=Strict" in c and "HttpOnly" in c, (status, c, loc)
+for path, h in (("/sign-in", {}), ("/sign-in?key=nope", {}), ("/sign-in?key=", {}),
+                ("/sign-in", {"Authorization": basic("wrong")})):
+    status, c, _ = cookie(path, **h)
+    assert status == 401 and key not in c, (path, h, status, c)
+status, c, loc = cookie("/sign-out", Cookie=you)
+assert (status, loc) == (303, "/") and c.startswith("northworld_you=;") and "Max-Age=0" in c, (status, c)
+assert get(fd, "northworld.internal", "/signed-in")[2] == {"signed_in": False}
+assert get(fd, "northworld.internal", "/signed-in", Cookie=you)[2] == {"signed_in": True}
+assert "authorization" not in sent(fd, "northworld.internal", "/heartbeat", Cookie=you)
+EOF
+  kill "${pids[@]}" 2>/dev/null || true
+  echo "ok: the front door signs in only the browser with your cookie, which it sets only for your key or password; the agents' door never does"
+}
+
 if command -v caddy >/dev/null; then
   mkdir "$tmp/secrets"
   export NW_SECRETS_DIR=$tmp/secrets NW_USER=owner NW_EMAIL=owner@northworld.internal NW_ORG=northworld \
@@ -175,6 +300,10 @@ if command -v caddy >/dev/null; then
   grep -q "NW_PASSWORD_FROM_ENV='yes'" "$tmp/secrets/forgejo/admin.env"
   if NW_PASSWORD=short sh "$tmp/setup.sh" init 2>/dev/null; then echo "FAIL: short password accepted"; exit 1; fi
   if NW_ORG=owner sh "$tmp/setup.sh" init 2>/dev/null; then echo "FAIL: user and org may not share a name"; exit 1; fi
+  grep -q "^NW_YOU_KEY='[0-9a-f]\{64\}'$" "$tmp/secrets/caddy/caddy.env"
+  [ -d "$tmp/secrets/multica-browser" ]
+  sh "$tmp/setup.sh" signin-link | grep -q "^http://northworld.internal/sign-in?key=[0-9a-f]\{64\}$"
+  sh "$tmp/setup.sh" show | grep -q "/sign-in?key="
   for f in caddy/caddy.env forgejo/secret_key forgejo/admin.env postgres/password multica/multica.env \
            mlflow/mlflow.env wuji/wuji.env rookery/rookery.env agents-init/rookery.env; do
     [ -s "$tmp/secrets/$f" ] || { echo "FAIL: setup did not write $f"; exit 1; }
@@ -191,6 +320,7 @@ if command -v caddy >/dev/null; then
         caddy validate --config "$tmp/$f" --adapter caddyfile >/dev/null 2>&1) || { echo "FAIL: $f"; exit 1; }
     done
     echo "ok: both Caddyfiles are valid"
+    signin_check
   else
     echo "skip: caddy on PATH lacks caddy-l4; Caddyfiles not validated"
   fi

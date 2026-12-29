@@ -587,14 +587,18 @@ settings_step() {
 }
 
 finish() {
-  local first=${AGENTS%%,*} display
+  local first=${AGENTS%%,*} display link
   display=$(printf '%s' "${first:0:1}" | tr '[:lower:]' '[:upper:]')${first:1}
   docker compose run --rm --no-deps setup show | sed '/^If these names/d'
+  link=$(docker compose run --rm --no-deps setup signin-link 2>/dev/null || true)
   say "${B}Next${N}"
-  say "  1. Forgejo (http://git.$DOMAIN$SUFFIX): sign in as $USER_NAME, create a repository in $ORG, and push to it:"
+  say "  0. Open the sign-in link above once in your browser (or Sign in on the home page, with your"
+  say "     password). From then on the home page's links open Forgejo, Multica, the Rookery and MLflow"
+  say "     signed in as you."
+  say "  1. Forgejo (http://git.$DOMAIN$SUFFIX, where you are $USER_NAME): create a repository in $ORG, and push to it:"
   say "       git push http://git.$DOMAIN$SUFFIX/$ORG/<repo>.git main"
-  say "  2. Multica (http://multica.$DOMAIN$SUFFIX): sign in with $EMAIL. Ask for a code on the login page,"
-  say "     then \`just show\` prints it (or: docker compose logs multica-api | grep 'Verification code')."
+  say "  2. Multica (http://multica.$DOMAIN$SUFFIX): open the Northworld workspace. Not signed in? Use $EMAIL,"
+  say "     ask for a code on the login page, then \`just show\` prints it."
   if [ -n "$first" ]; then
     say "  3. Write an issue that names the repository's URL, and assign it to $display."
     say "     The pull request appears in Forgejo for you to review and merge."
@@ -603,8 +607,9 @@ finish() {
   fi
   say ""
   say "  Change a setting: ./install.sh again. Day to day: just (README.md, \"Day to day\")."
-  if [ "$YES" = 0 ] && [ -t 0 ] && yesno "Open http://$DOMAIN$SUFFIX now?" y; then
-    open_browser "http://$DOMAIN$SUFFIX/" || say "  Open http://$DOMAIN$SUFFIX in your browser."
+  # The sign-in link signs this browser in, then lands on the home page.
+  if [ "$YES" = 0 ] && [ -t 0 ] && yesno "Open http://$DOMAIN$SUFFIX now, signed in?" y; then
+    open_browser "${link:-http://$DOMAIN$SUFFIX/}" || say "  Open ${link:-http://$DOMAIN$SUFFIX} in your browser."
   fi
 }
 

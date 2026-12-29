@@ -33,7 +33,7 @@ git clone https://git.lab.kpom.one/kpom/northworld.git && cd northworld
 5. **Checks the front door** answers, by address and by name.
 6. **Waits for the starting agents.** The Rookery builds the agent image, then creates each agent in `NORTHWORLD_AGENTS`. For each agent, that means its container, its Forgejo user in the `agents` team, and a Multica agent of the same name. It uses Claude Code with `praxis-claude-sonnet`, or OpenCode with `wuji/praxis-xl` if there's no Claude login. Ctrl-C stops the waiting, not Northworld.
 
-At the end it prints every address and your login, with what to do next. It also offers to open `http://northworld.internal`.
+At the end it prints every address and your login, with what to do next. It also offers to open `http://northworld.internal`, signed in (see [Sign in once](#sign-in-once)).
 
 **Running it again is safe.** It starts from your current `.env`, and setup leaves alone anything that already exists. Run it again to change a setting, or to carry on after fixing a problem. A few settings can't be changed after the first start (see [Day to day](#day-to-day)), and it warns before changing those.
 
@@ -57,12 +57,13 @@ docker compose run --rm --no-deps setup show
 
 ## Use it
 
+0. **Sign in once** in your browser: the wizard does it for you, or see [below](#sign-in-once). After that every link on the home page opens signed in.
 1. **Forgejo** (`http://git.northworld.internal`): create a repository in the **northworld** organisation and push to it:
    ```sh
    git push http://git.northworld.internal/northworld/myrepo.git main
    ```
    Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
-2. **Multica** (`http://multica.northworld.internal`): sign in with your email. The one-time code is in the backend's logs: `just show` prints the newest one with its time (each lasts 10 minutes; ask for a fresh one on the login page, then `just show` again). Inviting someone to the workspace works the same way: their invitation link appears in `docker compose logs multica-api`. Write an issue that names the repository's URL and assign it to Richard.
+2. **Multica** (`http://multica.northworld.internal`): open the **Northworld** workspace. Not signed in (another browser)? Sign in with your email. The one-time code is in the backend's logs: `just show` prints the newest one with its time (each lasts 10 minutes; ask for a fresh one on the login page, then `just show` again). Inviting someone to the workspace works the same way: their invitation link appears in `docker compose logs multica-api`. Write an issue that names the repository's URL and assign it to Richard.
 3. The agent's pull request appears in Forgejo. Review it and merge.
 
 The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` lead to the same services as in your browser.
@@ -72,10 +73,25 @@ The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` l
 | | Address | Login |
 |---|---|---|
 | Home | `http://northworld.internal` | none |
-| Multica | `http://multica.northworld.internal` | your email; the code: `just show` |
-| Forgejo | `http://git.northworld.internal`; SSH: `ssh://git@git.northworld.internal:80/…` | you |
-| Rookery | `http://rookery.northworld.internal` | the Rookery token (`just show`) |
-| MLflow | `http://mlflow.northworld.internal` | you |
+| Multica | `http://multica.northworld.internal` | signed in; else your email, and the code: `just show` |
+| Forgejo | `http://git.northworld.internal`; SSH: `ssh://git@git.northworld.internal:80/…` | signed in; else you |
+| Rookery | `http://rookery.northworld.internal` | signed in; else the Rookery token (`just show`) |
+| MLflow | `http://mlflow.northworld.internal` | signed in; else you |
+
+"Signed in" means a browser that has signed in once on the home page:
+
+### Sign in once
+
+Open the sign-in link `just show` prints (`http://northworld.internal/sign-in?key=…`; the wizard opens it for you), or press **Sign in** on the home page and give your username and password. Either way the front door gives this browser a cookie, `northworld_you`, and from then on it signs you in to Forgejo, Multica, the Rookery and MLflow on each request: no login pages, no codes. It lasts a year, per browser. **Sign out** on the home page removes it (Forgejo and Multica keep their own session for a while; sign out there too if you need to).
+
+How the front door does it, for requests that carry the cookie only:
+
+- **Forgejo:** names you in `X-WEBAUTH-USER` (Forgejo's reverse-proxy sign-in, for its web pages; the API still needs a token). For every other request both doors remove that header, so nobody else can name a user.
+- **Multica:** sends your browser's own Multica token, which `multica-init` mints next to the agents' one and only the front door reads.
+- **The Rookery:** sends its token (the Rookery's UI accepts the API's bearer token).
+- **MLflow:** skips the password prompt.
+
+Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and its subdomains.
 
 Everything is on port 80, bound to `127.0.0.1`. If port 80 is taken, set `NORTHWORLD_PORT` (e.g. `8080`); every address then carries that port. Rootless Docker on Linux can't open port 80 until you allow it once: `echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/90-northworld.conf && sudo sysctl --system`.
 
@@ -97,17 +113,20 @@ What each part can reach:
   
   They can't reach the Rookery, MLflow or the home page: nothing on their network answers for those. They can't read the sign-in codes either: with no email, those are printed to `multica-api`'s logs, which only the host can read. Agents do share that one network with each other, as in the guide, and nothing listens inside an agent unless the agent starts it.
 - **Your front door** is the only thing on the published port. It is never on the agents' network.
+- **Signing you in** depends on one thing only: the `northworld_you` cookie. The front door hands it out for your password or the sign-in link, and its key is in the front door's share of the secrets alone, so an agent can't get it: not from the home page, the heartbeat or any log. It is `SameSite=Strict` and `HttpOnly`, so a website you visit can't send it along to act as you, and a page can't read it. The agents' door never signs anyone in, and it strips `X-WEBAUTH-USER`.
 - **The Rookery** is the only container with the Docker socket and the Forgejo admin token. Its page asks for its own token. One exception: its `/heartbeat` — service and agent states and capacity, nothing sensitive — answers without the token, and your front door proxies it to the home page. It is not on the agents' network, so no agent can read it.
 - **Secrets.** Each service mounts only its own share of the `secrets` volume:
 
   | Secret | Held by |
   |---|---|
   | Your password | Forgejo, to set it; the front door keeps only a bcrypt hash |
-  | Rookery token | Rookery, and agents-init, to create the starting agents |
+  | Sign-in key (the `northworld_you` cookie) | the front door |
+  | Rookery token | Rookery; agents-init, to create the starting agents; the front door, to sign you in |
   | wuji admin token | Rookery and wuji |
   | Forgejo admin token (`write:admin`, `read:user`) | Rookery |
   | Forgejo team token (`write:organization`, `read:user`) | agents-init, to add agents to the team |
   | Multica token | Rookery and every agent (agents-init uses it too) |
+  | Your browser's Multica token | multica-init, which mints it, and the front door |
   | Multica keys, database password | Multica (Postgres has only its password) |
   | MLflow's key-encryption passphrase | MLflow |
   | Model keys | your `.env`, then MLflow (Ollama) and the Rookery (the Claude login) |
@@ -115,6 +134,7 @@ What each part can reach:
 **What this doesn't protect against:**
 - On Docker Desktop, every container shares one Linux VM, so the VM is the outer wall. On Linux, rootless Docker makes root inside an agent an unprivileged user on the host.
 - Anyone who can run `docker` on this machine can read every secret.
+- Anyone who uses your browser, signed in, is you everywhere. Sign out on the home page to stop that.
 - The Claude login is shared by every agent.
 - Agents can reach the internet, by design. Anything an agent holds can leave that way. The agent holds only its own revocable tokens, the shared Multica token and the Claude login.
 
@@ -125,7 +145,7 @@ What each part can reach:
 | `just install` | `./install.sh` | the wizard: check, settings, names, start, Multica sign-in, agents. Again to change a setting |
 | `just up` | `docker compose up -d` | start, or apply changes to `.env` (new agents included) |
 | `just bootstrap` | `logs`, `run --rm --no-deps setup signin-code <code>` | hand multica-init the newest sign-in code (the wizard does this for you) |
-| `just show` | `setup show`; `logs -t multica-api \| grep Verification` | addresses, your login, and the newest sign-in code with its time |
+| `just show` | `setup show`; `logs -t multica-api \| grep Verification` | addresses, your login and sign-in link, and the newest Multica code with its time |
 | `just ps` | `docker compose ps -a` | what's running |
 | `just logs rookery` | `docker compose logs -f rookery` | a service's logs (an agent's: `docker logs agenthost-richard`) |
 | `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | everything at its latest version |
@@ -145,6 +165,7 @@ What each part can reach:
 - agents share their network with only their door and wuji;
 - the Docker socket and the names are where this README says;
 - the home page's heartbeat is wired: the page reads `/heartbeat`, and the front door proxies it to the Rookery;
+- signing you in is wired: Forgejo trusts the header, the browser's Multica token is only multica-init's and the front door's, and the agents' door strips the header. With a `caddy` that has caddy-l4, both doors also run in front of stand-ins: only a request with your cookie is signed in, the cookie is given only for the key or your password (never with a `401`), and the agents' door never signs anyone in;
 - the embedded scripts and `install.sh` lint and run;
 - the wizard runs end to end against a stand-in for Docker. It writes `.env` and the hosts entries from the answers it's given, and hands `multica-init` its sign-in code while `up` waits. A second run with `--yes` changes nothing, and a missing model key is refused.
 
