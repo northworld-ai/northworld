@@ -34,7 +34,9 @@ c = json.load(open(os.path.join(d, "config.json")))
 sources = {"setup.sh": "bootstrap/setup.sh", "forgejo-init.sh": "bootstrap/forgejo-init.sh",
            "multica-init.py": "bootstrap/multica-init.py", "agents-init.py": "bootstrap/agents-init.py",
            "front-door.Caddyfile": "doors/front-door.Caddyfile", "agent-door.Caddyfile": "doors/agent-door.Caddyfile",
-           "index.html": "home/index.html"}
+           "index.html": "home/index.html", "northworld-tokens.css": "theme/northworld-tokens.css",
+           "forgejo-theme.css": "theme/forgejo-theme.css", "forgejo-logo.svg": "theme/forgejo-logo.svg",
+           "forgejo-favicon.svg": "theme/forgejo-favicon.svg"}
 mounted = {n: os.path.relpath(cfg.get("file", ""), os.getcwd()) for n, cfg in c["configs"].items()}
 assert mounted == sources, mounted
 read = lambda name: open(sources[name]).read()
@@ -65,6 +67,17 @@ mt = sorted(n for n, s in svc.items() for v in s.get("volumes", [])
             if (v.get("volume") or {}).get("subpath") == "multica-token")
 assert mt == ["agents-init", "multica-init", "rookery"], mt
 assert "NW_HAS_CLAUDE_LOGIN" not in svc["agents-init"]["environment"] or not svc["agents-init"]["environment"]["NW_HAS_CLAUDE_LOGIN"]
+# Add agent is one operation, in the Rookery: it does the team and the Multica agent too, so it
+# holds the team token. agents-init calls the Rookery, and Multica only for the starter task.
+assert env["FORGEJO_TEAM"] == "northworld/agents" and env["MULTICA_WORKSPACE"] == "northworld", env
+def shares(name):
+    return sorted((v.get("volume") or {}).get("subpath") for v in svc[name].get("volumes", []) if v.get("source") == "secrets")
+assert shares("agents-init") == ["agents-init", "multica-token"], shares("agents-init")
+assert nets["agents-init"] == {"rookery", "multica"}, nets["agents-init"]
+assert sorted(svc["agents-init"]["environment"]) == ["NW_AGENTS", "NW_GIT_URL", "NW_ORG", "NW_WORKSPACE_SLUG"]
+team = sorted(n for n in svc if "forgejo-team" in shares(n))
+assert team == ["forgejo-init", "rookery"], team
+assert [v.get("read_only") for v in svc["rookery"]["volumes"] if (v.get("volume") or {}).get("subpath") == "forgejo-team"] == [True]
 home = read("index.html")
 init = read("multica-init.py")
 # The home page is a Caddy template; the front door hands it every value it shows.
@@ -80,6 +93,25 @@ assert re.search(r"root \* /srv/northworld\s+templates\s+file_server", caddy), "
 assert re.search(r"handle\s+/heartbeat\s*\{[^}]*reverse_proxy rookery:8000", caddy), "the front door must proxy /heartbeat to the Rookery"
 assert caddy.index("handle /heartbeat") < caddy.rindex("handle {"), "the heartbeat handle comes first"
 print("ok: the home page reads /heartbeat, which the front door proxies to the Rookery")
+
+# The Northworld look: one palette (theme/northworld-tokens.css) that the home
+# page links and Forgejo's theme imports, so nothing invents its own colours.
+tokens, theme = read("northworld-tokens.css"), read("forgejo-theme.css")
+defined = set(re.findall(r"(--nw-[\w-]+)\s*:", tokens))
+for name, text in (("the home page", home), ("Forgejo's theme", theme), ("the tokens", tokens)):
+    missing = set(re.findall(r"var\((--nw-[\w-]+)", text)) - defined
+    assert not missing, f"{name} uses palette variables that northworld-tokens.css doesn't define: {sorted(missing)}"
+assert '<link rel="stylesheet" href="/northworld-tokens.css">' in home, "the home page links the palette"
+assert "{{" not in tokens, "the palette is served as it is; the front door must not need to template it"
+assert '@import "./theme-forgejo-dark.css";' in theme and '@import "./northworld-tokens.css";' in theme
+css = "/var/lib/gitea/custom/public/assets"
+ui = svc["forgejo"]["environment"]
+assert ui["FORGEJO__ui__DEFAULT_THEME"] == "northworld" and ui["FORGEJO__ui__THEMES"].split(",")[0] == "northworld", ui
+forgejo_files = {f["target"]: f["source"] for f in svc["forgejo"]["configs"]}
+assert forgejo_files == {f"{css}/css/theme-northworld.css": "forgejo-theme.css", f"{css}/css/northworld-tokens.css": "northworld-tokens.css",
+                         f"{css}/img/logo.svg": "forgejo-logo.svg", f"{css}/img/favicon.svg": "forgejo-favicon.svg"}, forgejo_files
+assert {f["target"]: f["source"] for f in svc["front-door"]["configs"]}["/srv/northworld/northworld-tokens.css"] == "northworld-tokens.css"
+print("ok: the home page and Forgejo's theme share one palette, and compose.yaml installs the theme and makes it the default")
 
 # Signing you in: the home page offers it, Forgejo trusts its header (web pages
 # only), the browser's Multica token is only multica-init's and your door's,
@@ -130,6 +162,7 @@ assert (p["host_ip"], p["published"], p["target"]) == ("127.0.0.1", "2223", 2222
 fd_env = cc["front-door"]["environment"]
 assert (fd_env["NW_DOMAIN"], fd_env["NW_PORT_SUFFIX"], fd_env["NW_PORT"]) == ("nw.example.com", ":8080", "8080"), fd_env
 assert cc["rookery"]["environment"]["MULTICA_SERVER_URL"] == "http://multica.nw.example.com:8080"
+assert cc["rookery"]["environment"]["FORGEJO_TEAM"] == "northworld/agents"
 assert cc["forgejo"]["environment"]["FORGEJO__server__ROOT_URL"] == "http://git.nw.example.com:8080/"
 assert cc["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "2223"
 assert cc["agent-door"]["environment"]["NW_SSH_PORT"] == "2223"
@@ -149,7 +182,7 @@ echo "ok: the bootstrap scripts, install.sh (and the Justfile) lint"
 
 # agents-init runs outside Compose too: it checks its list before it needs any service.
 out=$(NW_ORG=northworld NW_AGENTS='' python3 -I bootstrap/agents-init.py)
-[ "$out" = "agents-init: NORTHWORLD_AGENTS is empty; nothing to create" ] || { echo "FAIL: agents-init, no agents: $out"; exit 1; }
+[ "$out" = "agents-init: NORTHWORLD_AGENTS is empty; nothing to add" ] || { echo "FAIL: agents-init, no agents: $out"; exit 1; }
 if out=$(NW_ORG=northworld NW_AGENTS='richard,Bad_Name!' python3 -I bootstrap/agents-init.py); then
   echo "FAIL: agents-init accepted a bad agent name"; exit 1
 fi
@@ -159,7 +192,7 @@ echo "ok: agents-init runs on its own and refuses bad agent names before it call
 # The wizard, end to end, against a stand-in for Docker: answers on stdin, the
 # names go to a scratch hosts file, and port 80 is taken by "another program".
 mkdir -p "$tmp/wizard" "$tmp/bin"
-cp -R install.sh compose.yaml .env.example bootstrap doors home "$tmp/wizard/"
+cp -R install.sh compose.yaml .env.example bootstrap doors home theme "$tmp/wizard/"
 real_docker=$(command -v docker)
 cat > "$tmp/bin/docker" <<EOF
 #!/bin/sh
@@ -215,7 +248,7 @@ trap "kill $ssh_pid 2>/dev/null; rm -rf '$tmp'" EXIT
 # is taken, 2223 is offered; the web port is refused, then $ssh_port), save,
 # add the names.
 printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse $b#1' \
-  sk-ant-oat01-test '' 'Richard, gilfoyle' '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
+  sk-ant-oat01-test '' 'Richard, gilfoyle=opencode' '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
 grep -q "another program already uses port 2222 (the git SSH port)" "$tmp/wizard.out"
@@ -238,7 +271,7 @@ s = json.load(open(sys.argv[1]))["services"]
 assert s["setup"]["environment"]["NW_USER"] == "kaleb", s["setup"]["environment"]
 assert s["setup"]["environment"]["NW_PASSWORD"].replace("$$", "$") == "correct horse $b#1"
 assert s["rookery"]["environment"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test"
-assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard,gilfoyle"
+assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard=claude:claude-sonnet-5-5,gilfoyle=opencode:wuji/glm-5.3"
 assert s["agents-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["front-door"]["ports"][0]["published"] == "8080"
 assert s["forgejo"]["ports"][0]["published"] == "18522"
