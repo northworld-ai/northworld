@@ -182,7 +182,7 @@ services:
       FORGEJO__webhook__ALLOWED_HOST_LIST: private
       # Your front door signs you in by naming you in X-WEBAUTH-USER (web pages
       # only, never the API). Both doors remove that header from everything
-      # else, and only they, forgejo-init and agents-init can reach Forgejo.
+      # else, and only they and forgejo-init can reach Forgejo.
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION: "true"
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API: "false"
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: "false"
@@ -375,6 +375,12 @@ services:
       # need no change when NORTHWORLD_SSH_PORT does. ssh:// URLs copied from
       # Forgejo carry NORTHWORLD_SSH_PORT, which the door serves too.
       FORGEJO_SSH_PORT: "2222"
+      # Add agent is one operation: the container, its Forgejo user in this team
+      # (FORGEJO_TEAM_TOKEN, from forgejo-init), and its registration in Multica:
+      # the assignable Multica agent, in this workspace, with the harness and
+      # model it was added with. Repair redoes any step that is missing.
+      FORGEJO_TEAM: ${NORTHWORLD_ORG:-northworld}/agents
+      MULTICA_WORKSPACE: northworld
       WUJI_URL: http://wuji:8080
       # Whose containers the heartbeat reports on the home page: this compose project.
       AGENTHOST_HEARTBEAT_STACK: northworld
@@ -391,8 +397,10 @@ services:
       - rookery-data:/data
       - {type: volume, source: secrets, target: /run/northworld/rookery, read_only: true, volume: {subpath: rookery}}
       - {type: volume, source: secrets, target: /run/northworld/forgejo-token, read_only: true, volume: {subpath: forgejo-token}}
+      - {type: volume, source: secrets, target: /run/northworld/forgejo-team, read_only: true, volume: {subpath: forgejo-team}}
       - {type: volume, source: secrets, target: /run/northworld/multica-token, read_only: true, volume: {subpath: multica-token}}
-    # `rookery` is shared with the front door only (its page, and Forgejo's API).
+    # `rookery` is shared with the front door (its page, and Forgejo's and
+    # Multica's APIs by their names) and agents-init.
     networks: [control, rookery]
 
   agents-init:
@@ -401,21 +409,20 @@ services:
     depends_on:
       rookery: {condition: service_started}
     command: [python, -I, /northworld/agents-init.py]
+    # The Rookery does every step of adding an agent. Multica only for the
+    # first agent's starter task.
     environment:
       NW_AGENTS: ${NORTHWORLD_AGENTS:-}
       NW_ORG: *org
       NW_WORKSPACE_SLUG: northworld
       NW_GIT_URL: *git-url
-      # Only whether the login is set, never its value: it picks Claude Code or OpenCode.
-      NW_HAS_CLAUDE_LOGIN: ${CLAUDE_CODE_OAUTH_TOKEN:+yes}
     configs:
       - source: agents-init.py
         target: /northworld/agents-init.py
     volumes:
       - {type: volume, source: secrets, target: /run/northworld/agents-init, read_only: true, volume: {subpath: agents-init}}
-      - {type: volume, source: secrets, target: /run/northworld/forgejo-team, read_only: true, volume: {subpath: forgejo-team}}
       - {type: volume, source: secrets, target: /run/northworld/multica-token, read_only: true, volume: {subpath: multica-token}}
-    networks: [rookery, forgejo, multica]
+    networks: [rookery, multica]
 
 networks:
   # Created here so wuji and the agents' door can join it; the Rookery attaches

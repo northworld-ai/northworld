@@ -157,11 +157,44 @@ valid_key() {
   case $1 in *[[:space:]\'\"]*) echo "no spaces or quotes; paste only the key"; return 1 ;; esac
 }
 
+# Starting agents: comma-separated NAME=HARNESS:MODEL. The harness runs its tasks in Multica;
+# the model is the provider's own name (wuji serves them all). Defaults, for a NAME alone:
+default_harness() { if [ -n "$1" ]; then echo claude; else echo opencode; fi; }  # $1: the Claude login
+default_model() {
+  case $1 in claude) echo claude-sonnet-5-5 ;; opencode) echo wuji/glm-5.3 ;; esac
+}
+
+# normalize_agents LIST CLAUDE_LOGIN: every entry as name=harness:model, the defaults filled in.
+normalize_agents() {
+  local item name rest harness model out=''
+  for item in $(printf '%s' "$1" | tr ',' ' '); do
+    name=${item%%=*} rest='' model=''
+    case $item in *=*) rest=${item#*=} ;; esac
+    harness=${rest%%:*}
+    case $rest in *:*) model=${rest#*:} ;; esac
+    name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
+    harness=$(printf '%s' "${harness:-$(default_harness "$2")}" | tr '[:upper:]' '[:lower:]')
+    [ -n "$model" ] || model=$(default_model "$harness")
+    out="$out${out:+,}$name=$harness:$model"
+  done
+  printf '%s' "$out"
+}
+
+# valid_agents LIST CLAUDE_LOGIN (LIST normalized)
 valid_agents() {
-  local n
-  for n in $(printf '%s' "$1" | tr ',' ' '); do
-    printf '%s' "$n" | grep -Eq '^[a-z0-9][a-z0-9-]{0,30}$' ||
-      { echo "'$n': agent names are lowercase letters, digits and '-' (up to 31)"; return 1; }
+  local item name rest harness model
+  for item in $(printf '%s' "$1" | tr ',' ' '); do
+    name=${item%%=*} rest=${item#*=}
+    harness=${rest%%:*} model=${rest#*:}
+    printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,30}$' ||
+      { echo "'$name': agent names are lowercase letters, digits and '-' (up to 31)"; return 1; }
+    case $harness in
+      claude) [ -n "$2" ] || { echo "'$name': Claude Code needs the Claude Code login above (or use $name=opencode)"; return 1; } ;;
+      opencode) ;;
+      *) echo "'$name': the harness is claude or opencode, not '$harness'"; return 1 ;;
+    esac
+    printf '%s' "$model" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$' ||
+      { echo "'$name': '$model' isn't a model name (e.g. claude-sonnet-5-5, wuji/glm-5.3)"; return 1; }
   done
 }
 
@@ -479,7 +512,8 @@ EOF
     fi
     case $state in
       exited) if [ "$code" = 0 ]; then ok "the starting agents are ready"; return 0; fi
-              bad "creating the starting agents failed"; diagnose; return 0 ;;
+              bad "setting up the starting agents failed: their pages in the Rookery show which step (Repair redoes it)"
+              diagnose; return 0 ;;
     esac
     if [ "$waited" -ge "$WAIT" ]; then
       warn "still working after $((WAIT / 60)) minutes; follow it with: just logs agents-init"
@@ -501,7 +535,7 @@ open_browser() {
 # --- The steps ---------------------------------------------------------------------------
 
 settings_step() {
-  local user email pw pw2 claude ollama agents domain port ssh_port def why runtime pwnote
+  local user email pw pw2 claude ollama agents domain port ssh_port def why pwnote
   ORG=$(setting NORTHWORLD_ORG northworld)
 
   say "  Enter keeps the value in [brackets]. Everything here ends up in .env, which only you can read."
@@ -567,15 +601,17 @@ settings_step() {
     [ "$YES" = 0 ] || die "No model key: set CLAUDE_CODE_OAUTH_TOKEN or OLLAMA_API_KEY in .env."
     hint "Northworld needs at least one of the two."
   done
-  if [ -n "$claude" ]; then runtime="Claude Code, model praxis-claude-sonnet"; else runtime="OpenCode, model wuji/praxis-xl"; fi
 
   say ""
-  say "  ${B}Agents${N} to create on the first start (more later, here or in the Rookery). 'none' for none."
+  say "  ${B}Agents${N} to add on the first start (more later, here or in the Rookery). 'none' for none."
+  hint "Each is name=harness:model. Harnesses: claude (Claude Code), opencode (OpenCode). Models by their own"
+  hint "names, e.g. claude-sonnet-5-5, claude-opus-5-5, wuji/glm-5.3. A name alone gets $(default_harness "$claude"):$(default_model "$(default_harness "$claude")")."
   while :; do
-    ask "Starting agents, comma-separated" "$(setting NORTHWORLD_AGENTS richard)"
-    agents=$(printf '%s' "$REPLY" | tr '[:upper:]' '[:lower:]' | tr -d ' ')
-    [ "$agents" != none ] || agents=''
-    why=$(valid_agents "$agents") && break
+    ask "Starting agents, comma-separated" "$(normalize_agents "$(setting NORTHWORLD_AGENTS richard)" "$claude")"
+    agents=$(printf '%s' "$REPLY" | tr -d ' ')
+    case $agents in none | NONE | None) agents='' ;; esac
+    agents=$(normalize_agents "$agents" "$claude")
+    why=$(valid_agents "$agents" "$claude") && break
     [ "$YES" = 0 ] || die "NORTHWORLD_AGENTS: $why"
     hint "$why"
   done
@@ -612,7 +648,7 @@ settings_step() {
   say "  ${B}Ready${N}:"
   say "    You        $user <$email>, password $pwnote"
   say "    Models     Claude Code login: $([ -n "$claude" ] && echo set || echo none); Ollama Cloud key: $([ -n "$ollama" ] && echo set || echo none)"
-  say "    Agents     ${agents:-none}${agents:+ ($runtime)}"
+  say "    Agents     $(printf '%s' "${agents:-none}" | sed 's/,/, /g')"
   say "    Northworld http://$domain$SUFFIX, git over SSH on port $ssh_port (127.0.0.1 only)"
   yesno "Save this to .env and start?" y || die "Nothing saved."
 
@@ -646,6 +682,7 @@ settings_step() {
 
 finish() {
   local first=${AGENTS%%,*} display link
+  first=${first%%=*}
   display=$(printf '%s' "${first:0:1}" | tr '[:lower:]' '[:upper:]')${first:1}
   docker compose run --rm --no-deps setup show | sed '/^If these names/d'
   link=$(docker compose run --rm --no-deps setup signin-link 2>/dev/null || true)
@@ -667,8 +704,11 @@ finish() {
   if [ -n "$first" ]; then
     say "  3. Write an issue that names the repository's URL, and assign it to $display."
     say "     The pull request appears in Forgejo for you to review and merge."
+    say "     More agents: Add agent in the Rookery (http://rookery.$DOMAIN$SUFFIX) does every step for you."
   else
-    say "  3. Create an agent in the Rookery (http://rookery.$DOMAIN$SUFFIX), then assign it an issue in Multica."
+    say "  3. Add an agent in the Rookery (http://rookery.$DOMAIN$SUFFIX): Add agent creates its container, puts it"
+    say "     in Forgejo's agents team and makes it a Multica agent of the same name. When its page says"
+    say "     \"Set up\", assign it an issue in Multica. A step failed? Fix the cause and press Repair there."
   fi
   say ""
   say "  Change a setting: ./install.sh again. Day to day: just (README.md, \"Day to day\")."
@@ -739,7 +779,7 @@ main() {
   ssh_step "$SSH_PORT"
 
   if [ -n "$AGENTS" ]; then
-    step "Waiting for the starting agents ($AGENTS)"
+    step "Waiting for the starting agents ($(printf '%s' "$AGENTS" | sed 's/=[^,]*//g; s/,/, /g'))"
     agents_step "$since"
   fi
 

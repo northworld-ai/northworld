@@ -1,24 +1,36 @@
 #!/usr/bin/env python3
-"""Create the starting agents listed in NORTHWORLD_AGENTS, on every side:
+"""Add the starting agents listed in NORTHWORLD_AGENTS, through the Rookery.
 
-  1. the Rookery: the agent's container, its own Forgejo user and wuji token;
-  2. Forgejo: that user joins the `agents` team, so it can work in every
-     repository of the Northworld organisation (and nowhere else);
-  3. Multica: an agent of the same name on the runtime the container registers.
+NORTHWORLD_AGENTS is comma-separated NAME=HARNESS:MODEL, e.g.
+richard=claude:claude-sonnet-5-5,gilfoyle=opencode:wuji/glm-5.3 (the wizard
+writes it so). The harness is what runs the agent's tasks in Multica, the model
+its provider's own name; either may be left out for the Rookery's default.
 
-The first agent also gets the starter task when it is created: an issue to fix
+Adding an agent is one operation in the Rookery, the same as its Add agent
+button. It does every step:
+
+  1. the agent's container, its own Forgejo user and its wuji token;
+  2. that user joins the `agents` team, so it can work in every repository of
+     the Northworld organisation (and nowhere else);
+  3. its registration in Multica: an agent of the same name, on the runtime its
+     container registers, with its harness and model.
+
+For an agent that already exists this asks the Rookery to Repair it, which
+redoes any step that is missing. Then it waits until each agent is set up,
+saying how each step went.
+
+The first agent also gets the starter task when this adds it: an issue to fix
 the typo in ORG/starter's README (forgejo-init creates that repository).
 
-Safe to re-run: anything that already exists is left as it is. Agents you
-remove from the list are not deleted; delete them in the Rookery and Multica.
+Safe to re-run. Agents you remove from the list are not deleted: delete them in
+the Rookery (and archive them in Multica).
 
 In Compose it runs as the agents-init service. To run it by hand, point it at
-the three services and at a directory holding the same token files
-(agents-init/rookery.env, forgejo-team/forgejo.env, multica-token/multica.env):
+the Rookery and Multica, and at a directory holding the same token files
+(agents-init/rookery.env, multica-token/multica.env):
 
-  NW_ORG=northworld NW_AGENTS=richard NW_RUN_DIR=./run \
-  NW_ROOKERY_URL=http://127.0.0.1:8000 NW_FORGEJO_API=http://127.0.0.1:3000/api/v1 \
-  MULTICA_API=http://127.0.0.1:8080 python3 bootstrap/agents-init.py
+  NW_ORG=northworld NW_AGENTS=richard NW_RUN_DIR=./run \\
+  NW_ROOKERY_URL=http://127.0.0.1:8000 MULTICA_API=http://127.0.0.1:8080 python3 bootstrap/agents-init.py
 """
 import json
 import os
@@ -29,14 +41,28 @@ import urllib.error
 import urllib.request
 
 ROOKERY = os.environ.get("NW_ROOKERY_URL", "http://rookery:8000").rstrip("/")
-FORGEJO = os.environ.get("NW_FORGEJO_API", "http://forgejo:3000/api/v1").rstrip("/")
 MULTICA = os.environ.get("MULTICA_API", "http://multica-api:8080").rstrip("/")
 RUN_DIR = os.environ.get("NW_RUN_DIR", "/run/northworld")
 ORG = os.environ["NW_ORG"]
 SLUG = os.environ.get("NW_WORKSPACE_SLUG", "northworld")
-CLAUDE = bool(os.environ.get("NW_HAS_CLAUDE_LOGIN"))
-NAMES = [n.strip().lower() for n in os.environ.get("NW_AGENTS", "").split(",") if n.strip()]
 GIT_URL = os.environ.get("NW_GIT_URL", "http://git.northworld.internal/").rstrip("/")
+WAIT = int(os.environ.get("NW_AGENTS_WAIT", "1200"))  # seconds, for every agent's setup to finish
+STEPS = {"rookery": "container and credentials", "forgejo_team": "Forgejo team",
+         "multica_agent": "Multica agent"}
+
+
+def entries(text):
+    """NAME=HARNESS:MODEL entries as (name, harness or None, model or None). Models may hold ':'."""
+    out = []
+    for item in (i.strip() for i in text.split(",")):
+        if item:
+            name, _, rest = item.partition("=")
+            harness, _, model = rest.partition(":")
+            out.append((name.strip().lower(), harness.strip().lower() or None, model.strip() or None))
+    return out
+
+
+AGENTS = entries(os.environ.get("NW_AGENTS", ""))
 
 
 def log(msg):
@@ -74,81 +100,132 @@ def call(method, url, body=None, headers=None, timeout=60):
     return json.loads(raw) if raw else None
 
 
-def items(found, key):
-    if isinstance(found, dict):
-        return found.get(key) or []
-    return found or []
+ROOKERY_AUTH = {}
 
 
-def until(what, fn, seconds):
+def rookery(method, path, body=None, timeout=60):
+    return call(method, ROOKERY + path, body, ROOKERY_AUTH, timeout)
+
+
+def rookery_up(seconds):
+    """The Rookery answers once it has built the agent image (minutes, on a first start)."""
     deadline = time.time() + seconds
     while True:
         try:
-            result = fn()
-            if result:
-                return result
+            return rookery("GET", "/agents")
         except (OSError, HTTPStatusError) as e:
             if time.time() > deadline:
-                raise RuntimeError(f"{what}: {e}") from None
-        if time.time() > deadline:
-            raise RuntimeError(f"{what}: not ready after {seconds}s")
+                raise RuntimeError(f"the Rookery: {e}") from None
         time.sleep(5)
 
 
-def main():
-    if not NAMES:
-        log("NORTHWORLD_AGENTS is empty; nothing to create")
-        return 0
-    bad = [n for n in NAMES if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", n)]
-    if bad:
-        raise RuntimeError(f"agent names must be lowercase letters, digits and '-': {bad}")
+def add(name, harness, model):
+    """Add the agent with its harness and model, or Repair it if the Rookery has it already. True if
+    this added it. A 502 means it was kept with its error, which its setup shows."""
+    try:
+        agent = rookery("GET", f"/agents/{name}")
+    except HTTPStatusError as e:
+        if e.status != 404:
+            raise
+        spec = {"name": name, **({"harness": harness} if harness else {}), **({"model": model} if model else {})}
+        log(f"{name}: adding it (Rookery), {harness or 'default harness'} with {model or 'its default model'}")
+        action, added = ("POST", "/agents", spec), True
+    else:
+        log(f"{name}: in the Rookery already; checking every step (Repair)")
+        had = (agent.get("harness"), agent.get("model"))
+        if (harness or had[0], model or had[1]) != had:
+            log(f"{name}: keeps the harness and model it was added with ({had[0]}, {had[1]}), not"
+                f" {harness}:{model}. Change its model on the agent in Multica")
+        action, added = ("POST", f"/agents/{name}/repair", None), False
+    try:
+        rookery(*action, timeout=600)
+    except HTTPStatusError as e:
+        if e.status != 502:
+            raise
+    return added
 
-    rookery = {"Authorization": "Bearer " + env_file(f"{RUN_DIR}/agents-init/rookery.env", "AGENTHOST_TOKEN")}
-    forgejo = {"Authorization": "token " + env_file(f"{RUN_DIR}/forgejo-team/forgejo.env", "FORGEJO_TEAM_TOKEN")}
+
+def settle(names):
+    """Wait until every agent is set up, logging each step as it changes. Returns the agents set up,
+    by name, and whether all of them are."""
+    seen, pending, ready, ok = {}, list(names), {}, True
+    deadline = time.time() + WAIT
+    while pending:
+        for name in list(pending):
+            agent = rookery("GET", f"/agents/{name}")
+            setup = agent.get("setup")
+            if setup is None:
+                log(f"{name}: this Rookery is older than agents-init; update it: just update")
+                pending.remove(name)
+                ok = False
+                continue
+            for s in setup["steps"]:
+                line = f"{s['state']}, {s['detail']}"
+                if seen.get((name, s["step"])) != line:
+                    seen[(name, s["step"])] = line
+                    log(f"{name}: {STEPS.get(s['step'], s['step'])}: {line}")
+            if setup["complete"]:
+                ready[name] = agent
+                log(f"{name}: ready. Assign {agent.get('multica_agent') or name} an issue in Multica")
+                pending.remove(name)
+            elif setup["failed"]:
+                log(f"{name}: not set up. Fix the cause above, then press Repair on its page in the Rookery"
+                    " (or run: just up)")
+                pending.remove(name)
+                ok = False
+        if pending and time.time() > deadline:
+            log(f"still not set up after {WAIT}s: {', '.join(pending)}. Their pages in the Rookery show"
+                " each step")
+            return ready, False
+        if pending:
+            time.sleep(5)
+    return ready, ok
+
+
+def starter_task(name, display):
+    """Give the agent the starter task: an issue, assigned to its Multica agent."""
     multica = {"Authorization": "Bearer " + env_file(f"{RUN_DIR}/multica-token/multica.env", "MULTICA_TOKEN"),
                "X-Workspace-Slug": SLUG}
+    found = call("GET", f"{MULTICA}/api/agents", headers=multica)
+    agents = (found.get("agents") or []) if isinstance(found, dict) else (found or [])
+    agent = next((a for a in agents if (a.get("name") or "").lower() == name), None)
+    if agent is None:
+        raise RuntimeError(f"no Multica agent {display} to give the starter task to")
+    starter = f"{GIT_URL}/{ORG}/starter"
+    call("POST", f"{MULTICA}/api/issues", headers=multica, body={
+        "title": "Fix the typo in the README", "status": "todo",
+        "description": f"Fix the typo in the README of {starter}, and open a pull request.",
+        "assignee_type": "agent", "assignee_id": agent["id"]})
+    log(f"{name}: starter task assigned; its pull request appears at {starter}/pulls")
 
-    # The Rookery answers once it has built the agent image (minutes, on a first start).
-    until("the Rookery", lambda: call("GET", f"{ROOKERY}/agents", headers=rookery) is not None, 1800)
-    team = next(t for t in call("GET", f"{FORGEJO}/orgs/{ORG}/teams", headers=forgejo) if t["name"] == "agents")
-    runtime, model = ("claude", "praxis-claude-sonnet") if CLAUDE else ("opencode", "wuji/praxis-xl")
 
-    for name in NAMES:
+def main():
+    if not AGENTS:
+        log("NORTHWORLD_AGENTS is empty; nothing to add")
+        return 0
+    bad = [n for n, _, _ in AGENTS if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", n)]
+    if bad:
+        raise RuntimeError(f"agent names must be lowercase letters, digits and '-': {bad}")
+    ROOKERY_AUTH["Authorization"] = "Bearer " + env_file(f"{RUN_DIR}/agents-init/rookery.env", "AGENTHOST_TOKEN")
+    rookery_up(1800)
+    tried, added, ok = [], set(), True
+    for name, harness, model in AGENTS:
         try:
-            agent = call("GET", f"{ROOKERY}/agents/{name}", headers=rookery)
-        except HTTPStatusError as e:
-            if e.status != 404:
-                raise
-            log(f"{name}: creating its container (Rookery)")
-            agent = call("POST", f"{ROOKERY}/agents", {"name": name}, headers=rookery, timeout=600)
-        user = agent.get("forgejo_user")
-        if user:
-            call("PUT", f"{FORGEJO}/teams/{team['id']}/members/{user}", headers=forgejo)
-            log(f"{name}: {user} can work in every repository of {ORG}")
-
-        display = name[:1].upper() + name[1:]
-        existing = items(call("GET", f"{MULTICA}/api/agents", headers=multica), "agents")
-        if any(a.get("name", "").lower() == name for a in existing):
-            continue
-
-        def registered():
-            for rt in items(call("GET", f"{MULTICA}/api/runtimes", headers=multica), "runtimes"):
-                if rt.get("daemon_id") == f"agenthost-{name}" and rt.get("provider") == runtime:
-                    return rt
-            return None
-
-        rt = until(f"{name}: its {runtime} runtime in Multica", registered, 900)
-        created = call("POST", f"{MULTICA}/api/agents", {"name": display, "runtime_id": rt["id"], "model": model},
-                       headers=multica)
-        log(f"{name}: created Multica agent {display} ({runtime}, {model})")
-        if name == NAMES[0]:
-            starter = f"{GIT_URL}/{ORG}/starter"
-            call("POST", f"{MULTICA}/api/issues", headers=multica, body={
-                "title": "Fix the typo in the README", "status": "todo",
-                "description": f"Fix the typo in the README of {starter}, and open a pull request.",
-                "assignee_type": "agent", "assignee_id": created["id"]})
-            log(f"{name}: starter task assigned; its pull request appears at {starter}/pulls")
-    return 0
+            if add(name, harness, model):
+                added.add(name)
+            tried.append(name)
+        except (OSError, HTTPStatusError) as e:
+            log(f"{name}: failed: {e}")
+            ok = False
+    ready, all_ready = settle(tried)
+    first = AGENTS[0][0]
+    if first in added and first in ready and ready[first].get("multica_agent"):
+        try:
+            starter_task(first, ready[first]["multica_agent"])
+        except (OSError, HTTPStatusError, RuntimeError) as e:
+            log(f"{first}: no starter task: {e}")
+            ok = False
+    return 0 if all_ready and ok else 1
 
 
 if __name__ == "__main__":

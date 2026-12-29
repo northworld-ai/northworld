@@ -5,7 +5,7 @@
 #   * the organisation the agents work in exists, with an `agents` team that
 #     can write to every repository in it, and nothing else,
 #   * the Rookery has an admin token (to create one Forgejo user per agent),
-#   * agents-init has a token to add those users to the team.
+#   * the Rookery has a second token, to add those users to the team.
 set -euo pipefail
 run=${NW_RUN_DIR:-/run/northworld}
 # shellcheck source=/dev/null
@@ -84,5 +84,5 @@ mint() {
 }
 # The Rookery: create agent users (write:admin) and look them up (read:user).
 mint "$run/forgejo-token/forgejo.env" FORGEJO_ADMIN_TOKEN write:admin,read:user
-# agents-init: add agent users to the agents team.
+# The Rookery: add agent users to the agents team (Add agent, step 2).
 mint "$run/forgejo-team/forgejo.env" FORGEJO_TEAM_TOKEN write:organization,read:user
