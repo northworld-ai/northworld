@@ -391,6 +391,7 @@ services:
       NW_AGENTS: ${NORTHWORLD_AGENTS:-}
       NW_ORG: *org
       NW_WORKSPACE_SLUG: northworld
+      NW_GIT_URL: *git-url
       # Only whether the login is set, never its value: it picks Claude Code or OpenCode.
       NW_HAS_CLAUDE_LOGIN: ${CLAUDE_CODE_OAUTH_TOKEN:+yes}
     configs:

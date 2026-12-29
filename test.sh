@@ -183,6 +183,7 @@ grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
 grep -q "Northworld is ready" "$tmp/wizard.out"
 grep -q "handed multica-init the sign-in code" "$tmp/wizard.out"
 grep -q "Open the sign-in link" "$tmp/wizard.out"
+grep -q "^       http://git.northworld.internal:8080/northworld/starter/pulls$" "$tmp/wizard.out"
 [ "$(stat -c %a "$tmp/wizard/.env" 2>/dev/null || stat -f %Lp "$tmp/wizard/.env")" = 600 ]
 grep -q '^# --- You' "$tmp/wizard/.env"
 [ "$(grep -c '^127.0.0.1 .*northworld.internal$' "$tmp/hosts")" = 5 ]
@@ -194,6 +195,7 @@ assert s["setup"]["environment"]["NW_USER"] == "kaleb", s["setup"]["environment"
 assert s["setup"]["environment"]["NW_PASSWORD"].replace("$$", "$") == "correct horse $b#1"
 assert s["rookery"]["environment"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test"
 assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard,gilfoyle"
+assert s["agents-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["front-door"]["ports"][0]["published"] == "8080"
 assert s["multica-api"]["environment"]["FRONTEND_ORIGIN"] == "http://multica.northworld.internal:8080"
 EOF
@@ -368,4 +370,54 @@ if command -v caddy >/dev/null; then
   fi
 else
   echo "skip: caddy not on PATH (setup.sh and the Caddyfiles not exercised)"
+fi
+
+# forgejo-init against a real Forgejo, when one is installed: your account, the
+# organisation, the tokens, and the starter task's repository: private, a typo
+# in its README, and a main that takes only pull requests you approve.
+if command -v forgejo >/dev/null; then
+  f=$tmp/fj
+  mkdir -p "$f/custom/conf" "$f/run/forgejo" "$f/run/forgejo-token" "$f/run/forgejo-team"
+  cat > "$f/custom/conf/app.ini" <<EOF
+WORK_PATH = $f
+[server]
+HTTP_ADDR = 127.0.0.1
+HTTP_PORT = 18480
+[database]
+DB_TYPE = sqlite3
+PATH = $f/forgejo.db
+[security]
+INSTALL_LOCK = true
+[log]
+LEVEL = Error
+EOF
+  echo "NW_ADMIN_PASSWORD='correct-horse'" > "$f/run/forgejo/admin.env"
+  export GITEA_WORK_DIR=$f
+  forgejo web > "$f/web.log" 2>&1 & fpid=$!
+  # shellcheck disable=SC2064
+  trap "kill $fpid 2>/dev/null; rm -rf '$tmp'" EXIT
+  for _ in $(seq 120); do curl -fsS -o /dev/null http://127.0.0.1:18480/api/v1/version 2>/dev/null && break; sleep 0.5; done
+  init() { NW_RUN_DIR=$f/run NW_FORGEJO_API=http://127.0.0.1:18480/api/v1 NW_USER=owner \
+             NW_EMAIL=owner@northworld.internal NW_ORG=northworld bash bootstrap/forgejo-init.sh > "$f/init.log" 2>&1 ||
+             { cat "$f/init.log"; echo "FAIL: forgejo-init"; exit 1; }; }
+  init
+  grep -q "created northworld/starter" "$f/init.log"
+  init
+  if grep -q created "$f/init.log"; then cat "$f/init.log"; echo "FAIL: forgejo-init created something again"; exit 1; fi
+  python3 - <<'EOF'
+import base64, json, urllib.request
+def get(path):
+    req = urllib.request.Request("http://127.0.0.1:18480/api/v1/repos/northworld/starter" + path,
+                                 headers={"Authorization": "Basic " + base64.b64encode(b"owner:correct-horse").decode()})
+    return urllib.request.urlopen(req, timeout=10).read().decode()
+assert json.loads(get(""))["private"]
+assert "reveiw" in get("/raw/README.md"), get("/raw/README.md")
+[rule] = json.loads(get("/branch_protections"))
+assert (rule["rule_name"], rule["enable_push"], rule["merge_whitelist_usernames"], rule["required_approvals"]) == ("main", False, ["owner"], 1), rule
+EOF
+  kill "$fpid"
+  unset GITEA_WORK_DIR
+  echo "ok: against a real Forgejo, forgejo-init creates the starter repository: private, a typo in its README, main protected"
+else
+  echo "skip: forgejo not on PATH (forgejo-init not run against a real Forgejo)"
 fi

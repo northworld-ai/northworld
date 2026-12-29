@@ -6,6 +6,9 @@
      repository of the Northworld organisation (and nowhere else);
   3. Multica: an agent of the same name on the runtime the container registers.
 
+The first agent also gets the starter task when it is created: an issue to fix
+the typo in ORG/starter's README (forgejo-init creates that repository).
+
 Safe to re-run: anything that already exists is left as it is. Agents you
 remove from the list are not deleted; delete them in the Rookery and Multica.
 
@@ -33,6 +36,7 @@ ORG = os.environ["NW_ORG"]
 SLUG = os.environ.get("NW_WORKSPACE_SLUG", "northworld")
 CLAUDE = bool(os.environ.get("NW_HAS_CLAUDE_LOGIN"))
 NAMES = [n.strip().lower() for n in os.environ.get("NW_AGENTS", "").split(",") if n.strip()]
+GIT_URL = os.environ.get("NW_GIT_URL", "http://git.northworld.internal/").rstrip("/")
 
 
 def log(msg):
@@ -134,9 +138,16 @@ def main():
             return None
 
         rt = until(f"{name}: its {runtime} runtime in Multica", registered, 900)
-        call("POST", f"{MULTICA}/api/agents", {"name": display, "runtime_id": rt["id"], "model": model},
-             headers=multica)
+        created = call("POST", f"{MULTICA}/api/agents", {"name": display, "runtime_id": rt["id"], "model": model},
+                       headers=multica)
         log(f"{name}: created Multica agent {display} ({runtime}, {model})")
+        if name == NAMES[0]:
+            starter = f"{GIT_URL}/{ORG}/starter"
+            call("POST", f"{MULTICA}/api/issues", headers=multica, body={
+                "title": "Fix the typo in the README", "status": "todo",
+                "description": f"Fix the typo in the README of {starter}, and open a pull request.",
+                "assignee_type": "agent", "assignee_id": created["id"]})
+            log(f"{name}: starter task assigned; its pull request appears at {starter}/pulls")
     return 0
 
 

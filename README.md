@@ -58,6 +58,7 @@ docker compose run --rm --no-deps setup show
 ## Use it
 
 0. **Sign in once** in your browser: the wizard does it for you, or see [below](#sign-in-once). After that every link on the home page opens signed in.
+   **First task:** a first start creates a private repository, `northworld/starter`, with a typo in its README and a protected `main`, and gives the first agent an issue to fix it. Its pull request appears at `http://git.northworld.internal/northworld/starter/pulls` a few minutes later. Approving and merging it exercises the board, a model, the agent's Git credentials and review, all at once.
 1. **Forgejo** (`http://git.northworld.internal`): create a repository in the **northworld** organisation and push to it:
    ```sh
    git push http://git.northworld.internal/northworld/myrepo.git main
