@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Browser UI for AgentHost, mounted at /ui.
 
 No JavaScript and no templates engine: every page is built below with html.escape.

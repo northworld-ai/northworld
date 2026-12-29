@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Adding an agent is one operation: container and credentials, Forgejo team, Multica agent.
 
 These tests need no Docker daemon: the container side is stubbed, and Forgejo and Multica are
@@ -269,7 +270,7 @@ def test_repair_redoes_what_went_missing(world):
 
 
 def test_existing_multica_agent_is_kept(world):
-    """An agent made by hand in Multica, or by an older agents-init, is recognised by name."""
+    """An agent made by hand in Multica, is recognised by name."""
     c, mu = world["client"], world["multica"]
     mu.agents.append({"id": "mine", "name": "Nw3", "runtime_id": "rt-elsewhere"})
     c.post("/agents", json={"name": "nw3", "cpus": 0.5, "memory_mb": 256}, headers=H)
@@ -369,7 +370,7 @@ def test_container_env_carries_only_the_agents_own_tokens(world):
     assert env["MULTICA_TOKEN"] == "mul_runtime_1" and env["MULTICA_SERVER_URL"] == "http://multica.example"
     assert "mul-token" not in env.values()
     assert env["AGENTHOST_NAME"] == "nw17" and env["FOO"] == "bar" and env["MY_SECRET"] == "s3cret"
-    # Without the account (an older agent, or Multica off): no Multica env at all.
+    # Without the account (Multica off): no Multica env at all.
     ah.state["nw17"]["multica"] = None
     assert not any(k.startswith("MULTICA_") for k in ah.container_env("nw17"))
 
@@ -435,16 +436,6 @@ def test_existing_multica_agent_with_another_model_is_kept(world):
     c.post("/agents", json={"name": "nw13", "cpus": 0.5, "memory_mb": 256}, headers=H)
     s = wait_step("nw13", "multica_agent", "done")
     assert "kept, with its own model claude-opus-5-5" in s["detail"] and mu.agents[0]["model"] == "claude-opus-5-5"
-
-
-def test_older_state_gets_a_harness(world, tmp_path, monkeypatch):
-    """Agents saved before harnesses: their old `model` field meant something else and is dropped."""
-    ah.STATE.write_text(json.dumps({"old": {"spec": {"name": "old", "env": {}, "cpus": 1, "memory_mb": 512,
-                                                     "model": "glm-4.6", "runtime": "opencode"},
-                                            "secrets": {}, "forgejo": None, "wuji": None, "last_error": None}}))
-    ah.load()
-    assert ah.state["old"]["spec"] == {"name": "old", "env": {}, "cpus": 1, "memory_mb": 512,
-                                       "harness": "claude", "model": "claude-sonnet-5-5"}
 
 
 def test_ui_add_with_harness(world):

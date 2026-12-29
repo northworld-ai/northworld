@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """AgentHost: provision and manage sandboxed Docker agent containers.
 
 Everything an auditor needs is in this file, images/ and .env:
@@ -206,16 +207,6 @@ class Spec(BaseModel):
 def load():
     if STATE.exists():
         state.update(json.loads(STATE.read_text()))
-    for a in state.values():  # drop fields of older versions (runtime, provider_url, model)
-        if "harness" not in a["spec"]:  # from before harnesses: its `model` was something else
-            a["spec"].pop("model", None)
-            a["spec"]["harness"] = default_harness()
-        a["spec"] = {k: v for k, v in a["spec"].items() if k in Spec.model_fields}
-        a["spec"]["model"] = a["spec"].get("model") or HARNESSES[a["spec"]["harness"]]["model"]
-        a.setdefault("forgejo", None)
-        a.setdefault("wuji", None)
-        a.setdefault("multica", None)
-        a.setdefault("setup", {})
 
 
 def default_harness() -> str:

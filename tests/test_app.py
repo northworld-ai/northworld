@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Integration tests against the local Docker daemon (uses the 'ahtest' prefix)."""
 import json
 import os
@@ -399,7 +400,7 @@ def test_wuji_spec_refused(bad):
 
 
 def test_wuji_spec_allowed():
-    ah.Spec(name="x", env={"ANTHROPIC_MODEL": "praxis-claude-opus"})
+    ah.Spec(name="x", env={"ANTHROPIC_MODEL": "claude-opus-5-5"})
 
 
 # --- Browser UI ---------------------------------------------------------------
@@ -570,7 +571,7 @@ def test_entrypoint_opencode_wuji_config(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     cfg = home / ".config" / "opencode" / "opencode.json"
-    listing = {"object": "list", "data": [{"id": "praxis-xl"}, {"id": "glm-5.3"}, {"id": "gpt-oss:20b"},
+    listing = {"object": "list", "data": [{"id": "fast"}, {"id": "glm-5.3"}, {"id": "gpt-oss:20b"},
                                           {"id": "bad name"}, {"id": 7}]}
     out = run_entrypoint(home, WUJI_URL="http://wuji:8080/", WUJI_TOKEN="wuji_tok",
                          FAKE_WUJI_MODELS=json.dumps(listing))
@@ -584,8 +585,8 @@ def test_entrypoint_opencode_wuji_config(tmp_path):
     p = c["provider"]["wuji"]
     assert p["options"]["baseURL"] == "{env:WUJI_URL}/gateway/openai/v1" and p["options"]["apiKey"] == "{env:WUJI_TOKEN}"
     assert p["options"]["headers"]["X-Multica-Agent"] == "{env:AGENTHOST_NAME}"
-    assert list(p["models"]) == ["praxis-xl", "glm-5.3", "gpt-oss:20b"]  # wuji's list, in its order
-    assert c["model"] == "wuji/praxis-xl" and "small_model" not in c
+    assert list(p["models"]) == ["fast", "glm-5.3", "gpt-oss:20b"]  # wuji's list, in its order
+    assert c["model"] == "wuji/fast" and "small_model" not in c
     # wuji unreachable on a later start: the list from before is kept
     before = cfg.read_text()
     assert "keeping OpenCode's model list" in run_entrypoint(home, WUJI_URL="http://wuji:8080", WUJI_TOKEN="wuji_tok")
