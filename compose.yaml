@@ -40,6 +40,8 @@
 #   doors/       front-door.Caddyfile (yours) and agent-door.Caddyfile (the
 #                agents'): what each door lets through
 #   home/        index.html, the home page the front door serves
+#   theme/       the Northworld look: northworld-tokens.css (the palette, shared
+#                by the home page and Forgejo's theme), the Forgejo theme and logo
 #
 # How it keeps the guide's rules (README.md, "How it stays safe"):
 #   * Nothing is reachable from any network: both ports are on 127.0.0.1.
@@ -125,6 +127,8 @@ services:
         target: /etc/caddy/Caddyfile
       - source: index.html
         target: /srv/northworld/index.html
+      - source: northworld-tokens.css
+        target: /srv/northworld/northworld-tokens.css
     volumes:
       - {type: volume, source: secrets, target: /run/northworld/caddy, read_only: true, volume: {subpath: caddy}}
       # Your browser's own Multica token (multica-init mints it), read per request.
@@ -187,6 +191,19 @@ services:
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API: "false"
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: "false"
       FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: "*"
+      # The Northworld look (theme/): Forgejo's own dark theme, repainted. It is
+      # the default for new accounts; the others stay in your appearance settings.
+      FORGEJO__ui__DEFAULT_THEME: northworld
+      FORGEJO__ui__THEMES: northworld,forgejo-auto,forgejo-light,forgejo-dark
+    configs:
+      - source: forgejo-theme.css
+        target: /var/lib/gitea/custom/public/assets/css/theme-northworld.css
+      - source: northworld-tokens.css
+        target: /var/lib/gitea/custom/public/assets/css/northworld-tokens.css
+      - source: forgejo-logo.svg
+        target: /var/lib/gitea/custom/public/assets/img/logo.svg
+      - source: forgejo-favicon.svg
+        target: /var/lib/gitea/custom/public/assets/img/favicon.svg
     ports:
       # Git over SSH, for you. Forgejo checks the key; no door is in between.
       - "${NORTHWORLD_BIND:-127.0.0.1}:${NORTHWORLD_SSH_PORT:-2222}:2222"
@@ -466,3 +483,11 @@ configs:
     file: ./doors/agent-door.Caddyfile
   index.html:
     file: ./home/index.html
+  northworld-tokens.css:
+    file: ./theme/northworld-tokens.css
+  forgejo-theme.css:
+    file: ./theme/forgejo-theme.css
+  forgejo-logo.svg:
+    file: ./theme/forgejo-logo.svg
+  forgejo-favicon.svg:
+    file: ./theme/forgejo-favicon.svg

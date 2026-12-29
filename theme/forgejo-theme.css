@@ -1,0 +1,217 @@
+/*
+  Forgejo, dressed as Northworld: black glass, brushed silver, light on the edges.
+
+  Compose mounts this file as /var/lib/gitea/custom/public/assets/css/theme-northworld.css
+  and turns it on with FORGEJO__ui__THEMES and FORGEJO__ui__DEFAULT_THEME. It
+  starts from Forgejo's own dark theme, so syntax colours, diffs, markup and
+  every widget are already right, and then changes the palette. Forgejo builds
+  all its greys from its --steel-* scale and its accent from --color-primary,
+  so moving those two re-colours nearly everything; the rules at the end only
+  add the metal (buttons, bars, plates).
+
+  The palette itself is northworld-tokens.css, shared with the home page.
+*/
+@import "./theme-forgejo-dark.css";
+@import "./northworld-tokens.css";
+
+:root {
+  /* Forgejo's scale of greys is Northworld's. */
+  --steel-900: var(--nw-gray-900);
+  --steel-850: var(--nw-gray-850);
+  --steel-800: var(--nw-gray-800);
+  --steel-750: var(--nw-gray-750);
+  --steel-700: var(--nw-gray-700);
+  --steel-650: var(--nw-gray-650);
+  --steel-600: var(--nw-gray-600);
+  --steel-550: var(--nw-gray-550);
+  --steel-500: var(--nw-gray-500);
+  --steel-450: var(--nw-gray-450);
+  --steel-400: var(--nw-gray-400);
+  --steel-350: var(--nw-gray-350);
+  --steel-300: var(--nw-gray-300);
+  --steel-250: var(--nw-gray-250);
+  --steel-200: var(--nw-gray-200);
+  --steel-150: var(--nw-gray-150);
+  --steel-100: var(--nw-gray-100);
+
+  /* The accent is silver. In a dark theme "dark-N" is lighter and "light-N" darker. */
+  --color-primary: var(--nw-gray-200);
+  --color-primary-contrast: #0d0f12;
+  --color-primary-dark-1: #cfd5dc;
+  --color-primary-dark-2: #d9dee4;
+  --color-primary-dark-3: #e3e7eb;
+  --color-primary-dark-4: #eceff2;
+  --color-primary-dark-5: #f2f4f6;
+  --color-primary-dark-6: #f6f8fa;
+  --color-primary-dark-7: #fafbfc;
+  --color-primary-light-1: #aeb6bf;
+  --color-primary-light-2: #99a1ab;
+  --color-primary-light-3: #7f8791;
+  --color-primary-light-4: #656d77;
+  --color-primary-light-5: #4d545c;
+  --color-primary-light-6: #3a4047;
+  --color-primary-light-7: #2b3036;
+  --color-primary-alpha-10: #c3cad21a;
+  --color-primary-alpha-20: #c3cad233;
+  --color-primary-alpha-30: #c3cad24c;
+  --color-primary-alpha-40: #c3cad266;
+  --color-primary-alpha-50: #c3cad280;
+  --color-primary-alpha-60: #c3cad299;
+  --color-primary-alpha-70: #c3cad2b2;
+  --color-primary-alpha-80: #c3cad2cc;
+  --color-primary-alpha-90: #c3cad2e6;
+  /* Silver brightens when you reach for it. */
+  --color-primary-hover: var(--color-primary-dark-3);
+  --color-primary-active: var(--color-primary-dark-5);
+
+  --color-secondary: var(--nw-gray-600);
+  --color-secondary-alpha-10: #262a301a;
+  --color-secondary-alpha-20: #262a3033;
+  --color-secondary-alpha-30: #262a304c;
+  --color-secondary-alpha-40: #262a3066;
+  --color-secondary-alpha-50: #262a3080;
+  --color-secondary-alpha-60: #262a3099;
+  --color-secondary-alpha-70: #262a30b2;
+  --color-secondary-alpha-80: #262a30cc;
+  --color-secondary-alpha-90: #262a30e6;
+
+  /* Surfaces: black page, graphite plates, wells cut into them. */
+  --color-body: var(--nw-bg);
+  --color-box-header: var(--nw-gray-700);
+  --color-box-body: var(--nw-gray-800);
+  --color-box-body-highlight: var(--nw-gray-700);
+  --color-footer: var(--nw-bg);
+  --color-nav-bg: var(--nw-gray-850);
+  --color-nav-hover-bg: var(--nw-gray-600);
+  --color-header-wrapper: var(--nw-gray-850);
+  --color-header-wrapper-transparent: #0a0b0d00;
+  --color-secondary-nav-bg: var(--nw-gray-800);
+  --color-menu: var(--nw-gray-750);
+  --color-card: var(--nw-gray-750);
+  --fancy-card-bg: var(--nw-gray-700);
+  --fancy-card-border: var(--nw-gray-550);
+  --color-hover: var(--nw-gray-650);
+  --color-active: var(--nw-gray-600);
+  --color-button: var(--nw-gray-650);
+  --color-timeline: var(--nw-gray-600);
+  --color-code-bg: var(--nw-gray-850);
+  --color-markup-code-block: var(--nw-gray-850);
+  --color-markup-code-inline: var(--nw-gray-700);
+  --color-editor-line-highlight: var(--nw-gray-700);
+  --color-input-background: var(--nw-gray-850);
+  --color-input-toggle-background: var(--nw-gray-700);
+  --color-input-border: var(--nw-gray-550);
+  --color-input-border-hover: var(--nw-gray-450);
+  --color-diff-inactive: var(--nw-gray-650);
+  --color-shadow: #000000a0;
+
+  /* Text. */
+  --color-text-dark: #fff;
+  --color-text: var(--nw-gray-150);
+  --color-text-light: var(--nw-gray-200);
+  --color-text-light-1: var(--nw-gray-200);
+  --color-text-light-2: var(--nw-gray-250);
+  --color-text-light-3: var(--nw-gray-300);
+  --color-input-text: var(--nw-gray-100);
+
+  /* Status lights borrow the home page's. */
+  --color-indicator-idle: var(--nw-ok);
+  --color-indicator-idle-20: #7fe0a81a;
+  --color-success-text: #aef0c2;
+  --color-warning-text: var(--nw-warn);
+  --color-error-text: #ffe3e0;
+  --color-info-bg: var(--nw-gray-700);
+  --color-info-border: var(--nw-gray-450);
+  --color-info-text: var(--nw-gray-100);
+}
+
+/* --- Page: black, with the sky and the faint grid of the home page ------------ */
+body {
+  background: var(--nw-sky), var(--nw-grid), var(--nw-bg);
+  background-repeat: no-repeat, repeat, repeat;
+}
+
+/* --- Top bar: a strip of dark metal with a lit lower edge --------------------- */
+#navbar {
+  background: linear-gradient(180deg, var(--nw-gray-750) 0%, var(--nw-gray-850) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), inset 0 -1px 0 rgba(0, 0, 0, .6), 0 1px 0 var(--nw-gray-550);
+}
+#navbar .item {
+  color: var(--nw-gray-200);
+}
+#navbar a.item:hover,
+#navbar .item:hover {
+  color: var(--nw-gray-100);
+}
+
+/* --- Plates: boxes and panels get the brushed top light ----------------------- */
+.ui.segment,
+.ui.attached.segment,
+.ui.card,
+.ui.cards > .card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 10px 28px rgba(0, 0, 0, .35);
+}
+.ui.top.attached.header,
+.ui.attached.header,
+.repository .ui.segment.sub-menu {
+  background-image: var(--nw-brush), linear-gradient(180deg, rgba(255, 255, 255, .045), transparent 70%);
+}
+
+/* --- Buttons: chrome for the one thing to press ------------------------------ */
+.ui.primary.button,
+.ui.primary.buttons .button,
+.ui.basic.primary.button.item {
+  border: 1px solid #d6dce2;
+  background: var(--nw-metal);
+  color: #0d0f12 !important;
+  font-weight: 600;
+  text-shadow: none;
+  box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(0, 0, 0, .5) !important;
+}
+.ui.primary.button:hover,
+.ui.primary.button:focus,
+.ui.primary.buttons .button:hover,
+.ui.primary.buttons .button:focus {
+  background: var(--nw-metal);
+  color: #0d0f12 !important;
+  filter: brightness(1.08);
+}
+.ui.primary.button:active,
+.ui.primary.buttons .button:active {
+  background: var(--nw-metal);
+  filter: brightness(.94);
+}
+/* --- Inputs: wells cut into the plate ---------------------------------------- */
+.ui.input input,
+.ui.form input:not([type]),
+.ui.form input[type="text"],
+.ui.form input[type="password"],
+.ui.form input[type="email"],
+.ui.form input[type="search"],
+.ui.form input[type="url"],
+.ui.form textarea,
+.ui.selection.dropdown {
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .8);
+}
+.ui.form input:focus,
+.ui.form textarea:focus,
+.ui.selection.dropdown:focus,
+.ui.selection.active.dropdown {
+  border-color: var(--nw-gray-250);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .8), 0 0 0 1px rgba(200, 210, 220, .25);
+}
+
+/* --- Links in prose stay distinguishable from text, now that both are silver -- */
+.markup a:not(.label):not(.ui):not(.anchor) {
+  text-decoration: underline;
+  text-decoration-color: var(--nw-gray-450);
+  text-underline-offset: 2px;
+}
+.markup a:not(.label):not(.ui):not(.anchor):hover {
+  text-decoration-color: currentcolor;
+}
+
+::selection {
+  background: var(--nw-silver);
+  color: var(--nw-bg);
+}

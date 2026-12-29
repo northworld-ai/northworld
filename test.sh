@@ -34,7 +34,9 @@ c = json.load(open(os.path.join(d, "config.json")))
 sources = {"setup.sh": "bootstrap/setup.sh", "forgejo-init.sh": "bootstrap/forgejo-init.sh",
            "multica-init.py": "bootstrap/multica-init.py", "agents-init.py": "bootstrap/agents-init.py",
            "front-door.Caddyfile": "doors/front-door.Caddyfile", "agent-door.Caddyfile": "doors/agent-door.Caddyfile",
-           "index.html": "home/index.html"}
+           "index.html": "home/index.html", "northworld-tokens.css": "theme/northworld-tokens.css",
+           "forgejo-theme.css": "theme/forgejo-theme.css", "forgejo-logo.svg": "theme/forgejo-logo.svg",
+           "forgejo-favicon.svg": "theme/forgejo-favicon.svg"}
 mounted = {n: os.path.relpath(cfg.get("file", ""), os.getcwd()) for n, cfg in c["configs"].items()}
 assert mounted == sources, mounted
 read = lambda name: open(sources[name]).read()
@@ -82,6 +84,25 @@ assert re.search(r"root \* /srv/northworld\s+templates\s+file_server", caddy), "
 assert re.search(r"handle\s+/heartbeat\s*\{[^}]*reverse_proxy rookery:8000", caddy), "the front door must proxy /heartbeat to the Rookery"
 assert caddy.index("handle /heartbeat") < caddy.rindex("handle {"), "the heartbeat handle comes first"
 print("ok: the home page reads /heartbeat, which the front door proxies to the Rookery")
+
+# The Northworld look: one palette (theme/northworld-tokens.css) that the home
+# page links and Forgejo's theme imports, so nothing invents its own colours.
+tokens, theme = read("northworld-tokens.css"), read("forgejo-theme.css")
+defined = set(re.findall(r"(--nw-[\w-]+)\s*:", tokens))
+for name, text in (("the home page", home), ("Forgejo's theme", theme), ("the tokens", tokens)):
+    missing = set(re.findall(r"var\((--nw-[\w-]+)", text)) - defined
+    assert not missing, f"{name} uses palette variables that northworld-tokens.css doesn't define: {sorted(missing)}"
+assert '<link rel="stylesheet" href="/northworld-tokens.css">' in home, "the home page links the palette"
+assert "{{" not in tokens, "the palette is served as it is; the front door must not need to template it"
+assert '@import "./theme-forgejo-dark.css";' in theme and '@import "./northworld-tokens.css";' in theme
+css = "/var/lib/gitea/custom/public/assets"
+ui = svc["forgejo"]["environment"]
+assert ui["FORGEJO__ui__DEFAULT_THEME"] == "northworld" and ui["FORGEJO__ui__THEMES"].split(",")[0] == "northworld", ui
+forgejo_files = {f["target"]: f["source"] for f in svc["forgejo"]["configs"]}
+assert forgejo_files == {f"{css}/css/theme-northworld.css": "forgejo-theme.css", f"{css}/css/northworld-tokens.css": "northworld-tokens.css",
+                         f"{css}/img/logo.svg": "forgejo-logo.svg", f"{css}/img/favicon.svg": "forgejo-favicon.svg"}, forgejo_files
+assert {f["target"]: f["source"] for f in svc["front-door"]["configs"]}["/srv/northworld/northworld-tokens.css"] == "northworld-tokens.css"
+print("ok: the home page and Forgejo's theme share one palette, and compose.yaml installs the theme and makes it the default")
 
 # Signing you in: the home page offers it, Forgejo trusts its header (web pages
 # only), the browser's Multica token is only multica-init's and your door's,
@@ -162,7 +183,7 @@ echo "ok: agents-init runs on its own and refuses bad agent names before it call
 # The wizard, end to end, against a stand-in for Docker: answers on stdin, the
 # names go to a scratch hosts file, and port 80 is taken by "another program".
 mkdir -p "$tmp/wizard" "$tmp/bin"
-cp -R install.sh compose.yaml .env.example bootstrap doors home "$tmp/wizard/"
+cp -R install.sh compose.yaml .env.example bootstrap doors home theme "$tmp/wizard/"
 real_docker=$(command -v docker)
 cat > "$tmp/bin/docker" <<EOF
 #!/bin/sh
