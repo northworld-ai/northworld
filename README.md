@@ -9,12 +9,12 @@ This repository runs all of Northworld on one computer, such as a work laptop: F
 - **On Windows, WSL.** Run the wizard (and `just`) from a WSL terminal, with Docker Desktop's WSL integration turned on.
 - **[just](https://just.systems)** (optional; `brew install just`). Every recipe is either the wizard or a plain `docker compose` command, listed below, so you can skip it.
 - **A model key.** A Claude subscription login (`claude setup-token`) or an Ollama Cloud key, or both.
-- **Internet access.** The first start downloads images and builds the Rookery and wuji from source (`ROOKERY_SOURCE`, `WUJI_SOURCE`). After that, agents use it for model calls and package installs.
+- **Internet access.** The first start downloads images and builds the Rookery and wuji from their public repositories, [northworld-ai/rookery](https://github.com/northworld-ai/rookery) and [northworld-ai/wuji](https://github.com/northworld-ai/wuji). After that, agents use it for model calls and package installs.
 
 ## Install
 
 ```sh
-git clone https://git.lab.kpom.one/kpom/northworld.git && cd northworld
+git clone https://github.com/northworld-ai/northworld.git && cd northworld
 ./install.sh
 ```
 

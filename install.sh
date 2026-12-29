@@ -360,7 +360,7 @@ check_machine() {
     for host in $(docker compose config 2>/dev/null | sed -n 's|^ *context: \(https*://[^/ ]*\).*|\1|p' | sort -u); do
       if curl -s -o /dev/null --max-time 8 "$host/"; then ok "can reach $host (the first start builds the Rookery and wuji from there)"
       else warn "can't reach $host, and the first start builds the Rookery and wuji from there"
-           hint "Connect to that network (VPN?), or set ROOKERY_SOURCE / WUJI_SOURCE in .env."
+           hint "Check this machine's internet access (a proxy or firewall?), then run ./install.sh again."
       fi
     done
   fi
