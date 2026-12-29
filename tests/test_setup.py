@@ -164,9 +164,9 @@ def test_add_agent_does_every_step(world):
     # The container's daemon registers its runtimes; the Multica agent follows on its own.
     mu.runtimes += [("agenthost-nw1", "codex"), ("agenthost-nw1", "claude"), ("agenthost-other", "claude")]
     s = wait_step("nw1", "multica_agent", "done")
-    assert "created: claude, praxis-claude-sonnet" in s["detail"]
+    assert "created: claude, claude-sonnet-5-5" in s["detail"]
     assert mu.agents == [{"id": "ag0", "name": "Nw1", "runtime_id": "rt-agenthost-nw1",
-                          "model": "praxis-claude-sonnet"}]
+                          "model": "claude-sonnet-5-5"}]
     assert all(h["Authorization"] == "Bearer mul-token" and h["X-Workspace-Slug"] == "northworld"
                for _, _, h, _ in mu.calls)
     body = c.get("/agents/nw1", headers=H).json()
@@ -227,7 +227,7 @@ def test_runtime_that_never_registers_fails_the_step(world, monkeypatch):
     world["multica"].runtimes.append(("agenthost-nw4", "opencode"))
     c.post("/agents/nw4/repair", headers=H)
     wait_step("nw4", "multica_agent", "done")
-    assert world["multica"].agents[0]["model"] == "wuji/praxis-xl"
+    assert world["multica"].agents[0]["model"] == "wuji/glm-5.3"
 
 
 def test_failures_are_recorded_and_redacted(world, monkeypatch):
@@ -265,7 +265,8 @@ def test_ui_shows_the_steps_and_repair(world):
     ui.post("/ui/login", data={"token": "t" * 32})
     new = ui.get("/ui/new").text
     assert "<h1>Add agent</h1>" in new and "<code>northworld/agents</code>" in new
-    assert "workspace <code>northworld</code>" in new and "claude with praxis-claude-sonnet" in new
+    assert "workspace <code>northworld</code>" in new
+    assert '<option value="claude" selected>Claude Code</option>' in new and "<code>wuji/glm-5.3</code>" in new
     r = ui.post("/ui/new", data={"name": "nw8", "cpus": "0.5", "memory_mb": "256"})
     assert "Agent added." in r.text and "<h2>Setup</h2>" in r.text
     assert "1. Container and credentials" in r.text and "2. Forgejo team northworld/agents" in r.text
@@ -279,3 +280,67 @@ def test_ui_shows_the_steps_and_repair(world):
     assert 'href="/ui/agents/nw8/repair"' not in ui.get("/ui/").text  # complete: no Repair in the list
     assert "redoes any that is missing" in ui.get("/ui/agents/nw8/repair").text
     assert "Setup checked again" in ui.post("/ui/agents/nw8/repair").text
+
+
+def test_harness_and_model_per_agent(world, monkeypatch):
+    """Each agent is added with its own harness and model, by their real names; empty means the defaults."""
+    c, mu = world["client"], world["multica"]
+    r = c.post("/agents", json={"name": "nw9", "cpus": 0.5, "memory_mb": 256, "harness": "opencode",
+                                "model": "wuji/gpt-oss:20b"}, headers=H)
+    assert r.status_code == 201, r.text
+    assert (r.json()["harness"], r.json()["model"]) == ("opencode", "wuji/gpt-oss:20b")
+    mu.runtimes += [("agenthost-nw9", "claude"), ("agenthost-nw9", "opencode")]
+    wait_step("nw9", "multica_agent", "done")
+    assert mu.agents == [{"id": "ag0", "name": "Nw9", "runtime_id": "rt-agenthost-nw9", "model": "wuji/gpt-oss:20b"}]
+    # Only the harness: its default model. Neither: Claude Code (there is a login) and its default.
+    v = c.post("/agents", json={"name": "nw10", "cpus": 0.25, "memory_mb": 256, "harness": "claude"}, headers=H).json()
+    assert (v["harness"], v["model"]) == ("claude", "claude-sonnet-5-5")
+    v = c.post("/agents", json={"name": "nw11", "cpus": 0.25, "memory_mb": 256}, headers=H).json()
+    assert (v["harness"], v["model"]) == ("claude", "claude-sonnet-5-5")
+
+
+def test_harness_refused(world, monkeypatch):
+    c = world["client"]
+    base = {"name": "nw12", "cpus": 0.5, "memory_mb": 256}
+    r = c.post("/agents", json=base | {"harness": "vim"}, headers=H)
+    assert r.status_code == 422 and "unknown harness" in r.text and "claude, opencode" in r.text
+    assert c.post("/agents", json=base | {"model": "x y"}, headers=H).status_code == 422
+    assert c.post("/agents", json=base | {"model": "a" * 200}, headers=H).status_code == 422
+    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "")
+    r = c.post("/agents", json=base | {"harness": "claude"}, headers=H)
+    assert r.status_code == 422 and "CLAUDE_CODE_OAUTH_TOKEN" in r.text and "nw12" not in ah.state
+    ui = TestClient(ah.app, base_url="https://testserver")
+    ui.post("/ui/login", data={"token": "t" * 32})
+    new = ui.get("/ui/new").text
+    assert '<option value="opencode" selected>OpenCode</option>' in new and 'value="claude" disabled' in new
+
+
+def test_existing_multica_agent_with_another_model_is_kept(world):
+    c, mu = world["client"], world["multica"]
+    mu.agents.append({"id": "mine", "name": "Nw13", "runtime_id": "rt-x", "model": "claude-opus-5-5"})
+    c.post("/agents", json={"name": "nw13", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    s = wait_step("nw13", "multica_agent", "done")
+    assert "kept, with its own model claude-opus-5-5" in s["detail"] and mu.agents[0]["model"] == "claude-opus-5-5"
+
+
+def test_older_state_gets_a_harness(world, tmp_path, monkeypatch):
+    """Agents saved before harnesses: their old `model` field meant something else and is dropped."""
+    ah.STATE.write_text(json.dumps({"old": {"spec": {"name": "old", "env": {}, "cpus": 1, "memory_mb": 512,
+                                                     "model": "glm-4.6", "runtime": "opencode"},
+                                            "secrets": {}, "forgejo": None, "wuji": None, "last_error": None}}))
+    ah.load()
+    assert ah.state["old"]["spec"] == {"name": "old", "env": {}, "cpus": 1, "memory_mb": 512,
+                                       "harness": "claude", "model": "claude-sonnet-5-5"}
+
+
+def test_ui_add_with_harness(world):
+    ui = TestClient(ah.app, base_url="https://testserver")
+    ui.post("/ui/login", data={"token": "t" * 32})
+    r = ui.post("/ui/new", data={"name": "nw14", "cpus": "0.5", "memory_mb": "256", "harness": "opencode",
+                                 "model": " wuji/glm-5.3 "})
+    assert "Agent added." in r.text and "OpenCode · wuji/glm-5.3" in r.text
+    assert ah.state["nw14"]["spec"]["model"] == "wuji/glm-5.3"
+    assert "OpenCode · wuji/glm-5.3" in ui.get("/ui/").text
+    r = ui.post("/ui/new", data={"name": "nw15", "cpus": "0.5", "memory_mb": "256", "harness": "opencode",
+                                 "model": "bad model"})
+    assert r.status_code == 422 and 'value="bad model"' in r.text

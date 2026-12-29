@@ -149,17 +149,37 @@ def setup_plan() -> str:
     team = (f"Its Forgejo user joins the team <code>{escape(ah.FORGEJO_TEAM)}</code>, so it can work in "
             "that team's repositories." if ah.team_configured() else
             "Forgejo team: off (<code>FORGEJO_TEAM</code> not set). Give its Forgejo user access yourself.")
-    mul = ("It becomes a Multica agent of the same name in the workspace "
-           f"<code>{escape(ah.MULTICA_WORKSPACE)}</code>, "
-           f"on its own runtime ({escape(' with '.join(ah.multica_runtime()))}), ready to be assigned issues. "
-           "This finishes a minute or two after the container starts." if ah.multica_configured() else
+    mul = ("It is registered in Multica: an agent of the same name in the workspace "
+           f"<code>{escape(ah.MULTICA_WORKSPACE)}</code>, on its own runtime, with the harness and model you "
+           "choose below, ready to be assigned issues. This finishes a minute or two after the container "
+           "starts." if ah.multica_configured() else
            "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). Its runtime appears in Multica; "
-           "create an agent on it there.")
+           "create an agent on it there, with the harness and model you choose below.")
     return ('<p class="muted">Adding an agent does every step for you, and the agent page shows each one:</p><ol>'
             "<li>Its container, its own Forgejo user and its wuji token.</li>"
             f"<li>{team}</li><li>{mul}</li></ol>"
             '<p class="muted">If a step fails, fix the cause and press Repair on the agent page: it redoes '
             "whatever is missing.</p>")
+
+
+def harness_label(v: dict) -> str:
+    h = ah.HARNESSES.get(v.get("harness") or "", {})
+    return escape(f'{h.get("title", v.get("harness") or "–")} · {v.get("model") or "–"}')
+
+
+def harness_fields(v: dict) -> str:
+    """Harness (every one in ah.HARNESSES; those this AgentHost can't run are disabled) and model."""
+    chosen = v.get("harness") or ah.default_harness()
+    opts = "".join(
+        f'<option value="{escape(k)}"{" selected" if k == chosen else ""}{"" if h["ready"]() else " disabled"}>'
+        f'{escape(h["title"])}{"" if h["ready"]() else " (needs " + escape(h["needs"]) + ")"}</option>'
+        for k, h in ah.HARNESSES.items())
+    defaults = ", ".join(f'<code>{escape(h["model"])}</code> for {escape(h["title"])}' for h in ah.HARNESSES.values())
+    return (f'<label>Harness <select name="harness">{opts}</select><small>What runs its Multica tasks.</small>'
+            f'</label><label>Model <input name="model" value="{escape(v.get("model", ""))}" '
+            'placeholder="the harness\'s default" maxlength="128">'
+            f"<small>The provider's own model name; wuji serves every model its providers offer. Empty: "
+            f"{defaults}. You can change it in Multica later.</small></label>")
 
 
 def kv_lines(d: dict) -> str:
@@ -219,16 +239,16 @@ async def inventory(req: Request):
         f'<tr><td><a href="{ROOT}/agents/{escape(v["name"])}">{escape(v["name"])}</a></td>'
         f'<td>{badge(v["status"])}{" ⚠" if v["last_error"] else ""}</td>'
         + "".join(f"<td>{c}</td>" for c in usage(v))
-        + f'<td>{setup_summary(v)}</td><td>{escape(v["forgejo_user"] or "–")}</td>'
+        + f'<td>{harness_label(v)}</td><td>{setup_summary(v)}</td><td>{escape(v["forgejo_user"] or "–")}</td>'
         f'<td>{buttons(v["name"], v["status"], not v["setup"]["complete"])}</td></tr>'
         for v in agents)
     used_cpu = sum(v["cpus"] for v in agents)
     used_mem = sum(v["memory_mb"] for v in agents)
     body = (f'<p class="muted">{len(agents)} of {ah.MAX_AGENTS} agents · {used_cpu:g} of {ah.TOTAL_CPUS:g} CPUs · '
             f'{used_mem} of {ah.TOTAL_MEMORY_MB} MB reserved. Refreshes every 10 s.</p>'
-            '<table><tr><th>Name</th><th>Status</th><th>CPU</th><th>Memory</th><th>Setup</th><th>Forgejo user</th>'
-            '<th></th></tr>'
-            + (rows or '<tr><td colspan="7" class="muted">No agents yet.</td></tr>') + "</table>"
+            '<table><tr><th>Name</th><th>Status</th><th>CPU</th><th>Memory</th><th>Harness · model</th>'
+            '<th>Setup</th><th>Forgejo user</th><th></th></tr>'
+            + (rows or '<tr><td colspan="8" class="muted">No agents yet.</td></tr>') + "</table>"
             f'<p><a class="btn" href="{ROOT}/new">Add agent</a> '
             f'<a class="btn" href="{ROOT}/images/rebuild">Rebuild image</a></p>')
     return page("Agents", body, req, refresh="/")
@@ -248,11 +268,10 @@ def new_page(req: Request, values: dict | None = None, error: str | None = None)
             f'value="{escape(v["cpus"])}" required><small>Max {ah.MAX_CPUS:g} per agent.</small></label>'
             f'<label>Memory (MB) <input name="memory_mb" type="number" step="256" min="256" max="{ah.MAX_MEMORY_MB}" '
             f'value="{escape(v["memory_mb"])}" required><small>Max {ah.MAX_MEMORY_MB} per agent.</small></label>'
-            '<p class="muted">Every model call (Claude Code, OpenCode) goes through wuji to MLflow. AgentHost '
+            + harness_fields(v) +
+            '<p class="muted">Every model call goes through wuji to MLflow, whatever the harness. AgentHost '
             'issues this agent its own wuji token, revokes it on delete, and hands Claude Code the subscription '
-            'login from its <code>.env</code>. Every model wuji serves can be used by its own name: in '
-            'Multica, set Claude Code models to e.g. <code>claude-opus-5-5</code> (or leave empty), and OpenCode '
-            'models to e.g. <code>wuji/glm-5.3</code>.</p>'
+            'login from its <code>.env</code>.</p>'
             '<label>Environment <textarea name="env" rows="3" placeholder="FOO=bar">'
             f'{escape(v["env"])}</textarea><small>Optional. One NAME=value per line. Shown on the agent page, so '
             'keys, tokens and passwords are refused here.</small></label>'
@@ -272,6 +291,7 @@ async def create(req: Request):
             raise ValueError(f"Environment: {bad[0]} looks like a credential. Put this under Credentials: "
                              "Environment is shown on the agent page.")
         spec = ah.Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
+                       harness=f.get("harness") or None, model=f.get("model", "").strip() or None,
                        env=env, secrets=parse_kv(f.get("secrets", ""), "Credentials"))
         await run_in_threadpool(ah.create_agent, spec)
     except HTTPException as e:
@@ -299,7 +319,7 @@ async def detail(req: Request, name: str):
         return page("Not found", "", req, problem(e), status=e.status_code)
     cpu, mem = usage(v)
     rows = [("Status", badge(v["status"])), ("Model calls", "wuji → MLflow" if v["wuji"] else "– (no wuji token yet)"),
-            ("CPU", cpu), ("Memory", mem),
+            ("Harness · model", harness_label(v)), ("CPU", cpu), ("Memory", mem),
             ("Forgejo user", escape(v["forgejo_user"] or "–")),
             ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
             ("Credentials", escape(", ".join(v["secrets"])) or "–")]

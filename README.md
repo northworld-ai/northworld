@@ -10,7 +10,16 @@ To audit it, read `agenthost/app.py` (the service), `agenthost/web.py` (the brow
 
 1. **Container and credentials.** Its container, its own Forgejo user and its wuji token (below).
 2. **Forgejo team** (when `FORGEJO_TEAM` is set, e.g. `northworld/agents`). Its Forgejo user joins that team, so it can work in the team's repositories. This uses `FORGEJO_TEAM_TOKEN` (scope `write:organization`; defaults to the admin token, if that has the scope).
-3. **Multica agent** (when `MULTICA_WORKSPACE` is set). Once the container's daemon has registered its runtime (a minute or two), AgentHost creates a Multica agent of the same name, capitalised (`richard` → `Richard`), on that runtime, so you can assign it issues. It is a Claude Code agent with `MULTICA_CLAUDE_MODEL` when `CLAUDE_CODE_OAUTH_TOKEN` is set, else an OpenCode one with `MULTICA_OPENCODE_MODEL`. A Multica agent that already has that name (you made it, or an older setup did) is kept as it is. It waits `MULTICA_RUNTIME_WAIT` seconds (900) for the runtime, then fails the step with a pointer to the agent's logs.
+3. **Multica registration** (when `MULTICA_WORKSPACE` is set). A container on its own only gives Multica a *runtime*, which can't be assigned anything. Once the container's daemon has registered its runtimes (a minute or two), AgentHost creates the assignable Multica *agent*: same name, capitalised (`richard` → `Richard`), on the runtime of the agent's harness, with the agent's model. A Multica agent that already has that name (you made it, or an older setup did) is kept as it is. It waits `MULTICA_RUNTIME_WAIT` seconds (900) for the runtime, then fails the step with a pointer to the agent's logs.
+
+**Harness and model.** Each agent is added with a `harness` (what runs its Multica tasks) and a `model`, by the provider's own name: wuji serves every model its providers offer.
+
+| `harness` | | default `model` (override with) | needs |
+|---|---|---|---|
+| `claude` | Claude Code | `claude-sonnet-5-5` (`AGENTHOST_CLAUDE_MODEL`) | `CLAUDE_CODE_OAUTH_TOKEN` |
+| `opencode` | OpenCode | `wuji/glm-5.3` (`AGENTHOST_OPENCODE_MODEL`) | |
+
+Left out, `harness` is `claude` when there is a Claude login, else `opencode`, and `model` is that harness's default. Both are fixed when the agent is added; change the model later on the agent in Multica. More harnesses are an entry in `HARNESSES` (`agenthost/app.py`) plus their CLI in the image.
 
 Each step's state is `done`, `working`, `waiting` (for an earlier step) or `failed`, with a line saying why. The agent is **set up** (`setup.complete`) when every configured step is done; a step that isn't configured is left out. A failed step shows on the agent page with ⚠, and on the Northworld home page's heartbeat.
 
@@ -68,7 +77,7 @@ Which model an agent uses is otherwise chosen in Multica.
 
 Open `/` (it redirects to `/ui/`) and log in with `AGENTHOST_TOKEN`. It lists agents with status, CPU/memory use and how far their setup got (refreshing every 10 s), adds agents, and starts, stops, restarts, repairs and deletes them. Delete asks you to type the agent's name. There is also a button to rebuild the image. The UI is `agenthost/web.py`: no JavaScript and no template engine. Every action calls the same function as the API, so it can do nothing the API can't, and it is audited the same way.
 
-**Add agent** asks for a name, CPUs, memory, and optional Environment and Credentials (one `NAME=value` per line; credentials are write-only). There is no provider to choose: every agent uses wuji. The form says which setup steps this AgentHost does (see [Adding an agent](#adding-an-agent)); the agent's page then shows each step as it finishes, with **Repair** to redo any that failed.
+**Add agent** asks for a name, CPUs, memory, a harness and a model (empty: the harness's default; a harness this AgentHost can't run is shown disabled, with what it needs), and optional Environment and Credentials (one `NAME=value` per line; credentials are write-only). There is no provider to choose: every model call goes through wuji. The form says which setup steps this AgentHost does (see [Adding an agent](#adding-an-agent)); the agent's page then shows each step as it finishes, with **Repair** to redo any that failed.
 
 - **Session:** logging in sets a signed cookie that expires after 8 h (`HttpOnly; SameSite=Strict; Path=/ui`, plus `Secure` when the request came over HTTPS). The cookie is derived from `AGENTHOST_TOKEN`, so rotating the token logs everyone out. A UI session is not an API credential.
 - **Signed in by a proxy:** a request carrying the API's own header, `Authorization: Bearer $AGENTHOST_TOKEN`, is logged in to the UI as well, with no cookie and no Log out button. This is how Northworld's front door signs you in when your browser has signed in on its home page. Browsers never send this header by themselves, and another site can't make them (that would need CORS, which AgentHost doesn't offer).
@@ -94,7 +103,7 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 
 ```sh
 curl -H "Authorization: Bearer $T" -X POST localhost:8000/agents -H 'content-type: application/json' -d '{
-  "name": "tim-1", "secrets": {"CLAUDE_CODE_OAUTH_TOKEN": "..."}, "cpus": 2, "memory_mb": 4096
+  "name": "tim-1", "harness": "opencode", "model": "wuji/glm-5.3", "secrets": {"MY_API_KEY": "..."}, "cpus": 2, "memory_mb": 4096
 }'
 ```
 

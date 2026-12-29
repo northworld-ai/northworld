@@ -71,14 +71,12 @@ FORGEJO_SSH_PORT = E.get("FORGEJO_SSH_PORT", "22")
 # can. The team token needs write:organization; it defaults to the admin token, if that has it.
 FORGEJO_TEAM = E.get("FORGEJO_TEAM", "").strip("/")
 FORGEJO_TEAM_TOKEN = E.get("FORGEJO_TEAM_TOKEN", "") or FORGEJO_ADMIN_TOKEN
-# Optional: the slug of a Multica workspace. Every agent becomes a Multica agent there (named like the
-# agent, capitalised), on the runtime its container registers, so it can be assigned issues. It uses
-# MULTICA_TOKEN, at MULTICA_API_URL (default: MULTICA_SERVER_URL). The runtime is Claude Code when
-# CLAUDE_CODE_OAUTH_TOKEN is set, else OpenCode, with the model below.
+# Optional: the slug of a Multica workspace. Adding an agent also registers it in Multica there: it
+# creates the assignable Multica agent (named like the agent, capitalised) on the runtime its container
+# registers, with the agent's harness and model. It uses MULTICA_TOKEN, at MULTICA_API_URL (default:
+# MULTICA_SERVER_URL).
 MULTICA_WORKSPACE = E.get("MULTICA_WORKSPACE", "")
 MULTICA_API_URL = (E.get("MULTICA_API_URL", "") or MULTICA_SERVER_URL).rstrip("/")
-MULTICA_CLAUDE_MODEL = E.get("MULTICA_CLAUDE_MODEL", "praxis-claude-sonnet")
-MULTICA_OPENCODE_MODEL = E.get("MULTICA_OPENCODE_MODEL", "wuji/praxis-xl")
 # How long a new container may take to register its runtime in Multica, and how often to look.
 MULTICA_RUNTIME_WAIT = float(E.get("MULTICA_RUNTIME_WAIT", "900"))
 MULTICA_POLL = 5.0
@@ -90,6 +88,20 @@ WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
 # The Claude subscription login (`claude setup-token`) given to every agent's Claude Code.
 # There is no API key: MLflow cannot hold this login, so each Claude Code container sends it itself.
 CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+# The harnesses an agent can be registered with in Multica. Each is a CLI in the agent image whose
+# runtime the container's daemon registers, under `provider`. `model` is what an agent gets when none
+# is given (AGENTHOST_<HARNESS>_MODEL overrides it): the provider's own model name, which wuji serves.
+# `ready` says whether this AgentHost can run it. To offer another harness, add it here and to the image.
+HARNESSES = {
+    "claude": {"title": "Claude Code", "provider": "claude",
+               "model": E.get("AGENTHOST_CLAUDE_MODEL", "claude-sonnet-5-5"),
+               "ready": lambda: bool(CLAUDE_CODE_OAUTH_TOKEN),
+               "needs": "a Claude login: CLAUDE_CODE_OAUTH_TOKEN in AgentHost's .env"},
+    "opencode": {"title": "OpenCode", "provider": "opencode",
+                 "model": E.get("AGENTHOST_OPENCODE_MODEL", "wuji/glm-5.3"),
+                 "ready": lambda: True, "needs": ""},
+}
+MODEL_NAME = r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$"
 # Set by AgentHost for Claude Code, so an agent's own env/secrets may not set them.
 WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
                      "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
@@ -126,6 +138,17 @@ class Spec(BaseModel):
     secrets: dict[str, str] = {}
     cpus: float = Field(1.0, gt=0)
     memory_mb: int = Field(2048, ge=256)
+    # How it works in Multica. Empty: Claude Code when there is a Claude login, else OpenCode; and
+    # that harness's default model. Both are fixed when the agent is added.
+    harness: str | None = None
+    model: str | None = Field(None, pattern=MODEL_NAME)
+
+    @field_validator("harness")
+    @classmethod
+    def _harness(cls, v):
+        if v is not None and v not in HARNESSES:
+            raise ValueError(f"unknown harness {v!r}: one of {', '.join(HARNESSES)}")
+        return v
 
     @field_validator("env", "secrets")
     @classmethod
@@ -161,10 +184,26 @@ def load():
     if STATE.exists():
         state.update(json.loads(STATE.read_text()))
     for a in state.values():  # drop fields of older versions (runtime, provider_url, model)
+        if "harness" not in a["spec"]:  # from before harnesses: its `model` was something else
+            a["spec"].pop("model", None)
+            a["spec"]["harness"] = default_harness()
         a["spec"] = {k: v for k, v in a["spec"].items() if k in Spec.model_fields}
+        a["spec"]["model"] = a["spec"].get("model") or HARNESSES[a["spec"]["harness"]]["model"]
         a.setdefault("forgejo", None)
         a.setdefault("wuji", None)
         a.setdefault("setup", {})
+
+
+def default_harness() -> str:
+    return "claude" if HARNESSES["claude"]["ready"]() else "opencode"
+
+
+def resolve_harness(spec: Spec) -> tuple[str, str]:
+    """The agent's harness and model, defaults filled in. 422 if this AgentHost can't run the harness."""
+    h = spec.harness or default_harness()
+    if not HARNESSES[h]["ready"]():
+        raise HTTPException(422, f"{HARNESSES[h]['title']} needs {HARNESSES[h]['needs']}")
+    return h, spec.model or HARNESSES[h]["model"]
 
 
 def save():
@@ -473,20 +512,18 @@ def multica_name(n: str) -> str:
     return n[:1].upper() + n[1:]
 
 
-def multica_runtime() -> tuple[str, str]:
-    """The provider and model a new Multica agent gets: Claude Code when there is a Claude login."""
-    return ("claude", MULTICA_CLAUDE_MODEL) if CLAUDE_CODE_OAUTH_TOKEN else ("opencode", MULTICA_OPENCODE_MODEL)
-
-
 def multica_agent(n: str) -> str:
-    """Step 3, one look: find the agent's Multica agent, or create it on its container's runtime.
-    Raises NotYet while that runtime hasn't registered, ValueError when Multica refuses."""
+    """Step 3, one look: find the agent's Multica agent, or create it on its container's runtime, with the
+    agent's harness and model. Raises NotYet while that runtime hasn't registered, ValueError when
+    Multica refuses. One that exists already is kept as it is (you may have changed it in Multica)."""
+    spec = state[n]["spec"]
+    provider, model = HARNESSES[spec["harness"]]["provider"], spec["model"]
     for x in listed(multica("GET", "/api/agents"), "agents"):
         if (x.get("name") or "").lower() == n:
             if x.get("archived_at"):
                 raise ValueError(f"the Multica agent {x['name']} is archived: restore it in Multica, then Repair")
-            return f"{x['name']} in Multica"
-    provider, model = multica_runtime()
+            other = x.get("model") not in (None, model)
+            return f"{x['name']} in Multica" + (f" (kept, with its own model {x['model']})" if other else "")
     daemon = f"agenthost-{n}"  # entrypoint.sh starts the daemon with this ID
     rt = next((r for r in listed(multica("GET", "/api/runtimes"), "runtimes")
                if r.get("daemon_id") == daemon and r.get("provider") == provider), None)
@@ -652,9 +689,11 @@ async def lifespan(_):
     """On service start: restore state, build the image if missing, start every agent."""
     log.info("limits: %d agents; per agent %g cpus / %d MB; all agents %g cpus / %d MB (%s)",
              MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, TOTAL_CPUS, TOTAL_MEMORY_MB, limits_source())
+    log.info("harnesses: %s; default %s", ", ".join(f"{h} ({v['model']}{'' if v['ready']() else ', not ready'})"
+                                                    for h, v in HARNESSES.items()), default_harness())
     log.info("setup: Forgejo team %s; Multica agents %s",
              FORGEJO_TEAM if team_configured() else "off (FORGEJO_TEAM not set)",
-             f"in workspace {MULTICA_WORKSPACE} ({'/'.join(multica_runtime())})" if multica_configured()
+             f"in workspace {MULTICA_WORKSPACE}" if multica_configured()
              else "off (MULTICA_WORKSPACE not set)")
     load()
     try:
@@ -692,7 +731,8 @@ def create_agent(spec: Spec):
         check_capacity(spec)
         if not wuji_configured():
             raise HTTPException(422, "wuji is not configured on this AgentHost: set WUJI_URL and WUJI_ADMIN_TOKEN")
-        data = spec.model_dump(mode="json")
+        harness, model = resolve_harness(spec)
+        data = spec.model_dump(mode="json") | {"harness": harness, "model": model}
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
                             "secrets": data["secrets"], "forgejo": None, "wuji": None, "last_error": None,
                             "setup": {}}
