@@ -19,13 +19,15 @@
 #
 # The Justfile wraps this: `just install` (the wizard), then `just show`.
 #
-# Everything is on one port of this machine (80 unless NORTHWORLD_PORT says
+# Every web page is on one port of this machine (80 unless NORTHWORLD_PORT says
 # otherwise), bound to 127.0.0.1, routed by name under NORTHWORLD_DOMAIN:
 #   northworld.internal          home: links, first steps and a heartbeat
 #   multica.northworld.internal  the task board
-#   git.northworld.internal      Forgejo, web and git over SSH
+#   git.northworld.internal      Forgejo
 #   rookery.northworld.internal  the agents
 #   mlflow.northworld.internal   the model gateway and its traces
+# Git over SSH has a port of its own (2222 unless NORTHWORLD_SSH_PORT says
+# otherwise), also on 127.0.0.1: ssh://git@git.northworld.internal:2222/...
 #
 # Inside Docker the same names lead to the same services, so you and the agents
 # use exactly the same addresses.
@@ -40,7 +42,7 @@
 #   home/        index.html, the home page the front door serves
 #
 # How it keeps the guide's rules (README.md, "How it stays safe"):
-#   * Nothing is reachable from any network: the one port is on 127.0.0.1.
+#   * Nothing is reachable from any network: both ports are on 127.0.0.1.
 #   * Agents are containers the Rookery creates on the `agents` network. There
 #     they find only the agents' door (Multica and Forgejo) and wuji (models).
 #   * The Rookery holds the Docker socket and the admin tokens, and is never on
@@ -56,6 +58,8 @@ x-names:
   domain: &domain ${NORTHWORLD_DOMAIN:-northworld.internal}
   # ":<port>" in addresses, or nothing for port 80.
   port-suffix: &port-suffix "${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}"
+  # Git over SSH, in clone URLs and on this machine.
+  ssh-port: &ssh-port "${NORTHWORLD_SSH_PORT:-2222}"
   you: &you ${NORTHWORLD_USER:-owner}
   email: &email ${NORTHWORLD_EMAIL:-owner@northworld.internal}
   org: &org ${NORTHWORLD_ORG:-northworld}
@@ -63,8 +67,9 @@ x-names:
 # Run the image's own command after loading this service's secrets.
 x-with-secrets: &with-secrets ["/bin/sh", "-c", "set -a && for f in /run/northworld/*/*.env; do . \"$$f\"; done && set +a && exec \"$$@\"", "sh"]
 
-# Caddy with caddy-l4, for both doors: it can serve git over SSH next to the web.
-x-caddy-build: &caddy-build
+# Caddy with caddy-l4, for the agents' door: it passes git over SSH to Forgejo
+# next to the web. Your front door is plain Caddy: it serves only the web.
+x-caddy-l4-build: &caddy-l4-build
   context: .
   dockerfile_inline: |
     FROM caddy:2-builder AS build
@@ -83,6 +88,7 @@ services:
     environment:
       NW_DOMAIN: *domain
       NW_PORT_SUFFIX: *port-suffix
+      NW_SSH_PORT: *ssh-port
       NW_USER: *you
       NW_EMAIL: *email
       NW_ORG: *org
@@ -93,9 +99,9 @@ services:
     volumes:
       - secrets:/secrets
 
-  # --- Your front door: the one port ------------------------------------------
+  # --- Your front door: the web port ------------------------------------------
   front-door:
-    build: *caddy-build
+    image: caddy:2-alpine
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
@@ -138,12 +144,13 @@ services:
 
   # --- The agents' door: Multica and Forgejo, nothing else ---------------------
   agent-door:
-    build: *caddy-build
+    build: *caddy-l4-build
     restart: unless-stopped
     command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
     environment:
       # Read by doors/agent-door.Caddyfile.
       NW_PORT: ${NORTHWORLD_PORT:-80}
+      NW_SSH_PORT: *ssh-port
       NW_DOMAIN: *domain
     configs:
       - source: agent-door.Caddyfile
@@ -165,8 +172,9 @@ services:
       FORGEJO__server__DOMAIN: &git-host git.${NORTHWORLD_DOMAIN:-northworld.internal}
       FORGEJO__server__ROOT_URL: &git-url http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/
       FORGEJO__server__SSH_DOMAIN: *git-host
-      # Clone URLs show the one port; the front door passes SSH to Forgejo.
-      FORGEJO__server__SSH_PORT: ${NORTHWORLD_PORT:-80}
+      # Clone URLs show the SSH port. On this machine it is Forgejo's own SSH
+      # server; inside Docker the agents' door listens on the same number.
+      FORGEJO__server__SSH_PORT: *ssh-port
       FORGEJO__server__SSH_LISTEN_PORT: "2222"
       FORGEJO__security__INSTALL_LOCK: "true"
       FORGEJO__security__SECRET_KEY_URI: file:///run/northworld/forgejo/secret_key
@@ -179,6 +187,9 @@ services:
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API: "false"
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: "false"
       FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: "*"
+    ports:
+      # Git over SSH, for you. Forgejo checks the key; no door is in between.
+      - "${NORTHWORLD_BIND:-127.0.0.1}:${NORTHWORLD_SSH_PORT:-2222}:2222"
     volumes:
       - forgejo-data:/var/lib/gitea
       - {type: volume, source: secrets, target: /run/northworld/forgejo, read_only: true, volume: {subpath: forgejo}}
@@ -360,6 +371,9 @@ services:
       MULTICA_SERVER_URL: *multica-url
       FORGEJO_URL: http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}
       # Agents reach Forgejo's SSH on the agents' door (see doors/agent-door.Caddyfile).
+      # Their http:// URLs go to 2222, which the door always serves, so agents
+      # need no change when NORTHWORLD_SSH_PORT does. ssh:// URLs copied from
+      # Forgejo carry NORTHWORLD_SSH_PORT, which the door serves too.
       FORGEJO_SSH_PORT: "2222"
       WUJI_URL: http://wuji:8080
       # Whose containers the heartbeat reports on the home page: this compose project.

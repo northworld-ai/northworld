@@ -170,11 +170,25 @@ valid_domain() {
     { echo "a lowercase name such as northworld.internal or northworld.example.com"; return 1; }
 }
 
-valid_port() {
+valid_number() {
   case $1 in "" | *[!0-9]*) echo "a number from 1 to 65535"; return 1 ;; esac
   if [ "$1" -lt 1 ] || [ "$1" -gt 65535 ]; then echo "a number from 1 to 65535"; return 1; fi
-  case $(port_state "$1") in
+}
+
+# The web port: the front door's.
+valid_port() {
+  valid_number "$1" || return 1
+  case $(port_state "$1" front-door) in
     taken) echo "another program on this machine already uses port $1; pick another (e.g. 8080) or stop it"; return 1 ;;
+  esac
+}
+
+# Git's SSH port: Forgejo's own. Needs WEB_PORT, the web port just chosen.
+valid_ssh_port() {
+  valid_number "$1" || return 1
+  [ "$1" != "$WEB_PORT" ] || { echo "the web port is $WEB_PORT; git over SSH needs a port of its own (e.g. 2222)"; return 1; }
+  case $(port_state "$1" forgejo) in
+    taken) echo "another program on this machine already uses port $1; pick another (e.g. 2223) or stop it"; return 1 ;;
   esac
 }
 
@@ -203,14 +217,15 @@ keep_or_change() {
 is_wsl() { grep -qi microsoft /proc/version 2>/dev/null; }
 is_mac() { [ "$(uname -s)" = Darwin ]; }
 
-# port_state PORT: free, ours (Northworld's front door), taken, or unknown.
+# port_state PORT SERVICE: free, ours (published by Northworld's SERVICE: the
+# front door for the web, forgejo for git over SSH), taken, or unknown.
 port_state() {
   local rc=0
   command -v curl >/dev/null || { echo unknown; return 0; }
   curl -s --noproxy '*' -o /dev/null --max-time 3 "http://127.0.0.1:$1/" || rc=$?
   if [ "$rc" = 7 ]; then echo free; return 0; fi
   if [ -n "$(docker ps -q --filter label=com.docker.compose.project=northworld \
-                         --filter label=com.docker.compose.service=front-door --filter "publish=$1" 2>/dev/null)" ]; then
+                         --filter "label=com.docker.compose.service=$2" --filter "publish=$1" 2>/dev/null)" ]; then
     echo ours
   else
     echo taken
@@ -247,9 +262,30 @@ check_docker() {
   esac
 }
 
-# check_machine PORT: everything else, once Docker works. Warnings don't stop the install.
+# check_ports WEB SSH: is each of the two ports free (or already Northworld's)?
+check_ports() {
+  local web=$1 ssh=$2 port svc var eg what
+  if [ "$web" = "$ssh" ]; then
+    bad "NORTHWORLD_PORT and NORTHWORLD_SSH_PORT are both $web"
+    hint "The web and git over SSH need a port each (the default SSH port is 2222)."
+    return 0
+  fi
+  for port in "$web" "$ssh"; do
+    if [ "$port" = "$web" ]; then svc=front-door var=NORTHWORLD_PORT eg=8080 what="web port"
+    else svc=forgejo var=NORTHWORLD_SSH_PORT eg=2223 what="git SSH port"
+    fi
+    case $(port_state "$port" "$svc") in
+      free) ok "$what $port on 127.0.0.1 is free" ;;
+      ours) ok "$what $port is Northworld's (already running)" ;;
+      taken) bad "another program already uses port $port (the $what)"; hint "Stop it, or choose another port ($var, e.g. $eg)." ;;
+      *) warn "curl isn't installed, so the port and network checks are skipped"; return 0 ;;
+    esac
+  done
+}
+
+# check_machine WEB_PORT SSH_PORT: everything else, once Docker works. Warnings don't stop the install.
 check_machine() {
-  local port=$1 cpus mem gb root avail start rootless=0 host
+  local port=$1 ssh=$2 low cpus mem gb root avail start rootless=0 host
   cpus=$(docker info --format '{{.NCPU}}' 2>/dev/null || echo 0)
   mem=$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)
   gb=$((mem / 1073741824))
@@ -271,12 +307,13 @@ check_machine() {
     rootless=1
     ok "rootless Docker: root inside an agent is an unprivileged user here"
     start=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null || echo 0)
-    if [ "$port" -lt "$start" ]; then
-      warn "rootless Docker can't open port $port until you allow ports from $port once:"
-      hint "echo net.ipv4.ip_unprivileged_port_start=$port | sudo tee /etc/sysctl.d/90-northworld.conf && sudo sysctl --system"
+    low=$port; [ "$ssh" -ge "$low" ] || low=$ssh
+    if [ "$low" -lt "$start" ]; then
+      warn "rootless Docker can't open port $low until you allow ports from $low once:"
+      hint "echo net.ipv4.ip_unprivileged_port_start=$low | sudo tee /etc/sysctl.d/90-northworld.conf && sudo sysctl --system"
       if [ "$YES" = 0 ] && [ -n "$SUDO" ] && yesno "Run that now (uses sudo)?" y; then
-        echo "net.ipv4.ip_unprivileged_port_start=$port" | $SUDO tee /etc/sysctl.d/90-northworld.conf >/dev/null &&
-          $SUDO sysctl --system >/dev/null && ok "port $port allowed"
+        echo "net.ipv4.ip_unprivileged_port_start=$low" | $SUDO tee /etc/sysctl.d/90-northworld.conf >/dev/null &&
+          $SUDO sysctl --system >/dev/null && ok "port $low allowed"
       fi
     fi
   elif ! is_mac && ! is_wsl; then
@@ -284,12 +321,7 @@ check_machine() {
     hint "https://docs.docker.com/engine/security/rootless/"
   fi
   ROOTLESS=$rootless
-  case $(port_state "$port") in
-    free) ok "port $port on 127.0.0.1 is free" ;;
-    ours) ok "port $port is Northworld's (already running)" ;;
-    taken) bad "another program already uses port $port"; hint "Stop it, or choose another port (NORTHWORLD_PORT, e.g. 8080)." ;;
-    *) warn "curl isn't installed, so the port and network checks are skipped" ;;
-  esac
+  check_ports "$port" "$ssh"
   # The first start builds the Rookery and wuji from git.
   if command -v curl >/dev/null; then
     for host in $(docker compose config 2>/dev/null | sed -n 's|^ *context: \(https*://[^/ ]*\).*|\1|p' | sort -u); do
@@ -418,6 +450,18 @@ web_step() {
   fi
 }
 
+# ssh_step PORT: Forgejo's SSH server greets on 127.0.0.1:PORT.
+ssh_step() {
+  local port=$1 line='' i=0
+  while [ "$i" -lt 15 ]; do
+    line=$( (exec 3<>"/dev/tcp/127.0.0.1/$port" && IFS= read -r -t 5 l <&3 && printf '%s' "$l") 2>/dev/null || true)
+    case $line in SSH-*) ok "git over SSH answers on 127.0.0.1:$port"; return 0 ;; esac
+    sleep 2; i=$((i + 1))
+  done
+  bad "git over SSH isn't answering on 127.0.0.1:$port"
+  hint "Forgejo serves it: just ps, and just logs forgejo"
+}
+
 agents_step() {
   local since=$1 seen=0 waited=0 state code out n
   say "  The Rookery builds the agent image first: a few more minutes on the first start."
@@ -457,7 +501,7 @@ open_browser() {
 # --- The steps ---------------------------------------------------------------------------
 
 settings_step() {
-  local user email pw pw2 claude ollama agents domain port def why runtime pwnote
+  local user email pw pw2 claude ollama agents domain port ssh_port def why runtime pwnote
   ORG=$(setting NORTHWORLD_ORG northworld)
 
   say "  Enter keeps the value in [brackets]. Everything here ends up in .env, which only you can read."
@@ -537,18 +581,29 @@ settings_step() {
   done
 
   say ""
-  say "  ${B}Addresses${N}: everything is at <service>.<domain> on one port, on this machine only."
+  say "  ${B}Addresses${N}: every web page is at <service>.<domain> on one port, and git over SSH on a second"
+  say "  port. Both are on this machine only."
   hint "Keep northworld.internal and this wizard adds the names to your hosts file. Or use a domain of"
   hint "your own with a wildcard DNS record pointing at 127.0.0.1."
   ask_valid domain "Domain" "$(setting NORTHWORLD_DOMAIN northworld.internal)" valid_domain
   domain=$(keep_or_change domain "$(setting NORTHWORLD_DOMAIN northworld.internal)" "$domain") || exit 1
   def=$(setting NORTHWORLD_PORT 80)
-  if [ "$(port_state "$def")" = taken ]; then
+  if [ "$(port_state "$def" front-door)" = taken ]; then
     warn "port $def is in use by another program on this machine"
     [ "$def" != 80 ] || def=8080
   fi
-  ask_valid port "Port" "$def" valid_port
+  ask_valid port "Web port" "$def" valid_port
   port=$(keep_or_change port "$(setting NORTHWORLD_PORT 80)" "$port") || exit 1
+  WEB_PORT=$port
+  def=$(setting NORTHWORLD_SSH_PORT 2222)
+  if [ "$(port_state "$def" forgejo)" = taken ]; then
+    warn "port $def is in use by another program on this machine"
+    [ "$def" != 2222 ] || def=2223
+  fi
+  ask_valid ssh_port "Git SSH port" "$def" valid_ssh_port
+  if [ "$STARTED" = 1 ] && [ "$ssh_port" != "$(setting NORTHWORLD_SSH_PORT 2222)" ]; then
+    hint "Clones that use the old port need it changed once: git remote set-url (README, \"Upgrading\")."
+  fi
 
   SUFFIX=''; [ "$port" = 80 ] || SUFFIX=":$port"
   if [ -n "$pw" ]; then pwnote="set"; elif [ "$STARTED" = 1 ]; then pwnote="the generated one (just show)"
@@ -558,7 +613,7 @@ settings_step() {
   say "    You        $user <$email>, password $pwnote"
   say "    Models     Claude Code login: $([ -n "$claude" ] && echo set || echo none); Ollama Cloud key: $([ -n "$ollama" ] && echo set || echo none)"
   say "    Agents     ${agents:-none}${agents:+ ($runtime)}"
-  say "    Northworld http://$domain$SUFFIX (127.0.0.1 only)"
+  say "    Northworld http://$domain$SUFFIX, git over SSH on port $ssh_port (127.0.0.1 only)"
   yesno "Save this to .env and start?" y || die "Nothing saved."
 
   if [ ! -f "$ENV_FILE" ]; then cp .env.example "$ENV_FILE"; fi
@@ -576,6 +631,9 @@ settings_step() {
   if [ "$port" != "$(env_get NORTHWORLD_PORT)" ] && [ "$port$(env_get NORTHWORLD_PORT)" != 80 ]; then
     env_set NORTHWORLD_PORT "$port"
   fi
+  if [ "$ssh_port" != "$(env_get NORTHWORLD_SSH_PORT)" ] && [ "$ssh_port$(env_get NORTHWORLD_SSH_PORT)" != 2222 ]; then
+    env_set NORTHWORLD_SSH_PORT "$ssh_port"
+  fi
   if [ "$ROOTLESS" = 1 ] && [ -z "$(env_get DOCKER_SOCKET)" ]; then
     local sock
     sock=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)}
@@ -583,7 +641,7 @@ settings_step() {
     case $sock in /*.sock) [ "$sock" = /var/run/docker.sock ] || { env_set DOCKER_SOCKET "$sock"; ok "the Rookery will use rootless Docker's socket, $sock"; } ;; esac
   fi
   ok "saved .env"
-  DOMAIN=$domain PORT=$port USER_NAME=$user EMAIL=$email AGENTS=$agents
+  DOMAIN=$domain PORT=$port SSH_PORT=$ssh_port USER_NAME=$user EMAIL=$email AGENTS=$agents
 }
 
 finish() {
@@ -597,6 +655,8 @@ finish() {
   say "     signed in as you."
   say "  1. Forgejo (http://git.$DOMAIN$SUFFIX, where you are $USER_NAME): create a repository in $ORG, and push to it:"
   say "       git push http://git.$DOMAIN$SUFFIX/$ORG/<repo>.git main"
+  say "     Or over SSH: add your public key in Forgejo (Settings → SSH / GPG keys), then use the URL"
+  say "     Forgejo shows, ssh://git@git.$DOMAIN:$SSH_PORT/$ORG/<repo>.git"
   say "  2. Multica (http://multica.$DOMAIN$SUFFIX): open the Northworld workspace. Not signed in? Use $EMAIL,"
   say "     ask for a code on the login page, then \`just show\` prints it."
   if [ -n "$first" ]; then
@@ -642,7 +702,7 @@ main() {
     check)
       step "Checking this machine"
       check_docker
-      [ "$FAILURES" = 0 ] && check_machine "$(setting NORTHWORLD_PORT 80)"
+      [ "$FAILURES" = 0 ] && check_machine "$(setting NORTHWORLD_PORT 80)" "$(setting NORTHWORLD_SSH_PORT 2222)"
       [ "$FAILURES" = 0 ] || die "$FAILURES problem(s) above need fixing."
       say ""; ok "ready for Northworld"; exit 0 ;;
   esac
@@ -652,10 +712,10 @@ main() {
   check_docker
   [ "$FAILURES" = 0 ] || die "Fix the problem above, then run ./install.sh again."
   if docker volume inspect northworld_secrets >/dev/null 2>&1; then STARTED=1; fi
-  check_machine "$(setting NORTHWORLD_PORT 80)"
+  check_machine "$(setting NORTHWORLD_PORT 80)" "$(setting NORTHWORLD_SSH_PORT 2222)"
   if [ "$FAILURES" != 0 ]; then
     [ "$YES" = 0 ] || die "Fix the problem above, then run ./install.sh again."
-    say "  (You can pick another port in a moment.)"
+    say "  (You can pick other ports in a moment.)"
     FAILURES=0
   fi
 
@@ -669,8 +729,9 @@ main() {
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   start_step
 
-  step "Checking the front door"
+  step "Checking the front door and git over SSH"
   web_step "$DOMAIN" "$PORT" "$SUFFIX"
+  ssh_step "$SSH_PORT"
 
   if [ -n "$AGENTS" ]; then
     step "Waiting for the starting agents ($AGENTS)"

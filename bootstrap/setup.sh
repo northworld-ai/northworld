@@ -131,6 +131,7 @@ Northworld at http://$NW_DOMAIN$p
 
   Multica  http://multica.$NW_DOMAIN$p
   Forgejo  http://git.$NW_DOMAIN$p     push repos to $NW_ORG/ for the agents
+           SSH ssh://git@git.$NW_DOMAIN:${NW_SSH_PORT:-2222}/ (add your key in Forgejo first)
   Rookery  http://rookery.$NW_DOMAIN$p token $(val agenthost_token)
   MLflow   http://mlflow.$NW_DOMAIN$p
 

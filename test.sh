@@ -14,12 +14,12 @@ trap 'rm -rf "$tmp"' EXIT
 # in from the operator's shell (e.g. an exported CLAUDE_CODE_OAUTH_TOKEN) must
 # not reach compose's interpolation.
 unset NORTHWORLD_USER NORTHWORLD_EMAIL NORTHWORLD_PASSWORD NORTHWORLD_DOMAIN \
-      NORTHWORLD_PORT NORTHWORLD_BIND NORTHWORLD_ORG NORTHWORLD_AGENTS \
+      NORTHWORLD_PORT NORTHWORLD_SSH_PORT NORTHWORLD_BIND NORTHWORLD_ORG NORTHWORLD_AGENTS \
       CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY DOCKER_SOCKET \
       MULTICA_VERSION MLFLOW_VERSION ROOKERY_SOURCE WUJI_SOURCE || true
 
 : > "$tmp/empty.env"
-printf 'NORTHWORLD_PORT=8080\nNORTHWORLD_DOMAIN=nw.example.com\n' > "$tmp/custom.env"
+printf 'NORTHWORLD_PORT=8080\nNORTHWORLD_SSH_PORT=2223\nNORTHWORLD_DOMAIN=nw.example.com\n' > "$tmp/custom.env"
 docker compose --env-file "$tmp/empty.env" config -q
 docker compose --env-file .env.example config -q
 docker compose --env-file "$tmp/empty.env" config --format json > "$tmp/config.json"
@@ -41,8 +41,8 @@ read = lambda name: open(sources[name]).read()
 svc = c["services"]
 nets = {n: set(s.get("networks") or {}) for n, s in svc.items()}
 
-published = {n: [(p.get("host_ip"), p["published"]) for p in s.get("ports", [])] for n, s in svc.items() if s.get("ports")}
-assert published == {"front-door": [("127.0.0.1", "80")]}, published
+published = {n: [(p.get("host_ip"), p["published"], p["target"]) for p in s.get("ports", [])] for n, s in svc.items() if s.get("ports")}
+assert published == {"front-door": [("127.0.0.1", "80", 80)], "forgejo": [("127.0.0.1", "2222", 2222)]}, published
 on_agents = sorted(n for n, ns in nets.items() if "agents" in ns)
 assert on_agents == ["agent-door", "wuji"], on_agents
 assert svc["agent-door"]["networks"]["agents"]["aliases"] == ["multica.northworld.internal", "git.northworld.internal"]
@@ -101,15 +101,31 @@ assert "mailpit" not in init and "MAILPIT_URL" not in init
 assert "signin-code" in init
 assert "inbox." not in caddy
 
+# Git over SSH: Forgejo's own port, never the web port. Clone URLs carry it,
+# the front door is plain Caddy that speaks only HTTP, and the agents' door
+# serves SSH on the clone URLs' port and on the 2222 agents' http:// URLs use.
+assert fj["FORGEJO__server__SSH_PORT"] == "2222" and fj["FORGEJO__server__SSH_LISTEN_PORT"] == "2222", fj
+assert svc["front-door"]["image"] == "caddy:2-alpine" and "build" not in svc["front-door"], svc["front-door"]
+assert "layer4" not in caddy and "2222" not in caddy and "forgejo:3000" in caddy, "the front door is web only"
+assert re.search(r"layer4\s*\{\s*:\{\$NW_SSH_PORT\} :2222 \{\s*route\s*\{\s*proxy forgejo:2222", agent_door), agent_door
+assert svc["agent-door"]["environment"]["NW_SSH_PORT"] == "2222"
+assert svc["rookery"]["environment"]["FORGEJO_SSH_PORT"] == "2222"
+assert svc["setup"]["environment"]["NW_SSH_PORT"] == "2222"
+print("ok: git over SSH is Forgejo's own port on 127.0.0.1; the front door is web only; the agents' door serves SSH")
+
 cc = json.load(open(os.path.join(d, "config-custom.json")))["services"]
 p = cc["front-door"]["ports"][0]
-assert (p["published"], p["target"]) == ("8080", 8080), p
+assert (p["host_ip"], p["published"], p["target"]) == ("127.0.0.1", "8080", 8080), p
+p = cc["forgejo"]["ports"][0]
+assert (p["host_ip"], p["published"], p["target"]) == ("127.0.0.1", "2223", 2222), p
 fd_env = cc["front-door"]["environment"]
 assert (fd_env["NW_DOMAIN"], fd_env["NW_PORT_SUFFIX"], fd_env["NW_PORT"]) == ("nw.example.com", ":8080", "8080"), fd_env
 assert cc["rookery"]["environment"]["MULTICA_SERVER_URL"] == "http://multica.nw.example.com:8080"
 assert cc["forgejo"]["environment"]["FORGEJO__server__ROOT_URL"] == "http://git.nw.example.com:8080/"
-assert cc["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "8080"
-print("ok: one port on 127.0.0.1; agents see only their door and wuji; the socket, names and MLflow are where the design says")
+assert cc["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "2223"
+assert cc["agent-door"]["environment"]["NW_SSH_PORT"] == "2223"
+assert cc["rookery"]["environment"]["FORGEJO_SSH_PORT"] == "2222", "agents' http:// URLs keep port 2222"
+print("ok: the web port and the SSH port on 127.0.0.1; agents see only their door and wuji; the socket, names and MLflow are where the design says")
 EOF
 
 PYTHONPYCACHEPREFIX=$tmp/pycache python3 -m py_compile bootstrap/multica-init.py bootstrap/agents-init.py
@@ -166,7 +182,7 @@ cat > "$tmp/bin/curl" <<'EOF'
 #!/bin/sh
 case "$*" in
   *-w*) printf 200 ;;
-  *http://127.0.0.1:80/*) exit 0 ;;
+  *http://127.0.0.1:80/* | *http://127.0.0.1:2222/*) exit 0 ;;
   *http://127.0.0.1:*) exit 7 ;;
 esac
 EOF
@@ -174,12 +190,31 @@ chmod +x "$tmp/bin/docker" "$tmp/bin/curl"
 : > "$tmp/hosts"
 wizard() { (cd "$tmp/wizard" && PATH="$tmp/bin:$PATH" NW_INSTALL_HOSTS_FILE="$tmp/hosts" NW_INSTALL_SUDO='' \
   NW_INSTALL_POLL=1 NO_COLOR=1 ./install.sh "$@"); }
+# Forgejo's SSH server, as far as the wizard's last check can tell: a greeting.
+ssh_port=18522
+python3 -I -c '
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen()
+while True:
+    c, _ = s.accept(); c.sendall(b"SSH-2.0-stand-in\r\n"); c.close()
+' "$ssh_port" & ssh_pid=$!
+# shellcheck disable=SC2064
+trap "kill $ssh_pid 2>/dev/null; rm -rf '$tmp'" EXIT
 # username (reserved, then fine), email, password twice, Claude login, no Ollama
-# key, agents, domain, port (80 is taken: the offered 8080), save, add the names.
+# key, agents, domain, web port (80 is taken: the offered 8080), SSH port (2222
+# is taken, 2223 is offered; the web port is refused, then $ssh_port), save,
+# add the names.
 printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse $b#1' \
-  sk-ant-oat01-test '' 'Richard, gilfoyle' '' '' '' '' | wizard > "$tmp/wizard.out" ||
+  sk-ant-oat01-test '' 'Richard, gilfoyle' '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
+grep -q "another program already uses port 2222 (the git SSH port)" "$tmp/wizard.out"
+grep -q "Git SSH port \[2223\]" "$tmp/wizard.out"
+grep -q "the web port is 8080; git over SSH needs a port of its own" "$tmp/wizard.out"
+grep -q "git over SSH answers on 127.0.0.1:$ssh_port" "$tmp/wizard.out"
+grep -q "ssh://git@git.northworld.internal:$ssh_port/northworld/<repo>.git" "$tmp/wizard.out"
+grep -q "^NORTHWORLD_SSH_PORT=$ssh_port$" "$tmp/wizard/.env"
 grep -q "Northworld is ready" "$tmp/wizard.out"
 grep -q "handed multica-init the sign-in code" "$tmp/wizard.out"
 grep -q "Open the sign-in link" "$tmp/wizard.out"
@@ -195,6 +230,8 @@ assert s["setup"]["environment"]["NW_PASSWORD"].replace("$$", "$") == "correct h
 assert s["rookery"]["environment"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test"
 assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard,gilfoyle"
 assert s["front-door"]["ports"][0]["published"] == "8080"
+assert s["forgejo"]["ports"][0]["published"] == "18522"
+assert s["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "18522"
 assert s["multica-api"]["environment"]["FRONTEND_ORIGIN"] == "http://multica.northworld.internal:8080"
 EOF
 cp "$tmp/wizard/.env" "$tmp/env.before"
@@ -210,7 +247,8 @@ mv "$tmp/home.away" "$tmp/wizard/home"
 sed -i.bak '/^CLAUDE_CODE_OAUTH_TOKEN=/d' "$tmp/wizard/.env"
 if wizard --yes > "$tmp/wizard.out" 2>&1; then echo "FAIL: --yes started without a model key"; exit 1; fi
 grep -q "No model key" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no model key, but no 'No model key'"; exit 1; }
-echo "ok: the install wizard writes .env and the hosts file, hands over the sign-in code, re-runs without changes, and refuses bad settings and missing files"
+kill "$ssh_pid" 2>/dev/null || true
+echo "ok: the install wizard checks both ports, writes .env and the hosts file, hands over the sign-in code, re-runs without changes, and refuses bad settings and missing files"
 
 # Signing you in, for real: both doors run on spare ports in front of stand-ins
 # that echo the headers they get. Only a browser with the northworld_you
@@ -236,18 +274,26 @@ EOF
   for s in forgejo:18473 rookery:18474 multica-api:18475 multica-web:18476 mlflow:18477; do
     python3 -I "$tmp/doors/echo.py" "${s#*:}" "${s%%:*}" & pids+=($!)
   done
+  # Forgejo's SSH server: it speaks first, as ssh-keyscan expects.
+  python3 -I -c '
+import socket
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 18478)); s.listen()
+while True:
+    c, _ = s.accept(); c.sendall(b"SSH-2.0-forgejo\r\n"); c.close()
+' & pids+=($!)
   echo mul_browser > "$tmp/doors/browser-token"
   for f in front-door.Caddyfile agent-door.Caddyfile; do
     sed -e 's/forgejo:3000/127.0.0.1:18473/; s/rookery:8000/127.0.0.1:18474/g; s/multica-api:8080/127.0.0.1:18475/g' \
         -e 's/multica-web:3000/127.0.0.1:18476/; s/mlflow:5000/127.0.0.1:18477/; s/forgejo:2222/127.0.0.1:18478/' \
-        -e 's/:2222 {/:18479 {/' -e "s#/run/northworld/multica-browser/token#$tmp/doors/browser-token#" \
+        -e 's/ :2222 {/ :18479 {/' -e "s#/run/northworld/multica-browser/token#$tmp/doors/browser-token#" \
         -e "s#/srv/northworld#$PWD/home#" "doors/$f" > "$tmp/doors/$f"
   done
   # The home page's values, as compose.yaml would give them for NORTHWORLD_PORT=8080.
   (set -a; . "$tmp/secrets/caddy/caddy.env"; NW_PORT=$fd; NW_PORT_SUFFIX=:8080
    exec caddy run --config "$tmp/doors/front-door.Caddyfile" --adapter caddyfile) \
     > "$tmp/doors/front.log" 2>&1 & pids+=($!)
-  (NW_PORT=$ad exec caddy run --config "$tmp/doors/agent-door.Caddyfile" --adapter caddyfile) > "$tmp/doors/agent.log" 2>&1 & pids+=($!)
+  (NW_PORT=$ad NW_SSH_PORT=18480 exec caddy run --config "$tmp/doors/agent-door.Caddyfile" --adapter caddyfile) > "$tmp/doors/agent.log" 2>&1 & pids+=($!)
   # shellcheck disable=SC2064
   trap "kill ${pids[*]} 2>/dev/null; rm -rf '$tmp'" EXIT
   for _ in $(seq 50); do
@@ -314,6 +360,21 @@ assert (status, loc) == (303, "/") and c.startswith("northworld_you=;") and "Max
 assert get(fd, "northworld.internal", "/signed-in")[2] == {"signed_in": False}
 assert get(fd, "northworld.internal", "/signed-in", Cookie=you)[2] == {"signed_in": True}
 assert "authorization" not in sent(fd, "northworld.internal", "/heartbeat", Cookie=you)
+# Git over SSH: the agents' door passes it to Forgejo on the clone URLs' port
+# (18480 here) and on 2222 (18479); your front door's web port never does.
+import socket
+def greeting(port, say=b""):
+    with socket.create_connection(("127.0.0.1", int(port)), timeout=5) as c:
+        c.settimeout(3)
+        if say:
+            c.sendall(say)
+        try:
+            return c.recv(64)
+        except socket.timeout:
+            return b""
+for port in (18479, 18480):
+    assert greeting(port).startswith(b"SSH-2.0-forgejo"), port
+assert not greeting(fd, b"SSH-2.0-OpenSSH_9.6\r\n").startswith(b"SSH-"), "the web port must not pass SSH on"
 # The home page, rendered: every address and login filled in, no template left.
 status, h, page = get(fd, "northworld.internal", "/")
 page = page.decode()
@@ -330,6 +391,7 @@ EOF
   kill "${pids[@]}" 2>/dev/null || true
   echo "ok: the front door signs in only the browser with your cookie, which it sets only for your key or password; the agents' door never does"
   echo "ok: the front door renders the home page with your domain, port, organisation and logins"
+  echo "ok: the agents' door passes git over SSH on both its SSH ports; the web port doesn't"
 }
 
 if command -v caddy >/dev/null; then
