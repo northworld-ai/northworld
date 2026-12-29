@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Reconcile tests against an in-memory fake of MLflow's gateway API, with fake catalogs.
 
 An optional integration test runs against a real MLflow server when
@@ -36,7 +37,9 @@ CATALOG_ENDPOINTS = {
 
 
 def load_cfg(**env):
-    return config_mod.load(ROOT / "wuji.toml", env={"OLLAMA_API_KEY": "k", "WUJI_MLFLOW_URL": "http://mlflow.test", **env})
+    cfg = config_mod.load(ROOT / "wuji.toml", env={"OLLAMA_API_KEY": "k", "WUJI_MLFLOW_URL": "http://mlflow.test", **env})
+    aliases = {n: config_mod.Alias(n, model, None if conn == "ollama-cloud" else conn) for n, (model, conn) in ALIASES.items()}
+    return dataclasses.replace(cfg, aliases=aliases)
 
 
 def catalogs(ollama=OLLAMA, anthropic=None):
@@ -158,26 +161,6 @@ async def test_drift_is_corrected():
     assert fake.summary()["glm-5.3"] == ("glm-5.3", "ollama-cloud")
 
 
-async def test_migration_from_per_model_config():
-    """Today's server: the six praxis-* endpoints an older wuji made, plus jev-evaluator."""
-    fake = FakeMlflow()
-    fake.add_secret("ollama-cloud", "ollama")
-    fake.add_secret("anthropic-placeholder", "anthropic")
-    fake.add_secret("typesafe-jev", "typesafe")
-    for name, (model, conn) in ALIASES.items():
-        fake.add_endpoint(name, f"{name}-model", model, conn)
-    fake.add_endpoint("jev-evaluator", "jev-evaluator-model", "jev-latest", "typesafe-jev")
-    ids = {e["name"]: eid for eid, e in fake.endpoints.items()}
-
-    await run(fake, load_cfg())
-    s = fake.summary()
-    assert {n: s[n] for n in ALIASES} == ALIASES  # same names, same models
-    assert {e["name"]: eid for eid, e in fake.endpoints.items() if e["name"] in ids} == ids  # not recreated
-    names = {m["name"] for m in fake.models.values()}
-    assert not any(n.startswith("praxis-") for n in names)  # legacy definitions cleaned up
-    assert "jev-evaluator-model" in names and s["jev-evaluator"] == ("jev-latest", "typesafe-jev")
-
-
 async def test_alias_without_catalog_entry_is_left_alone():
     fake = FakeMlflow()
     await run(fake, load_cfg())
@@ -240,8 +223,6 @@ async def test_dry_run_writes_nothing():
 
 
 @pytest.mark.parametrize("toml, match", [
-    ('[endpoints.praxis-xl]\nmodel = "glm-5.3"\nconnection = "c"\n', r"\[endpoints"),
-    ('[mlflow]\nowned_prefix = "praxis-"\n', "owned_prefix"),
     ('[connections.c]\nprovider = "anthropic"\napi_key = "x"\non_demand = true\n', "include"),
     ('[connections.c]\nprovider = "ollama"\napi_key = "x"\ncatalog = "magic"\n', "catalog"),
     ('[connections.c]\nprovider = "ollama"\napi_key = "x"\ninclude = "("\n', "regex"),

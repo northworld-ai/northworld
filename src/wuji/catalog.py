@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Ask a provider which models it offers.
 
   openai     GET {api_base}/models (OpenAI-compatible: Ollama Cloud, OpenAI, ...)

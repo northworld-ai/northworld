@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """wuji entrypoint.
 
   wuji serve      sync MLflow's endpoints with the providers' model catalogs, then serve

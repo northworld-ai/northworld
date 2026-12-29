@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Attach Multica labels to the trace MLflow's gateway writes for each call.
 
 MLflow 3.17's gateway does not copy arbitrary request headers into its trace. It

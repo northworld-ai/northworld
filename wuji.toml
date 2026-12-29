@@ -49,14 +49,8 @@ on_demand = true
 include = "^claude-"
 
 # Optional extra names, for pinning a stable name to a model. Nothing needs them.
-# These keep the names agents were configured with before catalog sync working;
-# delete each one once no Multica agent or runtime uses it any more.
 # The model list starts with the aliases, in this order, and the rookery makes the
 # first model in the list OpenCode's default.
-[aliases]
-praxis-xl = "glm-5.3"
-praxis-large = "deepseek-v4.1-flash"
-praxis-fast = "gemma4:31b"
-praxis-small = "gpt-oss:20b"
-praxis-claude-sonnet = { model = "claude-sonnet-5-5", connection = "anthropic-placeholder" }
-praxis-claude-opus = { model = "claude-opus-5-5", connection = "anthropic-placeholder" }
+#[aliases]
+#fast = "gpt-oss:20b"                                       # the connection whose list has the model
+#smart = { model = "claude-opus-5-5", connection = "anthropic-placeholder" }
