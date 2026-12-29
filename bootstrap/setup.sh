@@ -109,7 +109,7 @@ init() {
   # wuji, and the Rookery (which also gets the Forgejo and Multica tokens below).
   kv WUJI_ADMIN_TOKEN "$(val wuji_admin_token)" | share wuji wuji.env
   { kv AGENTHOST_TOKEN "$(val agenthost_token)"; kv WUJI_ADMIN_TOKEN "$(val wuji_admin_token)"; } | share rookery rookery.env
-  # agents-init creates the starting agents through the Rookery's API.
+  # agents-init adds the starting agents through the Rookery's API.
   kv AGENTHOST_TOKEN "$(val agenthost_token)" | share agents-init rookery.env
   # Written later by forgejo-init (uid 1000) and multica-init.
   mkdir -p "$S/forgejo-token" "$S/forgejo-team" "$S/multica-token" "$S/multica-browser"

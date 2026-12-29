@@ -56,6 +56,17 @@ assert env["MULTICA_SERVER_URL"] == "http://multica.northworld.internal", env
 assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
 assert "NW_HAS_CLAUDE_LOGIN" not in svc["agents-init"]["environment"] or not svc["agents-init"]["environment"]["NW_HAS_CLAUDE_LOGIN"]
+# Add agent is one operation, in the Rookery: it does the team and the Multica agent too, so it
+# holds the team token. agents-init calls the Rookery, and Multica only for the starter task.
+assert env["FORGEJO_TEAM"] == "northworld/agents" and env["MULTICA_WORKSPACE"] == "northworld", env
+def shares(name):
+    return sorted((v.get("volume") or {}).get("subpath") for v in svc[name].get("volumes", []) if v.get("source") == "secrets")
+assert shares("agents-init") == ["agents-init", "multica-token"], shares("agents-init")
+assert nets["agents-init"] == {"rookery", "multica"}, nets["agents-init"]
+assert sorted(svc["agents-init"]["environment"]) == ["NW_AGENTS", "NW_GIT_URL", "NW_ORG", "NW_WORKSPACE_SLUG"]
+team = sorted(n for n in svc if "forgejo-team" in shares(n))
+assert team == ["forgejo-init", "rookery"], team
+assert [v.get("read_only") for v in svc["rookery"]["volumes"] if (v.get("volume") or {}).get("subpath") == "forgejo-team"] == [True]
 home = read("index.html")
 init = read("multica-init.py")
 # The home page is a Caddy template; the front door hands it every value it shows.
@@ -121,6 +132,7 @@ assert (p["host_ip"], p["published"], p["target"]) == ("127.0.0.1", "2223", 2222
 fd_env = cc["front-door"]["environment"]
 assert (fd_env["NW_DOMAIN"], fd_env["NW_PORT_SUFFIX"], fd_env["NW_PORT"]) == ("nw.example.com", ":8080", "8080"), fd_env
 assert cc["rookery"]["environment"]["MULTICA_SERVER_URL"] == "http://multica.nw.example.com:8080"
+assert cc["rookery"]["environment"]["FORGEJO_TEAM"] == "northworld/agents"
 assert cc["forgejo"]["environment"]["FORGEJO__server__ROOT_URL"] == "http://git.nw.example.com:8080/"
 assert cc["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "2223"
 assert cc["agent-door"]["environment"]["NW_SSH_PORT"] == "2223"
@@ -140,7 +152,7 @@ echo "ok: the bootstrap scripts, install.sh (and the Justfile) lint"
 
 # agents-init runs outside Compose too: it checks its list before it needs any service.
 out=$(NW_ORG=northworld NW_AGENTS='' python3 -I bootstrap/agents-init.py)
-[ "$out" = "agents-init: NORTHWORLD_AGENTS is empty; nothing to create" ] || { echo "FAIL: agents-init, no agents: $out"; exit 1; }
+[ "$out" = "agents-init: NORTHWORLD_AGENTS is empty; nothing to add" ] || { echo "FAIL: agents-init, no agents: $out"; exit 1; }
 if out=$(NW_ORG=northworld NW_AGENTS='richard,Bad_Name!' python3 -I bootstrap/agents-init.py); then
   echo "FAIL: agents-init accepted a bad agent name"; exit 1
 fi
@@ -206,7 +218,7 @@ trap "kill $ssh_pid 2>/dev/null; rm -rf '$tmp'" EXIT
 # is taken, 2223 is offered; the web port is refused, then $ssh_port), save,
 # add the names.
 printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse $b#1' \
-  sk-ant-oat01-test '' 'Richard, gilfoyle' '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
+  sk-ant-oat01-test '' 'Richard, gilfoyle=opencode' '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
 grep -q "another program already uses port 2222 (the git SSH port)" "$tmp/wizard.out"
@@ -229,7 +241,7 @@ s = json.load(open(sys.argv[1]))["services"]
 assert s["setup"]["environment"]["NW_USER"] == "kaleb", s["setup"]["environment"]
 assert s["setup"]["environment"]["NW_PASSWORD"].replace("$$", "$") == "correct horse $b#1"
 assert s["rookery"]["environment"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test"
-assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard,gilfoyle"
+assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard=claude:claude-sonnet-5-5,gilfoyle=opencode:wuji/glm-5.3"
 assert s["agents-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["front-door"]["ports"][0]["published"] == "8080"
 assert s["forgejo"]["ports"][0]["published"] == "18522"
