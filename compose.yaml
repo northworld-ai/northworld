@@ -1213,68 +1213,153 @@ configs:
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>Northworld</title>
       <style>
-        :root { color-scheme: dark; --fg: #f2f2f2; --muted: #a8a8a8; --line: #333; --card: #161616;
-                --gold: #f5d76e; --blue: #6cb6ff; --green: #5fe3a1; --violet: #d9a6ff; --red: #ff9b8f; }
+        :root { color-scheme: dark; --fg: #f3f5f7; --steel: #b8c0c9; --muted: #8a929c; --dim: #5a616a;
+                --line: #23272d; --line-hi: #3b4149; --panel: #0f1114; --bg: #060709;
+                --ok: #8ee6b5; --warn: #e9d48c; --down: #ff9088; }
         * { box-sizing: border-box; }
-        body { margin: 0; background: #0a0a0a; color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
-        main { max-width: 960px; margin: 0 auto; padding: 48px 24px; }
-        h1 { font-size: 44px; margin: 0; }
-        .sub { color: var(--gold); font-size: 20px; margin: 4px 0 32px; }
-        h2 { font-size: 18px; color: var(--gold); margin: 36px 0 12px; }
-        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
-        a.card { display: block; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--c);
-                 border-radius: 8px; padding: 14px 16px; color: var(--fg); text-decoration: none; }
-        a.card:hover { border-color: var(--c); }
-        .card b { font-size: 18px; } .card .url { color: var(--c); font-family: ui-monospace, monospace; font-size: 13px; }
-        .card p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
-        ol { padding-left: 22px; } li { margin: 6px 0; }
-        code { background: #222; border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: 14px; }
-        .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
-        .chip { display: inline-flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--line);
-                border-radius: 999px; padding: 4px 12px; font: 13px ui-monospace, monospace; }
-        .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-        .chip.ok i { background: var(--green); } .chip.warn i { background: var(--gold); } .chip.down i { background: var(--red); }
-        #you { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
-               margin: 0 0 18px; font-size: 15px; }
-        #you a { color: var(--gold); }
-        #hb-line { color: var(--muted); font-size: 14px; margin: 0; }
-        #hb-line.down { color: var(--red); }
-        footer { color: var(--muted); font-size: 13px; margin-top: 40px; border-top: 1px solid var(--line); padding-top: 12px; }
+        body { margin: 0; color: var(--fg); font: 16px/1.55 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+               background:
+                 linear-gradient(rgba(184, 192, 201, .035) 1px, transparent 1px) 0 0 / 48px 48px,
+                 linear-gradient(90deg, rgba(184, 192, 201, .035) 1px, transparent 1px) 0 0 / 48px 48px,
+                 radial-gradient(90% 55% at 50% 0%, #161a1f 0%, var(--bg) 72%) var(--bg); }
+        main { max-width: 960px; margin: 0 auto; padding: 40px 24px 48px; }
+        .mono, h2, code, .chip, .url, .idx, #hb-line, .lbl { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+
+        .hero { position: relative; display: grid; place-items: center; text-align: center; min-height: 300px; }
+        .reticle { position: absolute; width: min(400px, 92vw); height: auto; fill: none; stroke: var(--steel);
+                   stroke-width: 1; opacity: .16; pointer-events: none; }
+        .reticle .ring { stroke-dasharray: 2 9; transform-origin: 200px 200px; animation: turn 120s linear infinite; }
+        @keyframes turn { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) { .reticle .ring { animation: none; } }
+        h1 { position: relative; margin: 0; font-size: clamp(28px, 8vw, 72px); font-weight: 200;
+             letter-spacing: .32em; margin-right: -.32em; text-transform: uppercase;
+             background: linear-gradient(180deg, #ffffff 30%, #9aa3ad 100%); -webkit-background-clip: text;
+             background-clip: text; color: transparent; }
+        .sub { position: relative; margin: 10px 0 0; color: var(--steel); font-size: 13px; letter-spacing: .28em;
+               text-transform: uppercase; }
+        .lede { max-width: 620px; margin: 0 auto 28px; text-align: center; color: var(--muted); font-size: 17px; }
+        .lede b { color: var(--fg); font-weight: 500; }
+
+        #you { margin: 0 0 28px; padding: 10px 14px;
+               border: 1px solid var(--line); border-radius: 2px; background: rgba(15, 17, 20, .8); color: var(--muted);
+               font-size: 14.5px; text-align: center; }
+        #you a { color: var(--fg); }
+        #you.on { border-color: var(--line-hi); color: var(--steel); }
+
+        h2 { display: flex; align-items: center; gap: 14px; margin: 48px 0 16px; color: var(--steel);
+             font-size: 12px; font-weight: 500; letter-spacing: .3em; text-transform: uppercase; }
+        h2 .idx { color: var(--dim); letter-spacing: .1em; }
+        h2::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+
+        .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+        a.card { position: relative; display: block; padding: 16px 18px; border: 1px solid var(--line); border-radius: 2px;
+                 background: linear-gradient(180deg, #13161a 0%, var(--panel) 100%); color: var(--fg); text-decoration: none;
+                 transition: border-color .2s, box-shadow .2s; }
+        a.card::before, a.card::after { content: ""; position: absolute; width: 10px; height: 10px; border: 0 solid var(--steel);
+                                        opacity: .5; transition: opacity .2s; }
+        a.card::before { top: -1px; left: -1px; border-top-width: 1px; border-left-width: 1px; }
+        a.card::after { bottom: -1px; right: -1px; border-bottom-width: 1px; border-right-width: 1px; }
+        a.card:hover { border-color: var(--line-hi); box-shadow: 0 0 0 1px rgba(184, 192, 201, .06), 0 10px 30px rgba(0, 0, 0, .5); }
+        a.card:hover::before, a.card:hover::after { opacity: 1; }
+        .card .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+        .card b { font-size: 21px; font-weight: 500; letter-spacing: .02em; }
+        .card .idx { color: var(--dim); font-size: 12px; letter-spacing: .1em; }
+        .card .url { display: block; margin-top: 2px; color: var(--steel); font-size: 12.5px; overflow-wrap: anywhere; }
+        .card p { margin: 10px 0 0; color: var(--muted); font-size: 14.5px; }
+        .card p em { color: var(--fg); font-style: normal; font-weight: 500; }
+
+        #hb-line { margin: 0 0 14px; color: var(--steel); font-size: 13px; }
+        #hb-line::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 10px; border-radius: 50%;
+                           background: var(--ok); box-shadow: 0 0 8px var(--ok); vertical-align: 1px; }
+        #hb-line.down { color: var(--down); }
+        #hb-line.down::before { background: var(--down); box-shadow: none; }
+        .row { display: flex; align-items: flex-start; gap: 14px; margin: 8px 0; }
+        .lbl { flex: none; width: 72px; padding-top: 6px; color: var(--dim); font-size: 11px; letter-spacing: .2em; text-transform: uppercase; }
+        .chips { display: flex; flex-wrap: wrap; gap: 8px; min-height: 30px; }
+        .chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 11px; border: 1px solid var(--line);
+                border-radius: 2px; background: var(--panel); color: var(--fg); font-size: 12.5px; }
+        .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+        .chip.ok i { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+        .chip.warn i { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
+        .chip.down i { background: var(--down); }
+
+        p { margin: 0 0 12px; }
+        main > p { color: var(--muted); }
+        main > p b { color: var(--fg); font-weight: 500; }
+        main a { color: var(--fg); }
+        ol { list-style: none; counter-reset: step; padding: 0; margin: 0; }
+        li { position: relative; margin: 0 0 14px; padding-left: 44px; counter-increment: step; color: var(--muted); }
+        li::before { content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 1px; width: 30px;
+                     padding: 2px 0; border: 1px solid var(--line-hi); border-radius: 2px; color: var(--steel);
+                     font: 11.5px/1.4 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; text-align: center; }
+        li b { color: var(--fg); font-weight: 500; }
+        code { padding: 1px 6px; border: 1px solid var(--line); border-radius: 2px; background: #15181c; color: var(--fg);
+               font-size: 13.5px; overflow-wrap: anywhere; }
+        .coda { margin: 30px 0 0; color: var(--fg); font-size: 18px; font-weight: 300; letter-spacing: .02em; text-align: center; }
+        footer { margin-top: 48px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--dim);
+                 font-size: 13px; text-align: center; }
+        @media (max-width: 640px) {
+          .grid { grid-template-columns: 1fr; }
+          .hero { min-height: 240px; }
+          h1 { letter-spacing: .2em; margin-right: -.2em; }
+          .sub { font-size: 11.5px; letter-spacing: .22em; }
+        }
+        ::selection { background: var(--steel); color: var(--bg); }
       </style>
       </head>
       <body>
       <main>
-        <h1>Northworld</h1>
-        <p class="sub">Coding agents with one way in, one way out for model calls, and one way out for code.</p>
+        <header class="hero">
+          <svg class="reticle" viewBox="0 0 400 400" aria-hidden="true">
+            <circle cx="200" cy="200" r="196"/>
+            <circle class="ring" cx="200" cy="200" r="168"/>
+            <circle cx="200" cy="200" r="118"/>
+            <path d="M200 0v56M200 344v56M0 200h56M344 200h56"/>
+          </svg>
+          <div>
+            <h1>Northworld</h1>
+            <p class="sub">A closed world for built minds</p>
+          </div>
+        </header>
 
-        <p id="you"><a href="/sign-in">Sign in</a> once in this browser, and these links open signed in.</p>
+        <p class="lede">Every agent here was <b>built to order</b>. It wakes when you hand it work, acts only inside the
+           perimeter, and nothing it makes reaches your code until <b>you</b> approve it.</p>
+
+        <p id="you"><a href="/sign-in">Sign in</a> once in this browser, and every link below opens as you.</p>
 
         <div class="grid">
-          <a class="card" style="--c: var(--blue)" href="http://multica.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/northworld/issues">
-            <b>Multica</b> <span class="url">multica.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
-            <p>The task board. Write work and assign it to an agent. Not signed in here? Sign in as <code>${NORTHWORLD_EMAIL:-owner@northworld.internal}</code>; the code is in the logs: <code>just show</code>.</p>
+          <a class="card" href="http://multica.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/northworld/issues">
+            <div class="head"><b>Multica</b><span class="idx">01</span></div>
+            <span class="url">multica.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
+            <p><em>Control.</em> Write the work, assign it to an agent, and follow it on the record. Not signed in here? Sign in as
+               <code>${NORTHWORLD_EMAIL:-owner@northworld.internal}</code>; the code is in the logs: <code>just show</code>.</p>
           </a>
-          <a class="card" style="--c: var(--green)" href="http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
-            <b>Forgejo</b> <span class="url">git.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
-            <p>Git and pull requests. Push repositories to <code>${NORTHWORLD_ORG:-northworld}/</code> and every agent can work on them; you review and merge.</p>
+          <a class="card" href="http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+            <div class="head"><b>Forgejo</b><span class="idx">02</span></div>
+            <span class="url">git.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
+            <p><em>Output.</em> Every change arrives as a pull request, never straight into your code. Push repositories to
+               <code>${NORTHWORLD_ORG:-northworld}/</code> and every agent can work on them; you review and merge.</p>
           </a>
-          <a class="card" style="--c: var(--red)" href="http://rookery.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
-            <b>Rookery</b> <span class="url">rookery.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
-            <p>Creates, starts and stops agents. The starting agents come from <code>NORTHWORLD_AGENTS</code> in <code>.env</code>.</p>
+          <a class="card" href="http://rookery.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+            <div class="head"><b>Rookery</b><span class="idx">03</span></div>
+            <span class="url">rookery.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
+            <p><em>Fabrication.</em> Builds, wakes and retires the agents; each runs only while there is work. The first ones
+               come from <code>NORTHWORLD_AGENTS</code> in <code>.env</code>.</p>
           </a>
-          <a class="card" style="--c: var(--violet)" href="http://mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
-            <b>MLflow</b> <span class="url">mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
-            <p>The model gateway. Holds the provider keys and records every call, tagged by agent.</p>
+          <a class="card" href="http://mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/">
+            <div class="head"><b>MLflow</b><span class="idx">04</span></div>
+            <span class="url">mlflow.${NORTHWORLD_DOMAIN:-northworld.internal}</span>
+            <p><em>Telemetry.</em> The model gateway. Holds the provider keys and records every call, by agent, with what it cost.</p>
           </a>
         </div>
 
-        <h2>Heartbeat</h2>
-        <p id="hb-line">Asking the Rookery what is running…</p>
-        <div id="hb-services" class="chips"></div>
-        <div id="hb-agents" class="chips"></div>
-        <noscript><p>Enable JavaScript for the live heartbeat, or open the Rookery.</p></noscript>
+        <h2><span class="idx">//</span> Diagnostics</h2>
+        <p id="hb-line">Querying the Rookery…</p>
+        <div class="row"><span class="lbl">Systems</span><div id="hb-services" class="chips"></div></div>
+        <div class="row"><span class="lbl">Agents</span><div id="hb-agents" class="chips"></div></div>
+        <noscript><p>Enable JavaScript for live diagnostics, or open the Rookery.</p></noscript>
 
-        <h2>Logins</h2>
+        <h2><span class="idx">//</span> Access</h2>
         <p><b>Signed in, in one go.</b> <a href="/sign-in">Sign in</a> here once per browser, with your password, or open the
            sign-in link that <code>just show</code> prints (the install wizard opens it for you). From then on this browser is
            <code>${NORTHWORLD_USER:-owner}</code> in Forgejo, you in Multica, and in the Rookery and MLflow, with no login pages.
@@ -1283,19 +1368,21 @@ configs:
         <p><b>By hand</b>, as before: you are <code>${NORTHWORLD_USER:-owner}</code> in Forgejo and MLflow, with the password from <code>.env</code>
            (or the generated one: <code>just show</code>, or <code>docker compose run --rm setup show</code>). The Rookery asks for its own token, which <code>show</code> prints. Multica sign-in codes are printed to the backend's logs: <code>just show</code> lists the newest.</p>
 
-        <h2>Hand an agent some work</h2>
+        <h2><span class="idx">//</span> Protocol</h2>
         <ol>
-          <li>In Forgejo, create a repository in <code>${NORTHWORLD_ORG:-northworld}</code> and push to it:
+          <li><b>Seed a repository.</b> In Forgejo, create one in <code>${NORTHWORLD_ORG:-northworld}</code> and push to it:
               <code>git push http://git.${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/${NORTHWORLD_ORG:-northworld}/myrepo.git main</code></li>
-          <li>In Multica, open the <b>Northworld</b> workspace, write an issue that names that URL, and assign it to an agent.</li>
-          <li>The agent's pull request appears in Forgejo. Review it and merge.</li>
+          <li><b>Write the directive.</b> In Multica, open the <b>Northworld</b> workspace, write an issue that names that URL, and assign it to an agent.</li>
+          <li><b>Review the output.</b> The agent's pull request appears in Forgejo. Read it and merge; no agent merges its own work.</li>
         </ol>
+        <p class="coda">They propose. You decide what's real.</p>
 
-        <footer>Northworld · nothing here is reachable from the network; agents reach only Multica, Forgejo, their model gateway and the internet.</footer>
+        <footer>Northworld · nothing here is reachable from the network, and no agent can reach this page. Agents see only
+           Multica, Forgejo, their model gateway and the internet.</footer>
       </main>
       <script>
-        // The heartbeat is the Rookery's, proxied same-origin at /heartbeat by the
-        // front door: service and agent states and capacity — nothing sensitive.
+        // Diagnostics are the Rookery's heartbeat, proxied same-origin at /heartbeat by
+        // the front door: service and agent states and capacity — nothing sensitive.
         // One fetch every 30 s, no libraries.
         "use strict";
         var you = document.getElementById("you");
@@ -1330,7 +1417,7 @@ configs:
             line.textContent = hb.capacity.agents + " of " + hb.capacity.max_agents + " agents · " +
                                hb.capacity.cpus + " of " + hb.capacity.max_cpus + " CPUs · " +
                                hb.capacity.memory_mb + " of " + hb.capacity.max_memory_mb +
-                               " MB reserved · updated " + new Date().toLocaleTimeString();
+                               " MB reserved · " + new Date().toLocaleTimeString();
             services.textContent = "";
             hb.services.forEach(function (s) {
               chip(services, serviceKind(s), s.name, "state: " + s.state + (s.health ? ", health: " + s.health : ""));
@@ -1341,7 +1428,7 @@ configs:
             });
           }).catch(function () {
             line.className = "down";
-            line.textContent = "The Rookery is not answering, so there is no heartbeat. Open the Rookery to see what is wrong.";
+            line.textContent = "No signal from the Rookery. Open the Rookery to see what is wrong.";
           });
         }
 
@@ -1354,7 +1441,8 @@ configs:
         }
         fetch("/signed-in", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (s) {
           if (!s.signed_in) { return; }
-          you.textContent = "Signed in in this browser: these links open Forgejo, Multica, the Rookery and MLflow as you. ";
+          you.className = "on";
+          you.textContent = "Signed in in this browser: every link opens Forgejo, Multica, the Rookery and MLflow as you. ";
           you.appendChild(link("/sign-out", "Sign out"));
         }).catch(function () {});
 
