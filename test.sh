@@ -9,6 +9,14 @@ cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# The parse checks run with an empty env file, so .env-style variables leaking
+# in from the operator's shell (e.g. an exported CLAUDE_CODE_OAUTH_TOKEN) must
+# not reach compose's interpolation.
+unset NORTHWORLD_USER NORTHWORLD_EMAIL NORTHWORLD_PASSWORD NORTHWORLD_DOMAIN \
+      NORTHWORLD_PORT NORTHWORLD_BIND NORTHWORLD_ORG NORTHWORLD_AGENTS \
+      CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY DOCKER_SOCKET \
+      MULTICA_VERSION MLFLOW_VERSION ROOKERY_SOURCE WUJI_SOURCE || true
+
 : > "$tmp/empty.env"
 printf 'NORTHWORLD_PORT=8080\nNORTHWORLD_DOMAIN=nw.example.com\n' > "$tmp/custom.env"
 docker compose --env-file "$tmp/empty.env" config -q
@@ -44,6 +52,18 @@ assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert "NW_HAS_CLAUDE_LOGIN" not in svc["agents-init"]["environment"] or not svc["agents-init"]["environment"]["NW_HAS_CLAUDE_LOGIN"]
 assert "http://git.northworld.internal/" in open(os.path.join(d, "index.html")).read()
 
+# No email: Multica gets no SMTP settings, there is no mailpit service or
+# volume, and the sign-in code is delivered through the secrets volume.
+api_env = svc["multica-api"]["environment"]
+assert not [k for k in api_env if k.startswith("SMTP_")], api_env
+assert api_env["APP_ENV"] == "production", api_env
+assert "mailpit" not in svc, sorted(svc)
+assert "mailpit-data" not in c["volumes"], sorted(c["volumes"])
+init = open(os.path.join(d, "multica-init.py")).read()
+assert "mailpit" not in init and "MAILPIT_URL" not in init
+assert "signin-code" in init
+assert "inbox." not in open(os.path.join(d, "Caddyfile")).read()
+
 cc = json.load(open(os.path.join(d, "config-custom.json")))["services"]
 p = cc["front-door"]["ports"][0]
 assert (p["published"], p["target"]) == ("8080", 8080), p
@@ -78,8 +98,11 @@ if command -v caddy >/dev/null; then
     [ -s "$tmp/secrets/$f" ] || { echo "FAIL: setup did not write $f"; exit 1; }
   done
   ! grep -q WUJI "$tmp/secrets/agents-init/rookery.env"
-  [ "$(sh "$tmp/setup.sh" hosts | grep -c '^127.0.0.1 ')" = 6 ]
-  echo "ok: setup writes each service's secrets, takes the password from .env, and lists the names"
+  [ "$(sh "$tmp/setup.sh" hosts | grep -c '^127.0.0.1 ')" = 5 ]
+  sh "$tmp/setup.sh" signin-code 654321 >/dev/null
+  [ "$(cat "$tmp/secrets/multica-token/signin-code")" = 654321 ]
+  if sh "$tmp/setup.sh" signin-code 65432 2>/dev/null; then echo "FAIL: a short sign-in code was accepted"; exit 1; fi
+  echo "ok: setup writes each service's secrets, takes the password from .env, delivers sign-in codes, and lists the names"
   if caddy list-modules 2>/dev/null | grep -q '^layer4$'; then
     for f in Caddyfile agent-door.Caddyfile; do
       (set -a; . "$tmp/secrets/caddy/caddy.env"; NW_PORT=80 \

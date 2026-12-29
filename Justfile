@@ -8,10 +8,10 @@ default:
     @just --list
 
 # Create .env from .env.example, then start (first run: install)
-install: env hosts up
+install: env hosts up bootstrap
     @echo
-    @echo "Northworld is starting. First start builds images: allow 5-10 minutes."
-    @echo "Then: just show"
+    @echo "Northworld is finishing first-run setup (multica-init, then the agents)."
+    @echo "Progress: just ps. Addresses, logins and sign-in codes: just show"
 
 # Create .env from .env.example, unless it already exists
 env:
@@ -38,9 +38,49 @@ hosts:
 up:
     docker compose up -d
 
-# Addresses and your login
+# Multica first-run setup: give multica-init the newest sign-in code. With no
+# email, Multica prints each one-time code to its logs; this reads the newest
+# and hands it over. Run it again whenever multica-init asks for a fresh one.
+bootstrap:
+    #!/bin/sh
+    set -eu
+    echo "Waiting for multica-init to ask for a sign-in code (first start: a few minutes)..."
+    line=''
+    waited=0
+    while [ -z "$line" ]; do
+        line=$(docker compose logs -t multica-api 2>/dev/null | grep -a "Verification code for" | tail -n 1 || true)
+        [ -n "$line" ] && break
+        if [ "$waited" -ge 900 ]; then
+            echo "bootstrap: no sign-in code in multica-api's logs after 15 minutes." >&2
+            echo "Check: docker compose logs multica-init multica-api" >&2
+            exit 1
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    echo "$line"
+    code=$(printf '%s\n' "$line" | sed -nE 's/.*Verification code for [^:]*: ([0-9]{6}).*/\1/p')
+    [ -n "$code" ] || { echo "bootstrap: could not read the code from the line above" >&2; exit 1; }
+    echo "Delivering it to multica-init..."
+    docker compose run --rm --no-deps setup signin-code "$code"
+    echo "multica-init has the code and finishes Multica setup on its own."
+    echo "Progress: just ps, or just logs multica-init"
+
+# Addresses, your login, and the newest Multica sign-in code
 show:
-    @docker compose run --rm --no-deps setup show
+    #!/bin/sh
+    set -eu
+    docker compose run --rm --no-deps setup show
+    echo
+    line=$(docker compose logs -t multica-api 2>/dev/null | grep -a "Verification code for" | tail -n 1 || true)
+    if [ -n "$line" ]; then
+        echo "Multica sign-in, newest code (each lasts 10 minutes; ask for a fresh one"
+        echo "on the login page if this one is old):"
+        echo "$line"
+    else
+        echo "No Multica sign-in code yet: ask for one on the login page (or run just"
+        echo "bootstrap), then run just show again."
+    fi
 
 # What's running
 ps:

@@ -17,15 +17,15 @@ This repository runs all of Northworld on one computer, such as a work laptop: F
    - **your name, email and password.** You use them in Forgejo, and your email to sign in to Multica.
    - **a model key**, `CLAUDE_CODE_OAUTH_TOKEN` and/or `OLLAMA_API_KEY`.
    - **`NORTHWORLD_AGENTS`**, the agents to start with. The default is `richard`.
-3. **Point the names at this machine.** Run `just hosts`. It adds six lines to `/etc/hosts` and asks for your password once (sudo).
+3. **Point the names at this machine.** Run `just hosts`. It adds five lines to `/etc/hosts` and asks for your password once (sudo).
    - If you use a real domain instead (`NORTHWORLD_DOMAIN=northworld.example.com`), give it a wildcard DNS record pointing at `127.0.0.1` and skip this step.
-4. **Start.** Run `just up`. The first start takes about 5–10 minutes. `just ps` shows progress. During that time it:
+4. **Start.** Run `just install`. The first start takes about 5–10 minutes. `just ps` shows progress. During that time it:
    - generates every internal secret, and gives each service only its own;
    - creates **your** Forgejo account (an admin), and the organisation `northworld` with an `agents` team that can write to every repository in it;
-   - signs in to Multica as you and creates the **Northworld** workspace, which you own;
+   - signs in to Multica as you and creates the **Northworld** workspace, which you own. With no email configured, Multica prints each one-time sign-in code to its logs; `just install` reads the newest one and hands it to `multica-init` (`just bootstrap` is that step on its own);
    - creates the model routes in MLflow;
    - builds the agent image, then creates each agent in `NORTHWORLD_AGENTS`. For each agent, that means its container, its Forgejo user in the `agents` team, and a Multica agent of the same name (Claude Code with `praxis-claude-sonnet`, or OpenCode with `wuji/praxis-xl` if there's no Claude login). `just logs agents-init` shows how far it got.
-5. **Open `http://northworld.internal`.** `just show` prints every address and your login.
+5. **Open `http://northworld.internal`.** `just show` prints every address, your login, and the newest sign-in code.
 
 Without just, the same steps are:
 
@@ -33,6 +33,9 @@ Without just, the same steps are:
 cp .env.example .env    # then edit it
 docker compose run --rm --no-deps setup hosts | sudo tee -a /etc/hosts
 docker compose up -d
+# once multica-init asks for a sign-in code (its line appears in `docker compose logs multica-api`):
+docker compose logs -t multica-api | grep "Verification code"     # the newest code and its time
+docker compose run --rm --no-deps setup signin-code <that code>
 docker compose run --rm --no-deps setup show
 ```
 
@@ -43,7 +46,7 @@ docker compose run --rm --no-deps setup show
    git push http://git.northworld.internal/northworld/myrepo.git main
    ```
    Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
-2. **Multica** (`http://multica.northworld.internal`): sign in with your email. The code arrives in the Inbox (`http://inbox.northworld.internal`). Write an issue that names the repository's URL and assign it to Richard.
+2. **Multica** (`http://multica.northworld.internal`): sign in with your email. The one-time code is in the backend's logs: `just show` prints the newest one with its time (each lasts 10 minutes; ask for a fresh one on the login page, then `just show` again). Inviting someone to the workspace works the same way: their invitation link appears in `docker compose logs multica-api`. Write an issue that names the repository's URL and assign it to Richard.
 3. The agent's pull request appears in Forgejo. Review it and merge.
 
 The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` lead to the same services as in your browser.
@@ -53,10 +56,9 @@ The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` l
 | | Address | Login |
 |---|---|---|
 | Home | `http://northworld.internal` | none |
-| Multica | `http://multica.northworld.internal` | your email; the code arrives in the Inbox |
+| Multica | `http://multica.northworld.internal` | your email; the code: `just show` |
 | Forgejo | `http://git.northworld.internal`; SSH: `ssh://git@git.northworld.internal:80/…` | you |
 | Rookery | `http://rookery.northworld.internal` | the Rookery token (`just show`) |
-| Inbox | `http://inbox.northworld.internal` | you |
 | MLflow | `http://mlflow.northworld.internal` | you |
 
 Everything is on port 80, bound to `127.0.0.1`. If port 80 is taken, set `NORTHWORLD_PORT` (e.g. `8080`); every address then carries that port. Rootless Docker on Linux can't open port 80 until you allow it once: `echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/90-northworld.conf && sudo sysctl --system`.
@@ -75,7 +77,7 @@ What each part can reach:
   - **the agents' door**, a second front door that serves only `multica.` and `git.`, plus Forgejo's SSH;
   - **wuji**, for model calls.
   
-  They can't reach the Rookery, the Inbox (which holds sign-in codes), MLflow or the home page: nothing on their network answers for those. Agents do share that one network with each other, as in the guide, and nothing listens inside an agent unless the agent starts it.
+  They can't reach the Rookery, MLflow or the home page: nothing on their network answers for those. They can't read the sign-in codes either: with no email, those are printed to `multica-api`'s logs, which only the host can read. Agents do share that one network with each other, as in the guide, and nothing listens inside an agent unless the agent starts it.
 - **Your front door** is the only thing on the published port. It is never on the agents' network.
 - **The Rookery** is the only container with the Docker socket and the Forgejo admin token. Its page asks for its own token.
 - **Secrets.** Each service mounts only its own share of the `secrets` volume:
@@ -102,8 +104,10 @@ What each part can reach:
 
 | just | docker compose | |
 |---|---|---|
+| `just install` | `env`, `hosts`, `up -d`, `bootstrap` | first run: settings, names, start, Multica sign-in |
 | `just up` | `docker compose up -d` | start, or apply changes to `.env` (new agents included) |
-| `just show` | `docker compose run --rm --no-deps setup show` | addresses and your login |
+| `just bootstrap` | `logs`, `run --rm --no-deps setup signin-code <code>` | hand multica-init the newest sign-in code |
+| `just show` | `setup show`; `logs -t multica-api \| grep Verification` | addresses, your login, and the newest sign-in code with its time |
 | `just ps` | `docker compose ps -a` | what's running |
 | `just logs rookery` | `docker compose logs -f rookery` | a service's logs (an agent's: `docker logs agenthost-richard`) |
 | `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | everything at its latest version |
