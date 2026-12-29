@@ -19,7 +19,7 @@ echo "ok: compose.yaml parses with no settings, and with .env.example"
 
 # `config` re-escapes $ as $$; undo that to get each file as the container sees it.
 python3 - "$tmp" <<'EOF'
-import json, os, sys
+import json, os, re, sys
 d = sys.argv[1]
 c = json.load(open(os.path.join(d, "config.json")))
 for name, cfg in c["configs"].items():
@@ -41,8 +41,15 @@ assert sock == ["rookery"], "only the Rookery gets the Docker socket"
 env = svc["rookery"]["environment"]
 assert env["MULTICA_SERVER_URL"] == "http://multica.northworld.internal", env
 assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
+assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
 assert "NW_HAS_CLAUDE_LOGIN" not in svc["agents-init"]["environment"] or not svc["agents-init"]["environment"]["NW_HAS_CLAUDE_LOGIN"]
-assert "http://git.northworld.internal/" in open(os.path.join(d, "index.html")).read()
+home = open(os.path.join(d, "index.html")).read()
+assert "http://git.northworld.internal/" in home
+assert 'fetch("/heartbeat"' in home and "hb-services" in home and "hb-agents" in home
+caddy = open(os.path.join(d, "Caddyfile")).read()
+assert re.search(r"handle\s+/heartbeat\s*\{[^}]*reverse_proxy rookery:8000", caddy), "the front door must proxy /heartbeat to the Rookery"
+assert caddy.index("handle /heartbeat") < caddy.rindex("handle {"), "the heartbeat handle comes first"
+print("ok: the home page reads /heartbeat, which the front door proxies to the Rookery")
 
 cc = json.load(open(os.path.join(d, "config-custom.json")))["services"]
 p = cc["front-door"]["ports"][0]
