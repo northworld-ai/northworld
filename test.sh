@@ -3,7 +3,8 @@
 # parses, the design's network and port rules hold, and the scripts, doors
 # and home page it mounts lint and run. Needs the docker CLI with the compose
 # plugin and python3; uses shellcheck, just, and a caddy built with caddy-l4
-# when they are on PATH.
+# when they are on PATH. When a Docker daemon answers, it also starts Forgejo
+# from compose.yaml on new, throwaway volumes (NW_TEST_DOCKER=0 skips that).
 #   ./test.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -117,6 +118,13 @@ forgejo_files = {f["target"]: f["source"] for f in svc["forgejo"]["configs"]}
 assert forgejo_files == {f"{css}/css/theme-northworld.css": "forgejo-theme.css", f"{css}/css/northworld-tokens.css": "northworld-tokens.css",
                          f"{css}/img/logo.svg": "forgejo-logo.svg", f"{css}/img/favicon.svg": "forgejo-favicon.svg"}, forgejo_files
 assert {f["target"]: f["source"] for f in svc["front-door"]["configs"]}["/srv/northworld/northworld-tokens.css"] == "northworld-tokens.css"
+# Those theme files make Docker create custom/ as root on a new volume, so
+# forgejo-volume makes it Forgejo's first: same image, the volume and nothing else.
+prep = svc["forgejo-volume"]
+assert svc["forgejo"]["depends_on"]["forgejo-volume"]["condition"] == "service_completed_successfully", svc["forgejo"]["depends_on"]
+assert prep["image"] == svc["forgejo"]["image"] == svc["forgejo-init"]["image"], prep["image"]
+assert not prep.get("configs") and [(v["source"], v["target"]) for v in prep["volumes"]] == [("forgejo-data", "/var/lib/gitea")], prep
+assert "chown 1000:1000 /var/lib/gitea/custom" in " ".join(prep["entrypoint"]), prep["entrypoint"]
 print("ok: the home page and Forgejo's theme share one palette, and compose.yaml installs the theme and makes it the default")
 
 # Signing you in: the home page offers it, Forgejo trusts its header (web pages
@@ -530,4 +538,60 @@ EOF
   echo "ok: against a real Forgejo, forgejo-init creates the starter repository: private, a typo in its README, main protected"
 else
   echo "skip: forgejo not on PATH (forgejo-init not run against a real Forgejo)"
+fi
+
+# Forgejo as compose.yaml ships it, theme mounts and all, on a brand-new volume.
+# Docker creates the directories for those mounts (custom/public/assets/...) as
+# root, and Forgejo, which runs as 1000:1000, then couldn't create custom/conf
+# and never became healthy. forgejo-volume makes custom Forgejo's before Forgejo
+# starts. Run twice: on a new volume, and on one where an earlier start (before
+# forgejo-volume existed) left custom root's. Each run is its own Compose
+# project, so its volumes are new and `down -v` removes them; your Northworld is
+# not touched. Needs a Docker daemon, and pulls Forgejo's image.
+forgejo_live() {
+  local project=$1 break_first=$2 env=$tmp/$1.env port id state='' owner=''
+  port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  printf 'NORTHWORLD_SSH_PORT=%s\n' "$port" > "$env"
+  dc() { docker compose -p "$project" --env-file "$env" "$@"; }
+  # shellcheck disable=SC2064
+  trap "docker compose -p '$project' --env-file '$env' down -v --remove-orphans >/dev/null 2>&1; rm -rf '$tmp'" EXIT
+  if [ "$break_first" = 1 ]; then
+    # What a first start did before forgejo-volume: the secrets, then Forgejo's
+    # container with its theme mounts on the new volume.
+    dc run --rm setup >/dev/null 2>&1 || { dc logs setup; echo "FAIL: setup, for $project"; exit 1; }
+    owner=$(dc run --rm --no-deps -T --entrypoint stat forgejo -c %u:%g /var/lib/gitea/custom | tr -d '\r')
+    [ "$owner" = 0:0 ] ||
+      echo "note: Docker left custom/ owned by '$owner', not root, on a new volume; this run doesn't exercise the fix"
+  fi
+  dc up -d forgejo || { dc logs forgejo-volume; echo "FAIL: Forgejo didn't start ($project)"; exit 1; }
+  id=$(dc ps -q forgejo)
+  for _ in $(seq 90); do
+    state=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null || true)
+    [ "$state" = healthy ] && break
+    sleep 2
+  done
+  [ "$state" = healthy ] || { dc logs --tail 30 forgejo; echo "FAIL: Forgejo never became healthy ($project: $state)"; exit 1; }
+  dc exec -T forgejo curl -fsS -o /dev/null http://127.0.0.1:3000/api/healthz
+  owner=$(dc exec -T forgejo stat -c %u:%g /var/lib/gitea/custom | tr -d '\r')
+  [ "$owner" = 1000:1000 ] || { echo "FAIL: custom/ isn't Forgejo's: $owner"; exit 1; }
+  dc exec -T forgejo curl -fsS http://127.0.0.1:3000/assets/css/theme-northworld.css > "$tmp/$project.css"
+  cmp -s theme/forgejo-theme.css "$tmp/$project.css" || { echo "FAIL: Forgejo doesn't serve theme/forgejo-theme.css"; exit 1; }
+  dc exec -T forgejo curl -fsS http://127.0.0.1:3000/assets/img/logo.svg > "$tmp/$project.svg"
+  cmp -s theme/forgejo-logo.svg "$tmp/$project.svg" || { echo "FAIL: Forgejo doesn't serve theme/forgejo-logo.svg"; exit 1; }
+  dc exec -T forgejo curl -fsS http://127.0.0.1:3000/ > "$tmp/$project.html"
+  grep -q '/assets/css/theme-northworld\.css' "$tmp/$project.html" || { echo "FAIL: Forgejo's pages don't use the northworld theme"; exit 1; }
+  dc down -v --remove-orphans >/dev/null 2>&1
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+}
+
+if [ "${NW_TEST_DOCKER:-1}" = 0 ]; then
+  echo "skip: NW_TEST_DOCKER=0 (Forgejo not started from compose.yaml)"
+elif docker info >/dev/null 2>&1; then
+  forgejo_live "northworld-test-$$-new" 0
+  echo "ok: Forgejo from compose.yaml, on a new volume with its theme mounts, becomes healthy and serves the northworld theme"
+  forgejo_live "northworld-test-$$-old" 1
+  echo "ok: on a volume an earlier start left with custom/ root's, forgejo-volume gives it back to Forgejo, which starts"
+else
+  echo "skip: no Docker daemon (Forgejo not started from compose.yaml on a new volume)"
 fi
