@@ -83,12 +83,87 @@ EOF
 python3 -m py_compile "$tmp/multica-init.py" "$tmp/agents-init.py"
 if command -v shellcheck >/dev/null; then
   shellcheck -s sh "$tmp/setup.sh"
-  shellcheck -s bash "$tmp/forgejo-init.sh"
+  shellcheck -s bash "$tmp/forgejo-init.sh" install.sh
 else
-  sh -n "$tmp/setup.sh"; bash -n "$tmp/forgejo-init.sh"
+  sh -n "$tmp/setup.sh"; bash -n "$tmp/forgejo-init.sh"; bash -n install.sh
 fi
 command -v just >/dev/null && just --list >/dev/null
-echo "ok: embedded scripts (and the Justfile) lint"
+echo "ok: embedded scripts, install.sh (and the Justfile) lint"
+
+# The wizard, end to end, against a stand-in for Docker: answers on stdin, the
+# names go to a scratch hosts file, and port 80 is taken by "another program".
+mkdir -p "$tmp/wizard" "$tmp/bin"
+cp install.sh compose.yaml .env.example "$tmp/wizard/"
+real_docker=$(command -v docker)
+cat > "$tmp/bin/docker" <<EOF
+#!/bin/sh
+domain=\$(sed -n "s/^NORTHWORLD_DOMAIN=//p" .env 2>/dev/null | tr -d "'")
+case "\$*" in
+  info | "info --format {{.DockerRootDir}}") ;;
+  "info --format {{.NCPU}}") echo 8 ;;
+  "info --format {{.MemTotal}}") echo 16000000000 ;;
+  "info --format {{range .SecurityOptions}}{{.}} {{end}}") echo "name=seccomp,profile=builtin " ;;
+  "version --format {{.Server.Version}}") echo 29.0.0 ;;
+  "compose version --short") echo 2.40.0 ;;
+  "volume inspect northworld_secrets") [ -f started ] ;;
+  "ps "*) ;;
+  "compose config"*) exec "$real_docker" "\$@" ;;
+  "compose run --rm --no-deps setup hosts") NW_DOMAIN=\${domain:-northworld.internal} sh "$tmp/setup.sh" hosts ;;
+  "compose run --rm --no-deps setup show") echo "Northworld at http://\${domain:-northworld.internal}"; echo "If these names don't open, ..." ;;
+  # A first start: \`up\` waits until multica-init has its sign-in code.
+  "compose up -d") [ -f started ] || { i=0; until [ -f code ] || [ \$i -ge 50 ]; do sleep 0.1; i=\$((i + 1)); done; [ -f code ]; } && touch started ;;
+  "compose logs --no-log-prefix --tail 1 multica-init") [ -f code ] || echo "multica-init: sign-in code for kaleb@example.com requested; it's in the backend's logs" ;;
+  "compose logs --no-log-prefix multica-api") echo "Verification code for kaleb@example.com: 123456" ;;
+  "compose run --rm --no-deps setup signin-code 123456") echo 123456 > code ;;
+  "compose ps -a --format {{.State}} {{.ExitCode}} agents-init") echo "exited 0" ;;
+  "compose logs --no-log-prefix --since "*" agents-init") echo "agents-init: richard: creating its container (Rookery)" ;;
+  *) echo "fake docker: unexpected: \$*" >&2; exit 1 ;;
+esac
+EOF
+cat > "$tmp/bin/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *-w*) printf 200 ;;
+  *http://127.0.0.1:80/*) exit 0 ;;
+  *http://127.0.0.1:*) exit 7 ;;
+esac
+EOF
+chmod +x "$tmp/bin/docker" "$tmp/bin/curl"
+: > "$tmp/hosts"
+wizard() { (cd "$tmp/wizard" && PATH="$tmp/bin:$PATH" NW_INSTALL_HOSTS_FILE="$tmp/hosts" NW_INSTALL_SUDO='' \
+  NW_INSTALL_POLL=1 NO_COLOR=1 ./install.sh "$@"); }
+# username (reserved, then fine), email, password twice, Claude login, no Ollama
+# key, agents, domain, port (80 is taken: the offered 8080), save, add the names.
+printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse $b#1' \
+  sk-ant-oat01-test '' 'Richard, gilfoyle' '' '' '' '' | wizard > "$tmp/wizard.out" ||
+  { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
+grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
+grep -q "Northworld is ready" "$tmp/wizard.out"
+grep -q "handed multica-init the sign-in code" "$tmp/wizard.out"
+[ "$(stat -c %a "$tmp/wizard/.env" 2>/dev/null || stat -f %Lp "$tmp/wizard/.env")" = 600 ]
+grep -q '^# --- You' "$tmp/wizard/.env"
+[ "$(grep -c '^127.0.0.1 .*northworld.internal$' "$tmp/hosts")" = 5 ]
+(cd "$tmp/wizard" && "$real_docker" compose config --format json) > "$tmp/wizard.json"
+python3 - "$tmp/wizard.json" <<'EOF'
+import json, sys
+s = json.load(open(sys.argv[1]))["services"]
+assert s["setup"]["environment"]["NW_USER"] == "kaleb", s["setup"]["environment"]
+assert s["setup"]["environment"]["NW_PASSWORD"].replace("$$", "$") == "correct horse $b#1"
+assert s["rookery"]["environment"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test"
+assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard,gilfoyle"
+assert s["front-door"]["ports"][0]["published"] == "8080"
+assert s["multica-api"]["environment"]["FRONTEND_ORIGIN"] == "http://multica.northworld.internal:8080"
+EOF
+cp "$tmp/wizard/.env" "$tmp/env.before"
+wizard --yes > "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: the wizard, again with --yes"; exit 1; }
+cmp -s "$tmp/env.before" "$tmp/wizard/.env" || { diff "$tmp/env.before" "$tmp/wizard/.env"; echo "FAIL: --yes changed .env"; exit 1; }
+[ "$(grep -c northworld.internal "$tmp/hosts")" = 5 ] || { echo "FAIL: a re-run added the names again"; exit 1; }
+grep -q "handed multica-init" "$tmp/wizard.out" && { echo "FAIL: a re-run handed over a sign-in code nobody asked for"; exit 1; }
+wizard check > /dev/null
+sed -i.bak '/^CLAUDE_CODE_OAUTH_TOKEN=/d' "$tmp/wizard/.env"
+if wizard --yes > "$tmp/wizard.out" 2>&1; then echo "FAIL: --yes started without a model key"; exit 1; fi
+grep -q "No model key" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no model key, but no 'No model key'"; exit 1; }
+echo "ok: the install wizard writes .env and the hosts file, hands over the sign-in code, re-runs without changes, and refuses bad settings"
 
 if command -v caddy >/dev/null; then
   mkdir "$tmp/secrets"

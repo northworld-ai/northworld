@@ -1,39 +1,55 @@
 # Northworld
 
-This repository runs all of Northworld on one computer, such as a work laptop: Forgejo (git), Multica (the task board), the MLflow AI Gateway, wuji, the Rookery, and a home page that links to them and shows a live heartbeat of what is running. It is one `compose.yaml`, plus `.env.example` and a `Justfile` for convenience. Nothing is reachable from the network. You and the agents use the same addresses.
+This repository runs all of Northworld on one computer, such as a work laptop: Forgejo (git), Multica (the task board), the MLflow AI Gateway, wuji, the Rookery, and a home page that links to them and shows a live heartbeat of what is running. It is one `compose.yaml`, an install wizard (`install.sh`), and `.env.example` and a `Justfile` for convenience. Nothing is reachable from the network. You and the agents use the same addresses.
 
 ## What you need
 
 - **Docker.** On a Mac or Windows laptop, [Docker Desktop](https://www.docker.com/products/docker-desktop/). On Linux, Docker Engine 26 or later with Compose v2.30 or later. Apple Silicon is fine.
   - Give Docker about 4 CPUs, 8 GB of memory and 15 GB of disk.
-- **[just](https://just.systems)** (optional; `brew install just`). Every recipe is a plain `docker compose` command, listed below, so you can skip it. On Windows, run it from WSL.
+- **On Windows, WSL.** Run the wizard (and `just`) from a WSL terminal, with Docker Desktop's WSL integration turned on.
+- **[just](https://just.systems)** (optional; `brew install just`). Every recipe is either the wizard or a plain `docker compose` command, listed below, so you can skip it.
 - **A model key.** A Claude subscription login (`claude setup-token`) or an Ollama Cloud key, or both.
 - **Internet access.** The first start downloads images and builds the Rookery and wuji from source (`ROOKERY_SOURCE`, `WUJI_SOURCE`). After that, agents use it for model calls and package installs.
 
 ## Install
 
-1. **Get it.** `git clone https://git.lab.kpom.one/kpom/northworld.git && cd northworld`. Only `compose.yaml` is required; `.env.example` and `Justfile` make it easier.
-2. **Create your settings.** Run `just env`, which copies `.env.example` to `.env`. Then fill in:
-   - **your name, email and password.** You use them in Forgejo, and your email to sign in to Multica.
-   - **a model key**, `CLAUDE_CODE_OAUTH_TOKEN` and/or `OLLAMA_API_KEY`.
-   - **`NORTHWORLD_AGENTS`**, the agents to start with. The default is `richard`.
-3. **Point the names at this machine.** Run `just hosts`. It adds five lines to `/etc/hosts` and asks for your password once (sudo).
-   - If you use a real domain instead (`NORTHWORLD_DOMAIN=northworld.example.com`), give it a wildcard DNS record pointing at `127.0.0.1` and skip this step.
-4. **Start.** Run `just install`. The first start takes about 5–10 minutes. `just ps` shows progress. During that time it:
+```sh
+git clone https://git.lab.kpom.one/kpom/northworld.git && cd northworld
+./install.sh
+```
+
+`install.sh` is a wizard. It walks you through six steps and tells you how to fix anything it finds:
+
+1. **Checks this machine.** Docker and Compose are installed, running and new enough. Docker has enough CPUs, memory and disk. The port is free. The sources the Rookery and wuji build from can be reached. With rootless Docker, it also checks that the port can be opened, and offers the one-time fix.
+2. **Asks for your settings.** It asks for your username, email and password (or generates one), and a model key. Then the starting agents (default `richard`), and the domain and port. Enter keeps the value shown. It shows a summary, then writes `.env` (mode 0600) and keeps its comments.
+3. **Points the names at this machine.** It adds the five names to `/etc/hosts` (with sudo, once), unless they already resolve. On WSL it also tells you what to add to the Windows hosts file. With a real domain, it shows the wildcard DNS record that does this instead.
+4. **Starts Northworld** with `docker compose up -d`. The first start takes about 5–10 minutes. During that time it:
    - generates every internal secret, and gives each service only its own;
    - creates **your** Forgejo account (an admin), and the organisation `northworld` with an `agents` team that can write to every repository in it;
-   - signs in to Multica as you and creates the **Northworld** workspace, which you own. With no email configured, Multica prints each one-time sign-in code to its logs; `just install` reads the newest one and hands it to `multica-init` (`just bootstrap` is that step on its own);
-   - creates the model routes in MLflow;
-   - builds the agent image, then creates each agent in `NORTHWORLD_AGENTS`. For each agent, that means its container, its Forgejo user in the `agents` team, and a Multica agent of the same name (Claude Code with `praxis-claude-sonnet`, or OpenCode with `wuji/praxis-xl` if there's no Claude login). `just logs agents-init` shows how far it got.
-5. **Open `http://northworld.internal`.** `just show` prints every address, your login, and the newest sign-in code.
+   - signs in to Multica as you and creates the **Northworld** workspace, which you own. Multica sends no email: it prints each one-time sign-in code to its logs. The wizard reads the code `multica-init` asked for and hands it over, so this happens without you;
+   - creates the model routes in MLflow.
 
-Without just, the same steps are:
+   If a service fails, the wizard shows which one, and the end of its log.
+5. **Checks the front door** answers, by address and by name.
+6. **Waits for the starting agents.** The Rookery builds the agent image, then creates each agent in `NORTHWORLD_AGENTS`. For each agent, that means its container, its Forgejo user in the `agents` team, and a Multica agent of the same name. It uses Claude Code with `praxis-claude-sonnet`, or OpenCode with `wuji/praxis-xl` if there's no Claude login. Ctrl-C stops the waiting, not Northworld.
+
+At the end it prints every address and your login, with what to do next. It also offers to open `http://northworld.internal`.
+
+**Running it again is safe.** It starts from your current `.env`, and setup leaves alone anything that already exists. Run it again to change a setting, or to carry on after fixing a problem. A few settings can't be changed after the first start (see [Day to day](#day-to-day)), and it warns before changing those.
+
+| | |
+|---|---|
+| `./install.sh` (`just install`) | the wizard |
+| `./install.sh --yes` | the same, with no questions: `.env` as it is (for scripts) |
+| `./install.sh check` (`just check`) | only check this machine |
+| `./install.sh hosts` (`just hosts`) | only add the names to `/etc/hosts` |
+
+**By hand**, without the wizard:
 
 ```sh
-cp .env.example .env    # then edit it
-docker compose run --rm --no-deps setup hosts | sudo tee -a /etc/hosts
-docker compose up -d
-# once multica-init asks for a sign-in code (its line appears in `docker compose logs multica-api`):
+cp .env.example .env && chmod 600 .env   # then edit it: you, a model key, NORTHWORLD_AGENTS
+docker compose run --rm --no-deps setup hosts | sudo tee -a /etc/hosts   # or a wildcard DNS record → 127.0.0.1
+docker compose up -d   # a first start waits here for multica-init's sign-in code. In a second terminal:
 docker compose logs -t multica-api | grep "Verification code"     # the newest code and its time
 docker compose run --rm --no-deps setup signin-code <that code>
 docker compose run --rm --no-deps setup show
@@ -106,9 +122,9 @@ What each part can reach:
 
 | just | docker compose | |
 |---|---|---|
-| `just install` | `env`, `hosts`, `up -d`, `bootstrap` | first run: settings, names, start, Multica sign-in |
+| `just install` | `./install.sh` | the wizard: check, settings, names, start, Multica sign-in, agents. Again to change a setting |
 | `just up` | `docker compose up -d` | start, or apply changes to `.env` (new agents included) |
-| `just bootstrap` | `logs`, `run --rm --no-deps setup signin-code <code>` | hand multica-init the newest sign-in code |
+| `just bootstrap` | `logs`, `run --rm --no-deps setup signin-code <code>` | hand multica-init the newest sign-in code (the wizard does this for you) |
 | `just show` | `setup show`; `logs -t multica-api \| grep Verification` | addresses, your login, and the newest sign-in code with its time |
 | `just ps` | `docker compose ps -a` | what's running |
 | `just logs rookery` | `docker compose logs -f rookery` | a service's logs (an agent's: `docker logs agenthost-richard`) |
@@ -129,6 +145,7 @@ What each part can reach:
 - agents share their network with only their door and wuji;
 - the Docker socket and the names are where this README says;
 - the home page's heartbeat is wired: the page reads `/heartbeat`, and the front door proxies it to the Rookery;
-- the embedded scripts lint and run.
+- the embedded scripts and `install.sh` lint and run;
+- the wizard runs end to end against a stand-in for Docker. It writes `.env` and the hosts entries from the answers it's given, and hands `multica-init` its sign-in code while `up` waits. A second run with `--yes` changes nothing, and a missing model key is refused.
 
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.

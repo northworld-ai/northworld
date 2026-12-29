@@ -1,5 +1,6 @@
-# Northworld. `just` lists the recipes; each one is a plain docker compose
-# command, so you can also run them by hand.
+# Northworld. `just` lists the recipes. `install`, `check` and `hosts` run the
+# wizard (install.sh); the rest are plain docker compose commands, so you can
+# also run them by hand.
 
 set dotenv-load := false
 
@@ -7,32 +8,24 @@ set dotenv-load := false
 default:
     @just --list
 
-# Create .env from .env.example, then start (first run: install)
-install: env hosts up bootstrap
-    @echo
-    @echo "Northworld is finishing first-run setup (multica-init, then the agents)."
-    @echo "Progress: just ps. Addresses, logins and sign-in codes: just show"
+# The install wizard; re-run it to change a setting (`just install --yes` asks nothing)
+install *args:
+    ./install.sh {{args}}
 
-# Create .env from .env.example, unless it already exists
+# Check this machine for what Northworld needs (Docker, memory, the port)
+check:
+    ./install.sh check
+
+# Create .env from .env.example to edit by hand, unless it already exists
 env:
     #!/bin/sh
     if [ -f .env ]; then echo ".env already exists; leaving it alone"; exit 0; fi
-    cp .env.example .env
-    echo "Created .env. Set your name, email, password and a model key in it, then run: just install"
-    exit 1
+    cp .env.example .env && chmod 600 .env
+    echo "Created .env. Set your name, email, password and a model key in it, then run: just install --yes"
 
 # Point Northworld's names at this machine in /etc/hosts (asks for sudo once)
 hosts:
-    #!/bin/sh
-    set -eu
-    lines=$(docker compose run --rm --no-deps setup hosts)
-    missing=$(printf '%s\n' "$lines" | while read -r ip name; do
-      [ "$ip" = "#" ] && continue
-      grep -Eq "^[^#]*[[:space:]]$name([[:space:]]|\$)" /etc/hosts || echo "$ip $name"
-    done)
-    if [ -z "$missing" ]; then echo "/etc/hosts already has Northworld's names"; exit 0; fi
-    echo "Adding to /etc/hosts:"; echo "$missing"
-    printf '\n# Northworld\n%s\n' "$missing" | sudo tee -a /etc/hosts >/dev/null
+    ./install.sh hosts
 
 # Start Northworld, or apply changes to .env
 up:
