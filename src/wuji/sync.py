@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Keep the endpoint set current while wuji runs.
 
   * every `sync_interval` seconds, re-read the providers' catalogs (reconcile without

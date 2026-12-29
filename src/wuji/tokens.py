@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Agent tokens: the forgejo pattern.
 
 A trusted caller (the rookery) asks wuji for a token, using wuji's admin token,

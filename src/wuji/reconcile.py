@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Keep MLflow's gateway endpoints in step with what the providers offer.
 
 For every configured connection wuji asks the provider for its model catalog and keeps one
@@ -46,11 +47,6 @@ def endpoint_name(model: str) -> str:
 
 def model_definition_name(endpoint: str) -> str:
     return f"{DEF_PREFIX}{endpoint}"
-
-
-def legacy_definition_name(endpoint: str) -> str:
-    """What wuji called an endpoint's model definition before catalog sync."""
-    return f"{endpoint}-model"
 
 
 @dataclass(frozen=True)
@@ -241,7 +237,6 @@ async def reconcile(
         return d is not None and d.get("name") == model_definition_name(e["name"])
 
     entries: list[Entry] = []
-    managed: set[str] = set()
 
     # --- wanted endpoints -----------------------------------------------------
     for w in wants.values():
@@ -286,7 +281,6 @@ async def reconcile(
                 if not dry_run:
                     await api.update_endpoint(existing["endpoint_id"], md_id)
         refs[w.endpoint] = {md_id}
-        managed.add(w.endpoint)
         entries.append(Entry(w.consumer, w.endpoint, w.model, conn.name, conn.provider, w.alias))
 
     # --- endpoints wuji owns but no longer wants ---------------------------------
@@ -308,7 +302,6 @@ async def reconcile(
             model = d.get("model_name") or name
             consumer = model if endpoint_name(model) == name else name
             entries.append(Entry(consumer, name, model, conn.name, conn.provider))
-            managed.add(name)
             continue
         why = f"{conn.name} no longer offers {d.get('model_name')!r}" if conn else "its connection is not configured"
         if cfg.prune:
@@ -321,11 +314,10 @@ async def reconcile(
 
     # --- model definitions nothing uses any more ---------------------------------
     used = set().union(*refs.values()) if refs else set()
-    legacy = {legacy_definition_name(n) for n in managed}
     for d in sorted(defs.values(), key=lambda d: d["name"]):
         if d["model_definition_id"] in used:
             continue
-        if not (d["name"].startswith(DEF_PREFIX) or d["name"] in legacy):
+        if not d["name"].startswith(DEF_PREFIX):
             continue
         plan.do(f"delete unused model definition {d['name']}")
         if not dry_run:

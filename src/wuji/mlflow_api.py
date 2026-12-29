@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Thin client for the parts of MLflow's REST API that wuji uses.
 
 Paths and payloads match MLflow 3.17 (`mlflow/store/tracking/gateway/rest_mixin.py`

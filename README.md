@@ -165,12 +165,11 @@ touching its users:
 
 ```toml
 [aliases]
-praxis-xl = "glm-5.3"                     # the connection whose list has the model
-praxis-claude-opus = { model = "claude-opus-5-5", connection = "anthropic-placeholder" }
+fast = "gpt-oss:20b"                      # the connection whose list has the model
+smart = { model = "claude-opus-5-5", connection = "anthropic-placeholder" }
 ```
 
-The shipped `wuji.toml` keeps the six `praxis-*` names agents were set up with; remove each
-once nothing uses it.
+The shipped `wuji.toml` defines none.
 
 `GET /gateway/openai/v1/models` (OpenAI format) and `GET /gateway/anthropic/v1/models`
 (Anthropic format) list what each route can serve: aliases first, then each provider's
@@ -222,3 +221,7 @@ uv venv && uv pip install -e '.[dev]'
 # also against a disposable MLflow (creates endpoints there):
 WUJI_TEST_MLFLOW_URL=http://127.0.0.1:5000 .venv/bin/pytest
 ```
+
+## License
+
+[GNU AGPL-3.0](LICENSE).

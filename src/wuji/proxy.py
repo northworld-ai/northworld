@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """The forwarding proxy.
 
 Forwards agent model calls to the MLflow AI Gateway unchanged, on two routes:

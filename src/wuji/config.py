@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Load wuji's configuration: the provider connections it manages in MLflow, plus runtime settings.
 
 There is no list of models. wuji asks each connection's provider for its model catalog and
@@ -50,7 +51,7 @@ class Connection:
 
 @dataclass(frozen=True)
 class Alias:
-    """An extra, stable name for a model, e.g. `praxis-xl` -> `glm-5.3`."""
+    """An extra, stable name for a model, e.g. `fast` -> `gpt-oss:20b`."""
 
     name: str
     model: str
@@ -82,19 +83,7 @@ def load(path: str | Path, env: dict[str, str] | None = None) -> Config:
     with open(path, "rb") as f:
         raw = tomllib.load(f)
 
-    if "endpoints" in raw:
-        raise ConfigError(
-            "[endpoints.*] is no longer supported: wuji now creates an endpoint for every model "
-            "a connection's provider offers. Remove the [endpoints] tables; to keep a stable "
-            "name, add it under [aliases] (e.g. praxis-xl = \"glm-5.3\")"
-        )
-
     mlflow = raw.get("mlflow", {})
-    if "owned_prefix" in mlflow:
-        raise ConfigError(
-            "[mlflow].owned_prefix is no longer used: wuji owns the endpoints whose model "
-            "definition it created (named wuji:<endpoint>). Remove the setting"
-        )
     # No default: wuji sends provider keys and agents' calls to this address, so it
     # is only ever one the operator chose.
     url = (env.get("WUJI_MLFLOW_URL") or mlflow.get("url") or "").strip()

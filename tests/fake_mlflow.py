@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """An in-memory fake of the parts of MLflow 3.17's gateway REST API wuji uses."""
 
 from __future__ import annotations
@@ -113,7 +114,7 @@ class FakeMlflow:
         return sid
 
     def add_endpoint(self, name, def_name, model, secret_name):
-        """An endpoint made by someone else (or by an older wuji)."""
+        """An endpoint made by someone else, not by wuji."""
         sid = next(s["secret_id"] for s in self.secrets.values() if s["secret_name"] == secret_name)
         mid = f"d-{next(self.ids)}"
         self.models[mid] = {"model_definition_id": mid, "name": def_name, "secret_id": sid,
