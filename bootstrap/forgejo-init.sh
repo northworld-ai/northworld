@@ -6,7 +6,8 @@
 #   * the organisation the agents work in exists, with an `agents` team that
 #     can write to every repository in it, and nothing else,
 #   * the Rookery has an admin token (to create one Forgejo user per agent),
-#   * the Rookery has a second token, to add those users to the team.
+#   * the Rookery has a second token, to add those users to the team,
+#   * each repository in NORTHWORLD_REPOS has a copy in the organisation.
 set -euo pipefail
 run=${NW_RUN_DIR:-/run/northworld}
 # shellcheck source=/dev/null
@@ -87,3 +88,36 @@ mint() {
 mint "$run/forgejo-token/forgejo.env" FORGEJO_ADMIN_TOKEN write:admin,read:user
 # The Rookery: add agent users to the agents team (Add agent, step 2).
 mint "$run/forgejo-team/forgejo.env" FORGEJO_TEAM_TOKEN write:organization,read:user
+
+# --- repositories from elsewhere (NORTHWORLD_REPOS) ----------------------------------
+# Each git URL listed is copied into the organisation once, under its own name (the
+# URL's last part, without .git), as a private repository the agents work on. It is
+# never updated from the original: agents pull from that as a second remote when
+# they need its changes (multica-init tells them where). A failed import is reported and tried
+# again on the next start; it doesn't stop the rest of Northworld. Last, so that the
+# tokens are in place even while a big repository is still being copied.
+IFS=, read -ra urls <<< "${NW_REPOS:-}"
+for url in ${urls[@]+"${urls[@]}"}; do
+  url=${url//[[:space:]]/}
+  [ -n "$url" ] || continue
+  name=${url%/}; name=${name##*/}; name=${name%.git}
+  if ! [[ $url =~ ^(https?|git)://[A-Za-z0-9.:@_~%+-]+/[A-Za-z0-9._~%+/:@-]+$ && $name =~ ^[A-Za-z0-9._-]+$ ]]; then
+    log "skipped '$url' in NORTHWORLD_REPOS: not a git URL (https://host/path/name.git)"
+    continue
+  fi
+  if curl -fsS -o /dev/null "${as_you[@]}" "$api/repos/$org/$name" 2>/dev/null; then
+    continue
+  fi
+  # Forgejo clones it (a while, for a big repository) and answers when done.
+  reply=$(mktemp)
+  status=$(curl -sS --max-time 1800 -o "$reply" -w '%{http_code}' "${as_you[@]}" "$api/repos/migrate" \
+    -d "{\"clone_addr\": \"$url\", \"repo_owner\": \"$org\", \"repo_name\": \"$name\", \"service\": \"git\",
+         \"mirror\": false, \"private\": true, \"description\": \"Copy of $url\"}") || status=none
+  if [ "$status" = 201 ]; then
+    log "imported $url into $org/$name"
+  else
+    log "couldn't import $url into $org/$name (HTTP $status: $(head -c 300 "$reply" | tr '\n' ' '))." \
+        "Can Forgejo reach it without a password? The next start (just up) tries again"
+  fi
+  rm -f "$reply"
+done

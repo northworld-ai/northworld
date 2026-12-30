@@ -5,6 +5,13 @@ workspace, and mint the token every agent's daemon registers with, plus
 a second one for your browser that only your front door reads (it signs
 you in to Multica; see doors/front-door.Caddyfile).
 
+On every start it also keeps the workspace in step with .env: its issue
+prefix (NORTHWORLD_ISSUE_PREFIX: issues are NW-1, NW-2, ...), and its
+repository list, which gets the Forgejo copy of each git URL in
+NORTHWORLD_REPOS (forgejo-init makes the copies). Each copy's description
+names its original, a read-only remote agents can pull from when they need
+to. Repositories you add in Multica are kept.
+
 No email is configured, so the backend logs each one-time code. This asks
 for one and then waits for it to be handed back through the secrets volume
 (`just bootstrap` does that, reading the newest code from the logs; the
@@ -27,6 +34,10 @@ OUT = os.environ.get("NW_MULTICA_TOKEN_FILE", "/run/northworld/multica-token/mul
 CODE_FILE = os.environ.get(
     "NW_SIGNIN_CODE_FILE", os.path.join(os.path.dirname(OUT), "signin-code"))
 BROWSER_OUT = os.environ.get("NW_MULTICA_BROWSER_TOKEN_FILE", "/run/northworld/multica-browser/token")
+PREFIX = os.environ.get("NW_ISSUE_PREFIX", "NW").strip().upper()
+REPOS = os.environ.get("NW_REPOS", "")
+ORG = os.environ.get("NW_ORG", "northworld")
+GIT_URL = os.environ.get("NW_GIT_URL", "http://git.northworld.internal/").rstrip("/")
 
 
 class HTTPStatusError(RuntimeError):
@@ -85,6 +96,53 @@ def works(token):
         if e.status not in (401, 403):
             raise
         return False
+
+
+def repo_urls(text):
+    """NORTHWORLD_REPOS as (url, name): the same rule as forgejo-init.sh, which names
+    each copy after the URL's last part, without .git. Anything else is skipped."""
+    out = []
+    for url in (u.strip() for u in text.split(",")):
+        if not url:
+            continue
+        name = url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+        if not (re.fullmatch(r"(https?|git)://[A-Za-z0-9.:@_~%+-]+/[A-Za-z0-9._~%+/:@-]+", url)
+                and re.fullmatch(r"[A-Za-z0-9._-]+", name)):
+            log(f"skipped '{url}' in NORTHWORLD_REPOS: not a git URL (https://host/path/name.git)")
+            continue
+        out.append((url, name))
+    return out
+
+
+def configure(token):
+    """Bring the workspace's issue prefix and repository list in step with .env."""
+    ws = find_workspace(token)
+    if ws is None:
+        log(f"couldn't find workspace {WS_SLUG} to set its prefix and repositories")
+        return
+    change = {}
+    if ws.get("issue_prefix") != PREFIX:
+        change["issue_prefix"] = PREFIX
+    repos = list(ws.get("repos") or [])
+    known = {r.get("url") for r in repos if isinstance(r, dict)}
+    added = [(f"{GIT_URL}/{ORG}/{name}.git", url) for url, name in repo_urls(REPOS)]
+    added = [(copy, url) for copy, url in added if copy not in known]
+    for copy, url in added:
+        repos.append({"url": copy, "description": f"A copy of {url}. Upstream (read-only): pull from it "
+                                                  f"as another remote when you need its changes"})
+    if added:
+        change["repos"] = repos
+    if not change:
+        return
+    try:
+        call("PATCH", f"{API}/api/workspaces/{ws['id']}", change, token=token)
+    except HTTPStatusError as e:
+        log(f"couldn't update workspace {WS_SLUG}: {e}")
+        return
+    if "issue_prefix" in change:
+        log(f"issue prefix is now {PREFIX}: issues are {PREFIX}-1, {PREFIX}-2, ...")
+    for copy, _ in added:
+        log(f"added {copy} to the workspace's repositories")
 
 
 def write_file(path, content):
@@ -161,15 +219,20 @@ def sign_in():
                 " requesting a fresh one — run `just bootstrap` again")
 
 
-def workspace(jwt):
-    found = call("GET", f"{API}/api/workspaces", token=jwt)
+def find_workspace(token):
+    found = call("GET", f"{API}/api/workspaces", token=token)
     if isinstance(found, dict):
         found = found.get("workspaces") or []
-    for ws in found:
-        if ws.get("slug") == WS_SLUG:
-            return ws
+    return next((ws for ws in found if ws.get("slug") == WS_SLUG), None)
+
+
+def workspace(jwt):
+    ws = find_workspace(jwt)
+    if ws is not None:
+        return ws
     log(f"creating workspace {WS_NAME} ({WS_SLUG})")
-    return call("POST", f"{API}/api/workspaces", {"name": WS_NAME, "slug": WS_SLUG}, token=jwt)
+    body = {"name": WS_NAME, "slug": WS_SLUG, "issue_prefix": PREFIX}
+    return call("POST", f"{API}/api/workspaces", body, token=jwt)
 
 
 def main():
@@ -188,6 +251,11 @@ def main():
         write_file(OUT, f"MULTICA_TOKEN='{token}'\n")
         log(f"issued the agents' Multica token (workspace {ws.get('slug', WS_SLUG)})")
     browser_token(token)
+    try:
+        configure(token)
+    except (OSError, HTTPStatusError) as e:
+        # Not worth stopping the Rookery for: the next start tries again.
+        log(f"couldn't set the workspace's prefix and repositories: {e}")
     return 0
 
 

@@ -21,15 +21,16 @@ git clone https://github.com/northworld-ai/northworld.git && cd northworld
 `install.sh` is a wizard. It walks you through six steps and tells you how to fix anything it finds:
 
 1. **Checks this machine.** Docker and Compose are installed, running and new enough. Docker has enough CPUs, memory and disk. Both ports are free: the web port and git's SSH port. The sources the Rookery and wuji build from can be reached. With rootless Docker, it also checks that the ports can be opened, and offers the one-time fix.
-2. **Asks for your settings.** It asks for your username, email and password (or generates one), and a model key. Then the starting agents, each with its harness and model (default `richard=claude:claude-sonnet-5-5`, or `richard=opencode:wuji/glm-5.3` without a Claude login), the domain, the web port and the git SSH port. Enter keeps the value shown. It shows a summary, then writes `.env` (mode 0600) and keeps its comments.
+2. **Asks for your settings.** It asks for your username, email and password (or generates one), and a model key. Then the starting agents, each with its harness and model (default `richard=claude:claude-sonnet-5-5`, or `richard=opencode:wuji/glm-5.3` without a Claude login), Multica's issue prefix (default `NW`), the git URLs of repositories for the agents to work on (if any), the domain, the web port and the git SSH port. Enter keeps the value shown. It shows a summary, then writes `.env` (mode 0600) and keeps its comments.
 3. **Points the names at this machine.** It adds the five names to `/etc/hosts` (with sudo, once), unless they already resolve. On WSL it also tells you what to add to the Windows hosts file. With a real domain, it shows the wildcard DNS record that does this instead.
 4. **Starts Northworld** with `docker compose up -d`. The first start takes about 5–10 minutes. During that time it:
    - generates every internal secret, and gives each service only its own;
    - creates **your** Forgejo account (an admin), and the organisation `northworld` with an `agents` team that can write to every repository in it;
-   - signs in to Multica as you and creates the **Northworld** workspace, which you own. Multica sends no email: it prints each one-time sign-in code to its logs. The wizard reads the code `multica-init` asked for and hands it over, so this happens without you;
+   - copies each repository you listed into that organisation (see [From elsewhere](using.md#use-it));
+   - signs in to Multica as you and creates the **Northworld** workspace, which you own, with issues numbered `NW-1`, `NW-2`, … and your repositories in its repository list. Multica sends no email: it prints each one-time sign-in code to its logs. The wizard reads the code `multica-init` asked for and hands it over, so this happens without you;
    - creates the model routes in MLflow.
 
-   If a service fails, the wizard shows which one, and the end of its log.
+   If a service fails, the wizard shows which one, and the end of its log. It also lists each repository it copied, and any it couldn't.
 5. **Checks the front door** answers, by address and by name, and that git over SSH answers on its port.
 6. **Waits for the starting agents.** The Rookery builds the agent image, then adds each agent in `NORTHWORLD_AGENTS` (see [Add an agent](using.md#add-an-agent)): its container, its Forgejo user in the `agents` team, its own Multica runtime account, and a Multica agent of the same name. It shows each step as it finishes. Ctrl-C stops the waiting, not Northworld.
 
