@@ -136,7 +136,12 @@ class FakeForgejo(Fake):
 
 class FakeMultica(Fake):
     """One workspace: members and their invitations, sign-in codes, tokens, agents and
-    runtimes. A runtime is there once its daemon "registered"."""
+    runtimes. A runtime is there once its daemon "registered", and like Multica's it is
+    private to its owner: the account whose token the daemon has, runtime-<name>. Each
+    call is made as the user its token belongs to: MULTICA_TOKEN's is the workspace's
+    owner (the human operator), a session or minted token is that account's, and any
+    other token is refused (401)."""
+    OPERATOR = "operator"
     members: set = set()
     pending: list = []
     pats: list = []
@@ -144,11 +149,36 @@ class FakeMultica(Fake):
     requested: str = ""
     fail_mint = False
 
+    @staticmethod
+    def runtime_owner(daemon: str) -> str:
+        return f"runtime-{daemon.removeprefix('agenthost-')}@noreply.multica.example"
+
+    def caller(self, headers) -> str | None:
+        token = (headers.get("Authorization") or "").removeprefix("Bearer ")
+        if token == "mul-token":
+            return self.OPERATOR
+        if token.startswith("jwt-"):
+            return token.removeprefix("jwt-")
+        return next((p["user"] for p in self.pats if p["token"] == token and p["id"] not in self.revoked), None)
+
+    def sees(self, user, agent) -> bool:
+        """Multica's agent list: an owner/admin sees every agent, a member its own and public_to ones."""
+        return user == self.OPERATOR or agent.get("owner_id") == user or agent.get("permission_mode") == "public_to"
+
+    @classmethod
+    def runtimes_view(cls):
+        return [{"id": f"rt-{d}-{p}", "daemon_id": d, "provider": p, "owner_id": cls.runtime_owner(d),
+                 "visibility": "private"} for d, p in cls.runtimes]
+
     def answer(self):
-        method, path, _, body = self.calls[-1]
-        path = urlsplit(path).path
+        method, raw, headers, body = self.calls[-1]
+        path, query = urlsplit(raw).path, parse_qs(urlsplit(raw).query)
         if self.fail and path in ("/api/agents", "/api/runtimes"):
-            return (500, {"error": f"boom {ah.MULTICA_TOKEN}"})
+            return (500, {"error": f"boom {ah.MULTICA_TOKEN} {headers.get('Authorization')}"})
+        if path.startswith("/auth/"):
+            user = None
+        elif not (user := self.caller(headers)):
+            return (401, {"error": "invalid token"})
         if method == "GET" and path == "/api/workspaces":
             return (200, {"workspaces": [{"id": "ws-1", "slug": "northworld", "name": "Northworld"}]})
         if method == "POST" and path == "/api/workspaces/ws-1/members":
@@ -172,8 +202,9 @@ class FakeMultica(Fake):
         if method == "POST" and path == "/api/tokens":
             if self.fail_mint:
                 return (403, {"error": f"refused {ah.MULTICA_TOKEN}"})
-            self.pats.append(body)
-            return (201, {"id": f"pat-{len(self.pats)}", "token": f"mul_runtime_{len(self.pats)}"})
+            n = len(self.pats) + 1
+            self.pats.append({**body, "id": f"pat-{n}", "token": f"mul_runtime_{n}", "user": user})
+            return (201, {"id": f"pat-{n}", "token": f"mul_runtime_{n}"})
         if method == "DELETE" and path.startswith("/api/tokens/"):
             tid = path.rsplit("/", 1)[1]
             if tid in self.revoked:
@@ -181,11 +212,22 @@ class FakeMultica(Fake):
             self.revoked.add(tid)
             return (204, None)
         if method == "GET" and path == "/api/agents":
-            return (200, {"agents": list(self.agents)})
+            return (200, {"agents": [a for a in self.agents if self.sees(user, a)]})
         if method == "GET" and path == "/api/runtimes":
-            return (200, {"runtimes": [{"id": f"rt-{d}", "daemon_id": d, "provider": p} for d, p in self.runtimes]})
+            mine = query.get("owner") == ["me"]
+            return (200, {"runtimes": [r for r in self.runtimes_view() if r["owner_id"] == user
+                                       or (user == self.OPERATOR and not mine)]})
         if method == "POST" and path == "/api/agents":
-            self.agents.append({"id": f"ag{len(self.agents)}", **body})
+            rt = next((r for r in self.runtimes_view() if r["id"] == body["runtime_id"]), None)
+            if rt is None:
+                return (400, {"error": "invalid runtime_id"})
+            if rt["owner_id"] != user:  # private: only its owner may put agents on it
+                return (403, {"error": "this runtime is private; ask its owner to grant you access before "
+                                       "creating agents"})
+            if any(a["name"] == body["name"] and not a.get("archived_at") for a in self.agents):
+                return (409, {"error": f"an agent named {body['name']!r} already exists in this workspace"})
+            self.agents.append({"id": f"ag{len(self.agents)}", **body, "owner_id": user,
+                                "permission_mode": body.get("permission_mode") or "private"})
             return (201, self.agents[-1])
         return (404, {"error": "fake multica"})
 
@@ -297,13 +339,18 @@ def test_add_agent_does_every_step(world):
     mu.runtimes += [("agenthost-nw1", "codex"), ("agenthost-nw1", "claude"), ("agenthost-other", "claude")]
     s = wait_step("nw1", "multica_agent", "done")
     assert "created: claude, claude-sonnet-5-5" in s["detail"]
-    assert mu.agents == [{"id": "ag0", "name": "Nw1", "runtime_id": "rt-agenthost-nw1",
-                          "model": "claude-sonnet-5-5"}]
-    # AgentHost's token invites the runtime account and runs step 3; the account's own
-    # session signs it up and mints its token — never AgentHost's token.
+    # Created by the runtime account, which owns the (private) runtime, and public to the workspace.
+    assert mu.agents == [{"id": "ag0", "name": "Nw1", "runtime_id": "rt-agenthost-nw1-claude",
+                          "model": "claude-sonnet-5-5", "permission_mode": "public_to",
+                          "owner_id": "runtime-nw1@noreply.multica.example"}]
+    # AgentHost's token only invites the runtime account; the account's own session signs it up and
+    # mints its token, and that token runs step 3 — never AgentHost's token.
     for method, path, headers, _ in mu.calls:
-        if path in ("/api/agents", "/api/runtimes") or path.startswith("/api/workspaces"):
+        if path.startswith("/api/workspaces"):
             assert headers["Authorization"] == "Bearer mul-token", (method, path)
+        elif urlsplit(path).path in ("/api/agents", "/api/runtimes"):
+            assert headers["Authorization"] == "Bearer mul_runtime_1", (method, path)
+            assert headers["X-Workspace-Slug"] == "northworld"
         else:
             assert headers.get("Authorization") != "Bearer mul-token", (method, path)
     emails = [b["email"] for m, p, h, b in mu.calls if m == "POST" and p == "/auth/send-code"]
@@ -346,15 +393,130 @@ def test_repair_redoes_what_went_missing(world):
 
 
 def test_existing_multica_agent_is_kept(world):
-    """An agent made by hand in Multica, is recognised by name."""
+    """An agent made by hand in Multica is recognised by name, when it runs on its container's runtime."""
     c, mu = world["client"], world["multica"]
-    mu.agents.append({"id": "mine", "name": "Nw3", "runtime_id": "rt-elsewhere"})
+    mu.runtimes += [("agenthost-nw3", "claude"), ("agenthost-nw3", "opencode")]
+    mu.agents.append({"id": "mine", "name": "Nw3", "runtime_id": "rt-agenthost-nw3-claude", "owner_id": "operator",
+                      "permission_mode": "public_to"})
     c.post("/agents", json={"name": "nw3", "cpus": 0.5, "memory_mb": 256}, headers=H)
     assert wait_step("nw3", "multica_agent", "done")["detail"] == "Nw3 in Multica"
     assert not [x for x in mu.calls if x[0] == "POST" and x[1] == "/api/agents"]  # the runtime account is still provisioned
+    mu.agents[0]["runtime_id"] = "rt-agenthost-nw3-opencode"  # moved to its other runtime in Multica: still its own
+    c.post("/agents/nw3/repair", headers=H)
+    assert wait_step("nw3", "multica_agent", "done")["detail"] == "Nw3 in Multica"
     mu.agents[0]["archived_at"] = "2026-12-01T00:00:00Z"
     c.post("/agents/nw3/repair", headers=H)
     assert "archived" in wait_step("nw3", "multica_agent", "failed")["detail"]
+
+
+def test_existing_multica_agent_on_another_runtime_is_not_done(world):
+    """A name match alone is not the agent's Multica agent: on a runtime its container didn't register
+    (an old container's, someone's laptop), it would never run there. The step says so and creates nothing."""
+    c, mu = world["client"], world["multica"]
+    mu.runtimes += [("agenthost-nw3b", "claude"), ("agenthost-other", "claude")]
+    mu.agents.append({"id": "old", "name": "Nw3b", "runtime_id": "rt-agenthost-other-claude", "owner_id": "operator",
+                      "permission_mode": "public_to"})
+    c.post("/agents", json={"name": "nw3b", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    s = wait_step("nw3b", "multica_agent", "failed")
+    assert "on runtime rt-agenthost-other-claude" in s["detail"] and "agenthost-nw3b" in s["detail"]
+    assert not ah.view("nw3b")["setup"]["complete"]
+    assert not [x for x in mu.calls if x[0] == "POST" and x[1] == "/api/agents"]
+    mu.agents[0]["runtime_id"] = "rt-agenthost-nw3b-claude"  # moved in Multica; Repair finds it
+    c.post("/agents/nw3b/repair", headers=H)
+    wait_step("nw3b", "multica_agent", "done")
+    assert len(mu.agents) == 1
+
+
+def step3_calls(mu) -> list:
+    return [(m, urlsplit(p).path, h["Authorization"]) for m, p, h, _ in mu.calls
+            if urlsplit(p).path in ("/api/agents", "/api/runtimes")]
+
+
+def test_private_runtime_takes_agents_from_its_own_account_only(world):
+    """The ownership distinction behind the reported 403: the agent's runtime belongs to its runtime
+    account and is private, so Multica refuses the human operator's MULTICA_TOKEN an agent on it, and
+    AgentHost, as runtime-<name>, succeeds. The operator then sees the agent and may assign it."""
+    c, mu = world["client"], world["multica"]
+    mu.runtimes.append(("agenthost-nw30", "claude"))
+    assert c.post("/agents", json={"name": "nw30", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    wait_step("nw30", "multica_agent", "done")
+    assert {h for _, _, h in step3_calls(mu)} == {"Bearer " + ah.state["nw30"]["multica"]["token"]}
+    rt = "rt-agenthost-nw30-claude"
+    human = {"name": "Nw30x", "runtime_id": rt, "model": "claude-sonnet-5-5"}
+    with pytest.raises(ValueError, match="multica: 403 .*this runtime is private"):
+        ah.multica("POST", "/api/agents", human, token="mul-token")
+    agent, = mu.agents
+    assert agent["owner_id"] == "runtime-nw30@noreply.multica.example" and agent["runtime_id"] == rt
+    assert agent["permission_mode"] == "public_to"  # public to the workspace: the operator may assign it
+    assert [r["visibility"] for r in mu.runtimes_view()] == ["private"]  # the runtime is not shared
+    seen = ah.multica("GET", "/api/agents", token="mul-token")["agents"]
+    assert [a["name"] for a in seen] == ["Nw30"]
+
+
+def test_one_repair_finishes_the_reported_403_state(world, monkeypatch):
+    """The reported state: the container and runtime are up, and step 3 failed with Multica's 403
+    because the old code created the agent with MULTICA_TOKEN. One Repair finishes it on the same
+    container and runtime; another creates no second agent."""
+    c, mu = world["client"], world["multica"]
+    mu.runtimes.append(("agenthost-nw31", "claude"))
+
+    def as_operator(n):  # what step 3 did before: create the agent with AgentHost's own token
+        rt = f"rt-agenthost-{n}-claude"
+        ah.multica("POST", "/api/agents", {"name": ah.multica_name(n), "runtime_id": rt}, token=ah.MULTICA_TOKEN)
+
+    with monkeypatch.context() as m:
+        m.setattr(ah, "multica_agent", as_operator)
+        assert c.post("/agents", json={"name": "nw31", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+        s = wait_step("nw31", "multica_agent", "failed")
+    assert "403" in s["detail"] and "this runtime is private" in s["detail"] and not mu.agents
+    account = dict(ah.state["nw31"]["multica"])
+    r = c.post("/agents/nw31/repair", headers=H)
+    assert r.status_code == 200, r.text
+    wait_step("nw31", "multica_agent", "done")
+    assert ah.state["nw31"]["multica"] == account  # the same account and token: nothing re-minted
+    assert [(a["name"], a["runtime_id"]) for a in mu.agents] == [("Nw31", "rt-agenthost-nw31-claude")]
+    assert c.get("/agents/nw31", headers=H).json()["setup"]["complete"]
+    c.post("/agents/nw31/repair", headers=H)
+    wait_step("nw31", "multica_agent", "done")
+    time.sleep(0.2)
+    assert len(mu.agents) == 1
+
+
+def test_runtime_account_token_missing_or_rejected(world):
+    """Step 3 needs the runtime account's token. Missing or rejected, the step says so; it never
+    falls back to MULTICA_TOKEN."""
+    c, mu = world["client"], world["multica"]
+    mu.runtimes.append(("agenthost-nw32", "claude"))
+    assert c.post("/agents", json={"name": "nw32", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    wait_step("nw32", "multica_agent", "done")
+    mu.agents.clear()
+    mu.calls.clear()
+    mu.revoked.add(ah.state["nw32"]["multica"]["token_id"])  # e.g. revoked in Multica's settings
+    ah.start_multica("nw32")
+    s = wait_step("nw32", "multica_agent", "failed")
+    assert "rejected runtime-nw32's token" in s["detail"] and "401" in s["detail"]
+    assert "mul_runtime_" not in s["detail"]
+    ah.state["nw32"]["multica"].pop("token")
+    ah.start_multica("nw32")
+    wait_step("nw32", "multica_agent", "failed", saying="no token of runtime-nw32")
+    assert not mu.agents and all(h != "Bearer mul-token" for _, _, h in step3_calls(mu))
+    # Repair signs in to the same account again, mints it a token, and finishes with that.
+    c.post("/agents/nw32/repair", headers=H)
+    wait_step("nw32", "multica_agent", "done")
+    assert ah.state["nw32"]["multica"]["token"] == "mul_runtime_2" and len(mu.agents) == 1
+    assert {h for _, _, h in step3_calls(mu)} <= {"Bearer mul_runtime_1", "Bearer mul_runtime_2"}
+
+
+def test_name_taken_by_an_agent_the_account_cant_see(world):
+    """A private agent of the operator's with the same name is invisible to the runtime account, and
+    Multica refuses a second one (409): the step says what to do instead of retrying forever."""
+    c, mu = world["client"], world["multica"]
+    mu.runtimes.append(("agenthost-nw33", "claude"))
+    mu.agents.append({"id": "hers", "name": "Nw33", "runtime_id": "rt-agenthost-other-claude", "owner_id": "operator",
+                      "permission_mode": "private"})
+    c.post("/agents", json={"name": "nw33", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    s = wait_step("nw33", "multica_agent", "failed")
+    assert "runtime-nw33 can't see" in s["detail"] and "409" in s["detail"] and len(mu.agents) == 1
 
 
 def test_runtime_that_never_registers_fails_the_step(world, monkeypatch):
@@ -538,7 +700,8 @@ def test_harness_and_model_per_agent(world, monkeypatch):
     assert (r.json()["harness"], r.json()["model"]) == ("opencode", "wuji/gpt-oss:20b")
     mu.runtimes += [("agenthost-nw9", "claude"), ("agenthost-nw9", "opencode")]
     wait_step("nw9", "multica_agent", "done")
-    assert mu.agents == [{"id": "ag0", "name": "Nw9", "runtime_id": "rt-agenthost-nw9", "model": "wuji/gpt-oss:20b"}]
+    assert [(a["name"], a["runtime_id"], a["model"]) for a in mu.agents] == \
+        [("Nw9", "rt-agenthost-nw9-opencode", "wuji/gpt-oss:20b")]
     # Only the harness: its default model. Neither: Claude Code (there is a login) and its default.
     v = c.post("/agents", json={"name": "nw10", "cpus": 0.25, "memory_mb": 256, "harness": "claude"}, headers=H).json()
     assert (v["harness"], v["model"]) == ("claude", "claude-sonnet-5-5")
@@ -564,7 +727,9 @@ def test_harness_refused(world, monkeypatch):
 
 def test_existing_multica_agent_with_another_model_is_kept(world):
     c, mu = world["client"], world["multica"]
-    mu.agents.append({"id": "mine", "name": "Nw13", "runtime_id": "rt-x", "model": "claude-opus-5-5"})
+    mu.runtimes.append(("agenthost-nw13", "claude"))
+    mu.agents.append({"id": "mine", "name": "Nw13", "runtime_id": "rt-agenthost-nw13-claude",
+                      "model": "claude-opus-5-5", "owner_id": "runtime-nw13@noreply.multica.example", "permission_mode": "public_to"})
     c.post("/agents", json={"name": "nw13", "cpus": 0.5, "memory_mb": 256}, headers=H)
     s = wait_step("nw13", "multica_agent", "done")
     assert "kept, with its own model claude-opus-5-5" in s["detail"] and mu.agents[0]["model"] == "claude-opus-5-5"
