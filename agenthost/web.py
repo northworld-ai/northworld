@@ -251,8 +251,7 @@ async def login(req: Request):
         return login_page(req, "Wrong token.")
     ah.audit("ui-login", None)
     resp = go("/")
-    # Secure only over HTTPS: browsers drop Secure cookies set over plain http (except localhost),
-    # which made a successful login bounce straight back to the login page.
+    # Secure only over HTTPS: browsers drop Secure cookies set over plain http (except localhost).
     resp.set_cookie(COOKIE, sign(int(time.time()) + SESSION_SECONDS), max_age=SESSION_SECONDS,
                     path=ROOT, secure=https(req), httponly=True, samesite="strict")
     return resp
