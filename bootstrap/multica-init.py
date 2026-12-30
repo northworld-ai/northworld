@@ -7,10 +7,10 @@ you in to Multica; see doors/front-door.Caddyfile).
 
 On every start it also keeps the workspace in step with .env: its issue
 prefix (NORTHWORLD_ISSUE_PREFIX: issues are NW-1, NW-2, ...), and its
-repository list, which gets each git URL in NORTHWORLD_REPOS. Agents check
-those out from the original, read-only, and push to its copy in Forgejo
-(forgejo-init makes the copies; the Rookery points the pushes there).
-Repositories you add in Multica are kept.
+repository list, which gets the Forgejo copy of each git URL in
+NORTHWORLD_REPOS (forgejo-init makes the copies). Each copy's description
+names its original, a read-only remote agents can pull from when they need
+to. Repositories you add in Multica are kept.
 
 No email is configured, so the backend logs each one-time code. This asks
 for one and then waits for it to be handed back through the secrets volume
@@ -125,10 +125,11 @@ def configure(token):
         change["issue_prefix"] = PREFIX
     repos = list(ws.get("repos") or [])
     known = {r.get("url") for r in repos if isinstance(r, dict)}
-    added = [(url, name) for url, name in repo_urls(REPOS) if url not in known]
-    for url, name in added:
-        repos.append({"url": url, "description": f"Read-only original: push to its copy in Forgejo, "
-                                                 f"{GIT_URL}/{ORG}/{name}, and open pull requests there"})
+    added = [(f"{GIT_URL}/{ORG}/{name}.git", url) for url, name in repo_urls(REPOS)]
+    added = [(copy, url) for copy, url in added if copy not in known]
+    for copy, url in added:
+        repos.append({"url": copy, "description": f"A copy of {url}. Upstream (read-only): pull from it "
+                                                  f"as another remote when you need its changes"})
     if added:
         change["repos"] = repos
     if not change:
@@ -140,8 +141,8 @@ def configure(token):
         return
     if "issue_prefix" in change:
         log(f"issue prefix is now {PREFIX}: issues are {PREFIX}-1, {PREFIX}-2, ...")
-    for url, _ in added:
-        log(f"added {url} to the workspace's repositories")
+    for copy, _ in added:
+        log(f"added {copy} to the workspace's repositories")
 
 
 def write_file(path, content):

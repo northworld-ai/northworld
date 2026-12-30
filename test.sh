@@ -231,14 +231,13 @@ assert svc["setup"]["environment"]["NW_SSH_PORT"] == "2222"
 print("ok: git over SSH is Forgejo's own port on 127.0.0.1; the front door is web only; the agents' door serves SSH")
 
 # NORTHWORLD_REPOS: forgejo-init copies them, multica-init lists them in the
-# workspace, and the Rookery points agents' pushes at the copies. The issue prefix
-# is NW unless set.
+# workspace. The issue prefix is NW unless set.
 fi_env, mi_env = svc["forgejo-init"]["environment"], svc["multica-init"]["environment"]
-assert fi_env["NW_REPOS"] == mi_env["NW_REPOS"] == env["AGENTHOST_UPSTREAMS"] == "", (fi_env, mi_env)
+assert fi_env["NW_REPOS"] == mi_env["NW_REPOS"] == "", (fi_env, mi_env)
 assert mi_env["NW_ISSUE_PREFIX"] == "NW" and mi_env["NW_ORG"] == "northworld", mi_env
 assert mi_env["NW_GIT_URL"] == "http://git.northworld.internal/", mi_env
 assert nets["multica-init"] == {"multica"}, "multica-init only lists the repositories: it never calls Forgejo"
-print("ok: forgejo-init, multica-init and the Rookery get NORTHWORLD_REPOS; multica-init the issue prefix (NW)")
+print("ok: forgejo-init and multica-init get NORTHWORLD_REPOS; multica-init the issue prefix (NW)")
 
 cc = json.load(open(os.path.join(d, "config-custom.json")))["services"]
 p = cc["front-door"]["ports"][0]
@@ -342,9 +341,10 @@ import json, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
 [ws] = s["workspaces"]
 assert ws["issue_prefix"] == "NW" and ws["slug"] == "northworld", ws
-assert [r["url"] for r in ws["repos"]] == ["https://github.com/northworld-ai/wuji.git", "git://code.example/x/rookery/"], ws["repos"]
-assert ws["repos"][1]["description"] == ("Read-only original: push to its copy in Forgejo, "
-                                         "http://git.northworld.internal/northworld/rookery, and open pull requests there"), ws["repos"]
+assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/wuji.git",
+                                            "http://git.northworld.internal/northworld/rookery.git"], ws["repos"]
+assert ws["repos"][1]["description"] == ("A copy of git://code.example/x/rookery/. Upstream (read-only): "
+                                         "pull from it as another remote when you need its changes"), ws["repos"]
 assert s["patches"] == [{"repos": ws["repos"]}], s["patches"]
 req = urllib.request.Request("http://127.0.0.1:18490/api/workspaces/w1", method="PATCH",
                              data=json.dumps({"repos": ws["repos"] + [{"url": "https://example.com/mine.git"}]}).encode(),
@@ -360,8 +360,9 @@ import json, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
 [ws] = s["workspaces"]
 assert ws["issue_prefix"] == "XY", ws
-assert [r["url"] for r in ws["repos"]] == ["https://github.com/northworld-ai/wuji.git", "git://code.example/x/rookery/",
-                                            "https://example.com/mine.git", "https://github.com/x/praxis"], ws["repos"]
+assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/wuji.git",
+                                            "http://git.northworld.internal/northworld/rookery.git", "https://example.com/mine.git",
+                                            "http://git.northworld.internal/northworld/praxis.git"], ws["repos"]
 # The first start, your own edit, then only the third run changes anything: nothing is
 # re-sent when the workspace already matches, and nothing is ever taken out.
 assert len(s["patches"]) == 3 and s["patches"][2]["issue_prefix"] == "XY", s["patches"]
@@ -470,7 +471,7 @@ case "\$*" in
     printf '%s\n' "forgejo-init: created your account, kaleb" \
       "forgejo-init: imported https://github.com/northworld-ai/wuji.git into northworld/wuji" \
       "forgejo-init: couldn't import https://code.example/x/rookery into northworld/rookery (HTTP 422: no such repository)." \
-      "multica-init: added https://github.com/northworld-ai/wuji.git to the workspace's repositories" || true ;;
+      "multica-init: added http://git.northworld.internal:8080/northworld/wuji.git to the workspace's repositories" || true ;;
   *) echo "fake docker: unexpected: \$*" >&2; exit 1 ;;
 esac
 EOF
@@ -516,7 +517,7 @@ grep -q "^NORTHWORLD_ISSUE_PREFIX=AB$" "$tmp/wizard/.env"
 grep -q "^NORTHWORLD_REPOS=https://github.com/northworld-ai/wuji.git,https://code.example/x/rookery$" "$tmp/wizard/.env"
 grep -q "✓ imported https://github.com/northworld-ai/wuji.git into northworld/wuji" "$tmp/wizard.out"
 grep -q "! couldn't import https://code.example/x/rookery" "$tmp/wizard.out"
-grep -q "✓ added https://github.com/northworld-ai/wuji.git to the workspace" "$tmp/wizard.out"
+grep -q "✓ added http://git.northworld.internal:8080/northworld/wuji.git to the workspace" "$tmp/wizard.out"
 grep -q "^       http://git.northworld.internal:8080/northworld/wuji$" "$tmp/wizard.out"
 grep -q "created your account" "$tmp/wizard.out" && { echo "FAIL: the wizard repeated a routine setup line"; exit 1; }
 grep -q "^       http://git.northworld.internal:8080/northworld/rookery$" "$tmp/wizard.out"
@@ -544,7 +545,7 @@ assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard=claude:claude-so
 assert s["agents-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["multica-init"]["environment"]["NW_ISSUE_PREFIX"] == "AB"
 assert (s["multica-init"]["environment"]["NW_REPOS"] == s["forgejo-init"]["environment"]["NW_REPOS"]
-        == s["rookery"]["environment"]["AGENTHOST_UPSTREAMS"] == "https://github.com/northworld-ai/wuji.git,https://code.example/x/rookery")
+        == "https://github.com/northworld-ai/wuji.git,https://code.example/x/rookery")
 assert s["multica-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["front-door"]["ports"][0]["published"] == "8080"
 assert s["forgejo"]["ports"][0]["published"] == "18522"

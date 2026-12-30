@@ -91,9 +91,9 @@ mint "$run/forgejo-team/forgejo.env" FORGEJO_TEAM_TOKEN write:organization,read:
 
 # --- repositories from elsewhere (NORTHWORLD_REPOS) ----------------------------------
 # Each git URL listed is copied into the organisation once, under its own name (the
-# URL's last part, without .git), as a private repository the agents push to. The
-# agents' clones fetch from the original, read-only (the Rookery points their pushes
-# here), so the copy is never updated from it. A failed import is reported and tried
+# URL's last part, without .git), as a private repository the agents work on. It is
+# never updated from the original: agents pull from that as a second remote when
+# they need its changes (multica-init tells them where). A failed import is reported and tried
 # again on the next start; it doesn't stop the rest of Northworld. Last, so that the
 # tokens are in place even while a big repository is still being copied.
 IFS=, read -ra urls <<< "${NW_REPOS:-}"

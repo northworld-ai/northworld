@@ -660,7 +660,7 @@ settings_step() {
   ask_valid prefix "Multica issue prefix" "$(setting NORTHWORLD_ISSUE_PREFIX NW)" valid_prefix
   prefix=$(printf '%s' "$prefix" | tr '[:lower:]' '[:upper:]')
   hint "Git URLs Forgejo can clone without a password, comma-separated ('none' for none). Each is copied into"
-  hint "$ORG; agents fetch from the original, read-only, and push to the copy."
+  hint "$ORG for the agents to work on; they can still pull from the original."
   while :; do
     ask "Repositories" "$(setting NORTHWORLD_REPOS '')"
     repos=$(printf '%s' "$REPLY" | tr -d '[:space:]')

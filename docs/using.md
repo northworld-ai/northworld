@@ -11,11 +11,10 @@
    Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
 
    **From elsewhere:** list git URLs in `NORTHWORLD_REPOS` (the wizard asks for them), comma-separated, e.g. `https://github.com/northworld-ai/wuji.git`. Any host works if Forgejo can clone from it without a password. On each start:
-   - `forgejo-init` copies each one the organisation doesn't have yet, as a private repository named after the URL's last part (`wuji`). The copy is where agents push branches and open pull requests.
-   - `multica-init` adds the original URL to the Multica workspace's repositories, so agents check it out from there.
-   - The Rookery sets up every agent's git so that a clone of the original fetches from the original, read-only (the agent has no credentials for it), and pushes to the copy. `git pull` brings in the original's latest changes; `git push` goes to Forgejo.
+   - `forgejo-init` copies each one the organisation doesn't have yet, as a private repository named after the URL's last part (`wuji`). Agents work on the copy like any other repository there.
+   - `multica-init` adds the copy to the Multica workspace's repositories. Its description names the original, so an agent knows it can add that as a second remote and pull from it when it needs its changes. The original is read-only for agents: they have no credentials for it.
 
-   The copy itself is made once and never updated from the original: commits reach it through the agents' pushes and your merges. Taking a URL out of the list deletes nothing. A repository that can't be copied is reported by the wizard and in `just logs forgejo-init`, and the next start tries again; it doesn't stop the rest of Northworld.
+   The copy is made once and never updated from the original by Northworld. Taking a URL out of the list deletes nothing. A repository that can't be copied is reported by the wizard and in `just logs forgejo-init`, and the next start tries again; it doesn't stop the rest of Northworld.
 
    `main` is protected on `starter` only. In any other repository an agent can push straight to `main` until you protect it, so protect `main` in each repository whose history you care about (see [Security](security.md#the-three-rules-and-what-enforces-each)).
 
