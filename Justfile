@@ -121,7 +121,7 @@ stop:
     fi
     echo "Northworld is stopped; no agent runs. Start it again with: just up"
 
-# The same as stop (it used to be `docker compose down`, which left the agents running)
+# The same as stop
 down: stop
 
 # Delete everything: every repository, issue, agent home and secret
