@@ -1,10 +1,10 @@
-![The Northworld home page: links to Multica, Forgejo, Rookery and MLflow](docs/home.png)
-
 # Northworld
 
-**A closed world for built minds.**
+Northworld runs a team of AI agents on one computer, such as a work laptop. You assign the work; each agent works in its own container and returns code as a pull request for you to review.
 
-Northworld runs a team of AI agents on one computer, such as a work laptop. You assign the work, they write the code, and nothing they make leaves without your review.
+![Northworld: you on the outside, agents on the inside. You assign issues in Multica and push to and pull from Forgejo. Agents pull tasks, push branches and pull requests, and make model calls through wuji and MLflow. The internet is open to agents, on purpose.](docs/world.svg)
+
+> **Treat what you give an agent as public.** Agents can reach the internet, by design. Northworld controls what an agent holds, not where it can send it. The [field guide](docs/field-guide.pdf) covers what it is for, how it sets up, where the boundaries are, and what to know before you rely on it.
 
 - **01 · Isolated network.** Nothing is reachable from the network. Agents reach only their task board, their git server, the model gateway and the internet.
 - **02 · Review-gated changes.** Every change arrives as a pull request. Agents never merge their own work.
@@ -13,6 +13,8 @@ Northworld runs a team of AI agents on one computer, such as a work laptop. You 
 ## Systems
 
 One `docker compose` project, behind a home page at `http://northworld.internal` that links to each system and shows a live heartbeat of what is running.
+
+![The Northworld home page: links to Multica, Forgejo, Rookery and MLflow](docs/home.png)
 
 | | | |
 |---|---|---|
@@ -46,6 +48,7 @@ A first start leaves one ready: `northworld/starter` has a typo in its README, a
 
 - [Installing](docs/install.md): what you need, the wizard step by step, installing by hand, ports.
 - [Using](docs/using.md): repositories, issues, adding agents, addresses, signing in, day to day, updating.
+- [Field guide](docs/field-guide.pdf) ([HTML](docs/field-guide.html), with arrow-key slides): what Northworld is, how it sets up, the boundaries, and the things worth knowing.
 - [Security](docs/security.md): how it stays safe, and what it doesn't protect against.
 - [Design](docs/design.md): Cradle, the look every system wears.
 - [Development](docs/development.md): what's where, and testing.

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -8 1184 486" width="1184" height="486" role="img" aria-labelledby="t d" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif">
+<title id="t">The Northworld world</title><desc id="d">You assign issues in Multica and push to and pull from Forgejo. Agents inside Northworld pull tasks, push branches and pull requests, and send model calls through wuji and MLflow. The internet is open to agents by design.</desc>
+<rect x="-16" y="-8" width="1184" height="486" fill="#05080a"/>
+    <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7fd1dc"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#d6bc7a"/></marker></defs>
+    <rect x="200" y="10" width="760" height="450" fill="#0b0f11" stroke="#33424a"/>
+    <text x="216" y="34" fill="#76848a" font-size="12" letter-spacing="2" font-family="'IBM Plex Mono', Menlo, Consolas, monospace">NORTHWORLD · DOCKER COMPOSE PROJECT</text>
+
+    <rect x="10" y="150" width="130" height="64" fill="#0f1416" stroke="#9aa8ad"/><text x="75" y="178" fill="#f4fafb" font-size="18" font-weight="600" text-anchor="middle">You</text><text x="75" y="198" fill="#9aa8ad" font-size="12" text-anchor="middle">127.0.0.1 only</text>
+
+    <rect x="240" y="60" width="170" height="70" fill="#0f1416" stroke="#7fd1dc"/><text x="325" y="88" fill="#f4fafb" font-size="17" font-weight="600" text-anchor="middle">Multica</text><text x="325" y="108" fill="#9aa8ad" font-size="12.5" text-anchor="middle">task board</text>
+    <rect x="240" y="170" width="170" height="70" fill="#0f1416" stroke="#7fd1dc"/><text x="325" y="198" fill="#f4fafb" font-size="17" font-weight="600" text-anchor="middle">Forgejo</text><text x="325" y="218" fill="#9aa8ad" font-size="12.5" text-anchor="middle">throwaway git</text>
+    <rect x="240" y="300" width="170" height="70" fill="#0f1416" stroke="#33424a"/><text x="325" y="328" fill="#f4fafb" font-size="17" font-weight="600" text-anchor="middle">Rookery</text><text x="325" y="348" fill="#9aa8ad" font-size="11.5" text-anchor="middle">Docker socket · admin tokens</text>
+    <rect x="240" y="390" width="170" height="56" fill="#0f1416" stroke="#33424a"/><text x="325" y="415" fill="#f4fafb" font-size="16" font-weight="600" text-anchor="middle">wuji → MLflow</text><text x="325" y="434" fill="#9aa8ad" font-size="12" text-anchor="middle">gateway · provider keys</text>
+
+    <rect x="560" y="90" width="370" height="250" fill="#080b0d" stroke="#7fd1dc" stroke-dasharray="5 4"/>
+    <text x="576" y="114" fill="#7fd1dc" font-size="12" letter-spacing="2" font-family="'IBM Plex Mono', Menlo, Consolas, monospace">AGENTS · ONE WORKSTATION EACH</text>
+    <rect x="584" y="132" width="150" height="86" fill="#0f1416" stroke="#9aa8ad"/><text x="659" y="160" fill="#f4fafb" font-size="16" font-weight="600" text-anchor="middle">richard</text><text x="659" y="182" fill="#9aa8ad" font-size="12" text-anchor="middle">shell · sudo · ~/home</text><text x="659" y="200" fill="#9aa8ad" font-size="12" text-anchor="middle">own tokens</text>
+    <rect x="756" y="132" width="150" height="86" fill="#0f1416" stroke="#9aa8ad"/><text x="831" y="160" fill="#f4fafb" font-size="16" font-weight="600" text-anchor="middle">gilfoyle</text><text x="831" y="182" fill="#9aa8ad" font-size="12" text-anchor="middle">shell · sudo · ~/home</text><text x="831" y="200" fill="#9aa8ad" font-size="12" text-anchor="middle">own tokens</text>
+    <text x="745" y="256" fill="#9aa8ad" font-size="13" text-anchor="middle">one shared Docker network (not "internal")</text>
+    <text x="745" y="278" fill="#d6bc7a" font-size="13" text-anchor="middle">+ the Claude login, in every agent</text>
+    <text x="745" y="316" fill="#76848a" font-size="12" text-anchor="middle">no ports published · no sshd · no host mounts</text>
+
+    <rect x="1010" y="170" width="140" height="70" fill="#0f1416" stroke="#d6bc7a" stroke-dasharray="5 4"/><text x="1080" y="198" fill="#f4fafb" font-size="17" font-weight="600" text-anchor="middle">Internet</text><text x="1080" y="218" fill="#d6bc7a" font-size="12.5" text-anchor="middle">open, on purpose</text>
+    <rect x="996" y="390" width="160" height="56" fill="#0f1416" stroke="#33424a"/><text x="1076" y="415" fill="#f4fafb" font-size="16" font-weight="600" text-anchor="middle">Model providers</text><text x="1076" y="434" fill="#9aa8ad" font-size="12" text-anchor="middle">Anthropic · Ollama</text>
+
+    <path d="M140 172 L240 100" stroke="#7fd1dc" fill="none" marker-end="url(#a)"/><text x="160" y="126" fill="#9aa8ad" font-size="12">assign</text>
+    <path d="M140 190 L240 200" stroke="#7fd1dc" fill="none" marker-end="url(#a)"/><path d="M240 214 L140 206" stroke="#7fd1dc" fill="none" marker-end="url(#a)"/><text x="150" y="238" fill="#9aa8ad" font-size="12">push / pull</text>
+    <path d="M560 150 C 480 130 470 100 410 98" stroke="#7fd1dc" fill="none" marker-end="url(#a)"/><text x="470" y="92" fill="#9aa8ad" font-size="12">pull tasks</text>
+    <path d="M560 200 L410 205" stroke="#7fd1dc" fill="none" marker-end="url(#a)"/><text x="468" y="196" fill="#9aa8ad" font-size="12">branches, PRs</text>
+    <path d="M580 340 C 520 400 470 418 410 418" stroke="#7fd1dc" fill="none" marker-end="url(#a)"/><text x="480" y="404" fill="#9aa8ad" font-size="12">model calls</text>
+    <path d="M930 205 L1010 205" stroke="#d6bc7a" fill="none" marker-end="url(#g)"/>
+    <path d="M410 418 L996 418" stroke="#33424a" fill="none" marker-end="url(#a)"/>
+    <path d="M410 335 L560 300" stroke="#33424a" stroke-dasharray="4 4" fill="none" marker-end="url(#a)"/><text x="428" y="302" fill="#76848a" font-size="12">creates · repairs</text>
+  </svg>
