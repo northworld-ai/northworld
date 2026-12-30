@@ -1,3 +1,5 @@
+![The Northworld home page: links to Multica, Forgejo, Rookery and MLflow](docs/home.png)
+
 # Northworld
 
 **A closed world for built minds.**
