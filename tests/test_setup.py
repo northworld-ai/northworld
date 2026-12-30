@@ -30,6 +30,7 @@ try:
 except docker.errors.DockerException:  # no Docker daemon here: nothing below talks to it
     with mock.patch.object(docker, "from_env", lambda: mock.MagicMock()):
         from agenthost import app as ah
+from agenthost import web  # noqa: E402
 
 H = {"Authorization": "Bearer " + "t" * 32}
 
@@ -611,6 +612,32 @@ def test_ui_look():
     assert css.headers["content-type"].startswith("text/css") and "--nw-bg" in css.text
     icon = ui.get("/ui/favicon.svg")
     assert icon.headers["content-type"] == "image/svg+xml" and icon.text.startswith("<svg")
+    # The type is self-hosted (no CDN, no network), signed out too, and only the files it names.
+    assert "font-src 'self'" in csp
+    for name in web.FONTS:
+        assert f"fonts/{name}" in css.text
+        font = ui.get(f"/ui/fonts/{name}")
+        assert font.status_code == 200 and font.headers["content-type"] == "font/woff2", name
+        assert font.content[:4] == b"wOF2" and font.headers["cache-control"] == "max-age=86400", name
+    for other in ("OFL.txt", "..%2Fstyle.css", "..%2F..%2Fweb.py"):  # nothing else in or near ui/
+        assert ui.get(f"/ui/fonts/{other}", follow_redirects=False).status_code in (303, 404), other
+    assert ui.get("/ui/fonts/OFL.txt", headers=H).status_code == 404
+
+
+
+def test_ui_home_link(monkeypatch):
+    """With AGENTHOST_HOME_URL, the top bar leads back to the stack's home page; without one, it doesn't."""
+    ui = TestClient(ah.app, base_url="https://testserver")
+    assert 'class="crumb"' not in ui.get("/ui/login").text
+    monkeypatch.setattr(ah, "HOME_URL", "http://northworld.internal:8080/")
+    page = ui.get("/ui/login").text
+    assert '<a class="mark" href="http://northworld.internal:8080/">' in page and ">Northworld</a>" in page
+    assert '<a class="app" href="/ui/">AgentHost</a>' in page
+    assert "Northworld" in ui.get("/ui/", headers=H).text
+    # Only an http(s) address becomes the link.
+    assert ah.home_url(" http://northworld.internal/ ") == "http://northworld.internal/"
+    for bad in ("", "javascript:alert(1)", "/relative", "ftp://x", "http:evil"):
+        assert ah.home_url(bad) == "", bad
 
 
 # --- SSH key: part of step 1, registered by AgentHost with Forgejo's admin API (PRAX-62) -----------

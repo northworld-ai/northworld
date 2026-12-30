@@ -28,8 +28,9 @@ from agenthost import app as ah
 ROOT = "/ui"
 COOKIE = "agenthost_session"
 SESSION_SECONDS = 8 * 3600
-ASSETS = Path(__file__).parent / "ui"  # style.css, favicon.svg: Northworld's look
-PUBLIC = ("/login", "/style.css", "/favicon.svg")  # the login page needs both, signed out
+ASSETS = Path(__file__).parent / "ui"  # style.css, favicon.svg, fonts/: Northworld's look
+FONTS = ("ibm-plex-sans.woff2", "ibm-plex-mono-400.woff2", "ibm-plex-mono-500.woff2", "ibm-plex-mono-600.woff2")
+PUBLIC = ("/login", "/style.css", "/favicon.svg", *(f"/fonts/{f}" for f in FONTS))  # the login page needs them, signed out
 MARK = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/>'
         '<path d="M12 0v6M12 18v6M0 12h6M18 12h6"/></svg>')
 KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
@@ -71,11 +72,13 @@ async def guard(req: Request, call_next):
     if req.url.path.removeprefix(ROOT) not in PUBLIC and not logged_in(req):
         return RedirectResponse(f"{ROOT}/login", 303)
     resp = await call_next(req)
-    resp.headers.update({"Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
+    resp.headers.update({"Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; "
                                                     "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
                          # Not no-referrer: with it, browsers send `Origin: null` on our own forms.
                          "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
                          "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+    if req.url.path.removeprefix(ROOT).startswith("/fonts/") and resp.status_code == 200:
+        resp.headers["Cache-Control"] = "max-age=86400"  # the same fonts every page; nothing private in them
     return resp
 
 
@@ -115,7 +118,10 @@ def page(title: str, body: str, req: Request | None = None, error: str | None = 
         + (f'<meta http-equiv="refresh" content="10;url={ROOT}{escape(refresh)}">' if refresh else "")
         + f'<link rel="icon" href="{ROOT}/favicon.svg" type="image/svg+xml">'
         f'<link rel="stylesheet" href="{ROOT}/style.css"></head><body><header>'
-        f'<a class="mark" href="{ROOT}/">{MARK}AgentHost</a>{nav}</header><main>'
+        + (f'<a class="mark" href="{escape(ah.HOME_URL)}">{MARK}Northworld</a><span class="crumb">/</span>'
+           f'<a class="app" href="{ROOT}/">AgentHost</a>' if ah.HOME_URL else  # back to the stack's home page
+           f'<a class="mark" href="{ROOT}/">{MARK}AgentHost</a>')
+        + f'{nav}</header><main>'
         + (f'<p class="ok">{escape(ok)}</p>' if ok else "")
         + (f'<p class="err">{escape(error)}</p>' if error else "")
         + f"<h1>{escape(title)}</h1>{body}</main></body></html>", status)
@@ -219,6 +225,13 @@ def style():
 @ui.get("/favicon.svg")
 def favicon():
     return Response((ASSETS / "favicon.svg").read_text(), media_type="image/svg+xml")
+
+
+@ui.get("/fonts/{name}")
+def font(name: str):
+    if name not in FONTS:  # only these files, never a path
+        raise HTTPException(404)
+    return Response((ASSETS / "fonts" / name).read_bytes(), media_type="font/woff2")
 
 
 @ui.get("/login")
