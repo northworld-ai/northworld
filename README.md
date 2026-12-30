@@ -6,8 +6,8 @@ Northworld runs a team of AI agents on one computer, such as a work laptop. You 
 
 > **Treat what you give an agent as public.** Agents can reach the internet, by design. Northworld controls what an agent holds, not where it can send it. The [field guide](docs/field-guide.pdf) covers what it is for, how it sets up, where the boundaries are, and what to know before you rely on it.
 
-- **01 · Isolated network.** Nothing is reachable from the network. Agents reach only their task board, their git server, the model gateway and the internet.
-- **02 · Review-gated changes.** Every change arrives as a pull request. Agents never merge their own work.
+- **01 · Nothing reaches in.** Both ports bind to `127.0.0.1` and agents publish nothing. Going out is open, on purpose: agents have the internet.
+- **02 · Changes arrive as pull requests.** Agents push branches and open pull requests for you to merge. `main` is protected on `northworld/starter`; on every other repository, protecting it is yours to do.
 - **03 · Metered model access.** Only the gateway holds provider keys. Every call is recorded, with its agent and its cost.
 
 ## Systems
@@ -19,7 +19,7 @@ One `docker compose` project, behind a home page at `http://northworld.internal`
 | | | |
 |---|---|---|
 | **Control** | [Multica](https://github.com/multica-ai/multica) | Assign work to agents and track it. |
-| **Output** | [Forgejo](https://forgejo.org) | Every change arrives as a pull request. |
+| **Output** | [Forgejo](https://forgejo.org) | Agents push branches and open pull requests. |
 | **Fabrication** | [Rookery](https://github.com/northworld-ai/rookery) | Adds, starts, stops and repairs the agents. |
 | **Telemetry** | [MLflow](https://mlflow.org) | Model gateway: provider keys, every call and its cost. |
 

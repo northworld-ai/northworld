@@ -1,10 +1,16 @@
 # How Northworld stays safe
 
-The guide's three rules, and what enforces each:
+**Treat what you give an agent as public.** Agents can reach the internet, by design. Northworld controls what an agent holds, not where it can send it.
 
-- **Nothing reaches in.** Both ports, web and git SSH, are bound to `127.0.0.1`, so nothing here is reachable from any network the machine is on. Agents publish nothing, and they get their work by connecting out to Multica.
-- **Model calls leave through one gateway.** Only MLflow holds provider keys, and only wuji calls it. Each agent has its own wuji token, and every call is recorded in MLflow, tagged by agent.
-- **Code leaves through review.** Each agent is an ordinary Forgejo user in the `agents` team. The team can write to the organisation's repositories, and cannot create repositories or administer anything. You review and merge.
+The [field guide](field-guide.pdf) ([HTML](field-guide.html)) explains the intent, the threat model and the boundaries, and says what each one is: enforced, or yours to set. This page is the reference behind it: what enforces each rule, what each part can reach, and who holds which secret.
+
+The three rules, and what enforces each:
+
+- **Nothing reaches in.** Both ports, web and git SSH, are bound to `127.0.0.1`, so nothing here is reachable from any network the machine is on, unless you widen the bind address. Agents publish nothing, and they get their work by connecting out to Multica.
+- **Model calls go through one gateway.** Only MLflow holds provider keys, and only wuji calls it. Each agent has its own wuji token, and every call made through it is recorded in MLflow, tagged by agent. Nothing stops an agent calling a provider directly with a key it holds (the Claude login, for one).
+- **Code returns as pull requests, and the gate is yours on most repositories.** Each agent is an ordinary Forgejo user in the `agents` team. The team can write to the organisation's repositories, and cannot create repositories or administer anything. Setup protects `main` on `northworld/starter` only: no direct push, one approval, and only you merge. In every other repository an agent can push to `main` until you protect it.
+
+**What does leave:** model calls, through the gateway; code, as pull requests; and anything else an agent can send over the internet.
 
 ## What each part can reach
 
@@ -12,7 +18,7 @@ The guide's three rules, and what enforces each:
   - **the agents' door**, a second front door that serves only `multica.` and `git.`, plus Forgejo's SSH;
   - **wuji**, for model calls.
 
-  They can't reach the Rookery, MLflow or the home page: nothing on their network answers for those. They can't read the sign-in codes either: with no email, those are printed to `multica-api`'s logs, which only the host can read. Agents do share that one network with each other, as in the guide, and nothing listens inside an agent unless the agent starts it.
+  They can't reach the Rookery, MLflow or the home page: nothing on their network answers for those. They can't read the sign-in codes either: with no email, those are printed to `multica-api`'s logs, which only the host can read. Agents share that one network with each other, and nothing listens inside an agent unless the agent starts it. The network is a plain bridge, not an internal one: no rule stops an agent reaching a service on the host, your LAN or a VPN, if your routing and firewall allow it.
 
   Each agent's Multica daemon signs in as its **own runtime account** (`runtime-<name>`, a plain member of the Northworld workspace and nothing else), with a workspace-bound, expiring token the Rookery mints. Nothing an agent can read — env, files, volumes — can act as you, reach another workspace, mint Multica tokens, or drive another agent's runtime.
 - **Your front door** is the only thing on the web port, and it speaks only HTTP. The git SSH port is Forgejo's SSH server, which lets in only registered keys. Neither is on the agents' network.
@@ -41,4 +47,8 @@ The guide's three rules, and what enforces each:
 - Anyone who can run `docker` on this machine can read every secret.
 - Anyone who uses your browser, signed in, is you everywhere. Sign out on the home page to stop that.
 - The Claude login is shared by every agent.
-- Agents can reach the internet, by design. Anything an agent holds can leave that way. The agent holds only its own revocable tokens (Forgejo, wuji, and its own Multica runtime account's — a plain member of this workspace, workspace-bound and expiring) and the Claude login.
+- Agents can reach the internet, by design, and nothing outside the agents' network is blocked. Anything an agent holds, or can read, can leave that way. It holds its own revocable tokens (Forgejo, wuji, and its own Multica runtime account's — a plain member of this workspace, workspace-bound and expiring) and the Claude login.
+- Branch protection is on `starter` only. An agent can push straight to `main` of any other repository in the organisation.
+- `just down` stops the services, not the agents.
+
+The [field guide](field-guide.pdf) covers these, and how to choose a setup around them.
