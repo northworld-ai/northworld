@@ -2,7 +2,7 @@
 
 `providers/providers.toml` lists every way Northworld can get a model, once. A provider is one way of getting one: Claude Code's subscription login, an Ollama Cloud key, and so on. The aim is that switching one on is one secret in `.env` plus, when you want an agent on it, a harness in `NORTHWORLD_AGENTS`; no other file changes.
 
-Today the table is read by its validator, its tests and the install wizard (`install.sh`: prompts, validation, the harness an agent gets when added by name alone, and the `.env` it writes). The secret shares, the Rookery, wuji, the security page and `test.sh`'s credential checks are moving onto it one at a time, and until each has moved it still carries its own copy of what the table says.
+Today the table is read by its validator, its tests, the install wizard (`install.sh`: prompts, validation, the harness an agent gets when added by name alone, and the `.env` it writes) and `setup` (which gives each secret to its holder). The Rookery, wuji, the security page and the home page are moving onto it one at a time, and until each has moved it still carries its own copy of what the table says.
 
 ## Fields
 
@@ -35,6 +35,10 @@ The order of the file is the order the wizard asks in. The first provider whose 
 ## Where the secrets live
 
 `held_by` is the one fact the rest depends on. A `gateway` secret is given to wuji, which writes it into MLflow, and never to an agent container. An `agent` secret is given to the Rookery, which hands it to every agent it creates. That is a real difference in what a leak costs, so each provider also says `risk` and `leak` in plain words, and the security page and the wizard's warning will be generated from them.
+
+How it is enforced: `setup` is the one service that reads `.env` (`env_file` in `compose.yaml`, optional), and no key is named anywhere else in that file. On every start it writes each secret to a `providers.env` in its holder's share of the `secrets` volume: gateway secrets in wuji's (`not-set` when unset, as before), agent secrets in the Rookery's (empty when unset). Each of those shares is mounted by its own service only, and every service sources its share when it starts. The Rookery's share also carries `AGENTHOST_HARNESSES`, the harnesses whose provider has its secret set. It is not a secret, and it lets the Rookery know a harness is usable without holding a gateway secret.
+
+`./test.sh` checks this for every entry in the table, so a new provider needs no new check: no service but `setup` names a secret, and running `setup.sh` on a scratch directory with a distinct value per secret finds each value only in its holder's `providers.env`. It cannot show what a running container sees; that takes a real `docker compose up`.
 
 ## The file format
 
