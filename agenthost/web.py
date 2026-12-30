@@ -118,7 +118,10 @@ def page(title: str, body: str, req: Request | None = None, error: str | None = 
         + (f'<meta http-equiv="refresh" content="10;url={ROOT}{escape(refresh)}">' if refresh else "")
         + f'<link rel="icon" href="{ROOT}/favicon.svg" type="image/svg+xml">'
         f'<link rel="stylesheet" href="{ROOT}/style.css"></head><body><header>'
-        f'<a class="mark" href="{ROOT}/">{MARK}AgentHost</a>{nav}</header><main>'
+        + (f'<a class="mark" href="{escape(ah.HOME_URL)}">{MARK}Northworld</a><span class="crumb">/</span>'
+           f'<a class="app" href="{ROOT}/">AgentHost</a>' if ah.HOME_URL else  # back to the stack's home page
+           f'<a class="mark" href="{ROOT}/">{MARK}AgentHost</a>')
+        + f'{nav}</header><main>'
         + (f'<p class="ok">{escape(ok)}</p>' if ok else "")
         + (f'<p class="err">{escape(error)}</p>' if error else "")
         + f"<h1>{escape(title)}</h1>{body}</main></body></html>", status)

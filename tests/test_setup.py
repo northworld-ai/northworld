@@ -624,6 +624,22 @@ def test_ui_look():
     assert ui.get("/ui/fonts/OFL.txt", headers=H).status_code == 404
 
 
+
+def test_ui_home_link(monkeypatch):
+    """With AGENTHOST_HOME_URL, the top bar leads back to the stack's home page; without one, it doesn't."""
+    ui = TestClient(ah.app, base_url="https://testserver")
+    assert 'class="crumb"' not in ui.get("/ui/login").text
+    monkeypatch.setattr(ah, "HOME_URL", "http://northworld.internal:8080/")
+    page = ui.get("/ui/login").text
+    assert '<a class="mark" href="http://northworld.internal:8080/">' in page and ">Northworld</a>" in page
+    assert '<a class="app" href="/ui/">AgentHost</a>' in page
+    assert "Northworld" in ui.get("/ui/", headers=H).text
+    # Only an http(s) address becomes the link.
+    assert ah.home_url(" http://northworld.internal/ ") == "http://northworld.internal/"
+    for bad in ("", "javascript:alert(1)", "/relative", "ftp://x", "http:evil"):
+        assert ah.home_url(bad) == "", bad
+
+
 # --- SSH key: part of step 1, registered by AgentHost with Forgejo's admin API (PRAX-62) -----------
 def home_key(world, n) -> str:
     return " ".join((world["homes"] / n / ".ssh" / "id_ed25519.pub").read_text().split()[:2])

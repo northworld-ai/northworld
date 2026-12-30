@@ -74,6 +74,14 @@ PIDS_LIMIT = int(E.get("AGENTHOST_PIDS_LIMIT", "1024"))
 # The compose project whose services `GET /heartbeat` reports (the Northworld home page shows
 # them). When empty, the heartbeat falls back to detecting the stack this AgentHost runs in.
 HEARTBEAT_STACK = E.get("AGENTHOST_HEARTBEAT_STACK", "")
+# The home page of the stack this AgentHost serves (Northworld's), linked from the UI's top bar.
+# Only an http(s) address is used; anything else leaves the link out.
+def home_url(value: str) -> str:
+    value = value.strip()
+    return value if urllib.parse.urlsplit(value).scheme in ("http", "https") and "//" in value else ""
+
+
+HOME_URL = home_url(E.get("AGENTHOST_HOME_URL", ""))
 # Multica: each agent's container runs the stock Multica daemon, which registers a
 # runtime and claims the agent's tasks. Its credential is a token of the agent's own
 # Multica account (runtime-<name>, a plain member of MULTICA_WORKSPACE and nothing

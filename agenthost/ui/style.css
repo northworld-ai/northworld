@@ -225,6 +225,13 @@ header::before { content: ""; position: absolute; left: 0; right: 0; bottom: -5p
 .mark { display: flex; align-items: center; gap: 12px; color: var(--nw-chrome-ink); text-decoration: none;
         font: 300 13px var(--nw-font-sans); letter-spacing: var(--nw-chrome-tracking); text-transform: uppercase; }
 .mark svg { width: 22px; height: 22px; fill: none; stroke: var(--nw-chrome-ink); stroke-width: 1.1; }
+/* With a home page: NORTHWORLD / AGENTHOST, the first part going home. */
+.crumb { margin: 0 -18px; color: var(--nw-chrome-ink-3); font: 300 13px var(--nw-font-sans); }
+.app { color: var(--nw-chrome-ink-2); text-decoration: none; font: 300 13px var(--nw-font-sans); letter-spacing: var(--nw-chrome-tracking);
+       text-transform: uppercase; }
+.mark, .app { transition: color var(--nw-dur-fast) var(--nw-ease); }
+a.mark:hover, .app:hover { color: var(--nw-chrome-ink); }
+a.mark:hover svg { stroke: var(--nw-accent); }
 nav { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
 nav a { color: var(--nw-chrome-ink-2); text-decoration: none; font: var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .14em;
         text-transform: uppercase; transition: color var(--nw-dur-fast) var(--nw-ease); }
