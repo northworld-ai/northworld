@@ -4,6 +4,8 @@
 
     home/index.html           the home page      <link>s this file
     theme/forgejo-theme.css   Forgejo's theme    @imports this file
+    theme/mlflow-theme.css    MLflow's theme     @imports this file
+    theme/multica/theme.css   Multica's theme    copies the values it uses (./test.sh checks them)
     the Rookery's style.css   (its own repository) carries a copy of this file
 
   Plain CSS custom properties with no template actions, so the front door

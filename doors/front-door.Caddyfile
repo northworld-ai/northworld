@@ -94,7 +94,17 @@ http://mlflow.{$NW_DOMAIN}:{$NW_PORT} {
 	basic_auth @not_you {
 		{$NW_ADMIN_USER} {$NW_ADMIN_HASH}
 	}
-	reverse_proxy mlflow:5000
+	# The Northworld look, which the mlflow image links from MLflow's page
+	# (theme/mlflow-head.html): its theme, the tokens and the fonts.
+	@look path /northworld/mlflow-theme.css /northworld/northworld-tokens.css /northworld/fonts/*
+	handle @look {
+		uri strip_prefix /northworld
+		root * /srv/northworld
+		file_server
+	}
+	handle {
+		reverse_proxy mlflow:5000
+	}
 }
 
 # Home, and anything else (a bare IP, an unknown name): links and first steps.
