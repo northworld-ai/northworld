@@ -34,6 +34,11 @@ Everything an auditor needs is in this file, images/ and .env:
     the operator's model picker can list its models). Each step is checked and
     redone on every start, on `POST /agents/{name}/repair` and when AgentHost
     starts, so a partial setup repairs itself.
+  * Stopping an agent here is kept: it is recorded (`stopped`), and nothing but
+    Start or Restart here starts it again, not AgentHost starting, not Repair and
+    not the Docker daemon (its restart policy is `unless-stopped`). When AgentHost
+    starts it starts every other agent, so a stack that stopped its agents with
+    `docker stop` gets back exactly the ones that were meant to run.
 """
 import base64
 import hashlib
@@ -170,6 +175,7 @@ lock = threading.RLock()  # serialises every mutation of state and containers
 #          "ssh_key": {"user", "key", "id"} | None,  (the public key registered on that Forgejo user)
 #          "wuji": {"id", "token"} | None, "multica": {"email", "token", "token_id"} | None,
 #          "last_error": str | None, "deleting": True while delete has credentials left to revoke,
+#          "stopped": True while it is stopped here (Stop sets it, Start and Restart clear it),
 #          "setup": {"forgejo_team": {"state", "detail"}, "multica_agent": {"state", "detail"}}}
 state: dict[str, dict] = {}
 workers: dict[str, threading.Thread] = {}  # name -> the thread finishing its Multica agent
@@ -681,21 +687,41 @@ def build(fresh=False):
                            pull=fresh, nocache=fresh, rm=True)[0]
 
 
-def run(n: str):
-    """Start agent `n`. The only place containers are created.
+# Docker restarts an agent that crashes, and when the Docker daemon starts, unless it was stopped
+# (`docker stop`: by Stop here, or by the stack it serves stopping its agents). "always" would bring a
+# stopped agent back at the next reboot.
+RESTART_POLICY = {"Name": "unless-stopped"}
 
-    The container is recreated only when its config (env, limits) or the image
-    changed, so anything an agent installed on the root filesystem survives
-    stop/start and service restarts. The home volume lives as long as the agent.
+
+def stale_network(c) -> bool:
+    """`c` is attached to an agents' network that has since been removed and made again (`docker compose
+    down` removes it once no agent runs on it): Docker can't start it on the old one any more."""
+    nid = ((c.attrs.get("NetworkSettings") or {}).get("Networks") or {}).get(NETWORK, {}).get("NetworkID")
+    return bool(nid) and nid != dk.networks.get(NETWORK).id
+
+
+def run(n: str, start: bool = True):
+    """Start agent `n`, or with `start` False (it is stopped here) only make sure it has a container. The
+    only place containers are created.
+
+    The container is recreated only when its config (env, limits) or the image changed, or its network
+    was made again, so anything an agent installed on the root filesystem survives stop/start and
+    service restarts. The home volume lives as long as the agent. With `start` False an existing
+    container is left as it is, stopped, and a missing one is created but not started.
     """
+    old = container(n)
+    if old and old.attrs["HostConfig"]["RestartPolicy"].get("Name") != RESTART_POLICY["Name"]:
+        old.update(restart_policy=RESTART_POLICY)  # made by an older AgentHost, with "always"
+    if old and not start:
+        return
     spec = state[n]["spec"]
     env = container_env(n)
     img = build()
     mem = f"{spec['memory_mb']}m"
     config = hashlib.sha256(json.dumps([env, img.id, mem, spec["cpus"], PIDS_LIMIT, NETWORK, CAP_DROP],
                                        sort_keys=True).encode()).hexdigest()[:16]
-    if old := container(n):
-        if old.labels.get(f"{PREFIX}.config") == config:
+    if old:
+        if old.labels.get(f"{PREFIX}.config") == config and not stale_network(old):
             if old.status == "restarting":  # crash-looping: try again now, not after Docker's backoff
                 old.restart(timeout=10)
             elif old.status != "running":
@@ -703,24 +729,30 @@ def run(n: str):
             return
         old.remove(force=True)
     dk.volumes.create(vname(n), labels={LABEL: "true"})
-    dk.containers.run(
-        IMAGE, name=cname(n), hostname=n, detach=True,
+    c = dk.containers.create(
+        IMAGE, name=cname(n), hostname=n,
         labels={LABEL: "true", f"{PREFIX}.name": n, f"{PREFIX}.config": config}, environment=env,
         user="1000:1000", privileged=False, cap_drop=CAP_DROP,
         volumes={vname(n): {"bind": "/home/node", "mode": "rw"}},  # the only mount
         network=NETWORK,
         nano_cpus=int(spec["cpus"] * 1e9), mem_limit=mem, memswap_limit=mem, pids_limit=PIDS_LIMIT,
-        restart_policy={"Name": "always"},
+        restart_policy=RESTART_POLICY,
     )
+    if start:
+        c.start()
 
 
 def provision(n: str, action: str):
     """Every setup step (see "Setup" below): ensure the agent's Forgejo account and SSH key, wuji
     token and Multica runtime account, `run(n)`, then its team membership and its Multica agent
-    (that one finishes in the background). Raises 502 with a redacted error when step 1 fails."""
+    (that one finishes in the background). Raises 502 with a redacted error when step 1 fails.
+
+    An agent stopped here stays stopped: its container is only made sure of, and its Multica agent
+    waits for it to start (that step needs the container's daemon), unless it is done already."""
     a = state[n]
     if a.get("deleting"):  # its credentials are being revoked: nothing may start it again
         raise HTTPException(409, f"{n} is being deleted: delete it again to finish")
+    stopped = bool(a.get("stopped"))
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
             a["forgejo"] = forgejo_account(n)
@@ -732,7 +764,7 @@ def provision(n: str, action: str):
         if multica_configured() and not (a.get("multica") or {}).get("token"):
             a["multica"] = multica_account(n)
             save()  # Multica shows the token once, like wuji
-        run(n)
+        run(n, start=not stopped)
         a["last_error"] = None
     except urllib.error.HTTPError as e:
         a["last_error"] = redact(forgejo_error(e), a)
@@ -743,6 +775,13 @@ def provision(n: str, action: str):
         if multica_configured():
             a["setup"]["multica_agent"] = {"state": "waiting",
                                            "detail": "waits for step 1 (container and credentials), which failed"}
+    elif stopped:
+        if not multica_configured():
+            a["setup"].pop("multica_agent", None)
+        elif a["setup"].get("multica_agent", {}).get("state") != "done" \
+                and not ((t := workers.get(n)) and t.is_alive()):
+            a["setup"]["multica_agent"] = {"state": "waiting",
+                                           "detail": "waits for the agent to start: it is stopped (Start it)"}
     else:
         start_multica(n)
     save()
@@ -1011,7 +1050,7 @@ def view(n: str) -> dict:
     c = container(n)
     status = c.status if c else "missing"
     return {**a["spec"], "secrets": sorted(a["secrets"]), "wuji": bool(a.get("wuji")),
-            "deleting": bool(a.get("deleting")),
+            "deleting": bool(a.get("deleting")), "stopped": bool(a.get("stopped")),
             "forgejo_user": (a.get("forgejo") or {}).get("user"),
             "multica_account": (a.get("multica") or {}).get("email"),
             "multica_agent": multica_name(n) if multica_configured() else None,
@@ -1094,7 +1133,8 @@ def auth(authorization: str = Header("")):
 
 @asynccontextmanager
 async def lifespan(_):
-    """On service start: restore state, build the image if missing, start every agent."""
+    """On service start: restore state, build the image if missing, start every agent but those
+    stopped here (boot_agents)."""
     log.info("limits: %d agents; per agent %g cpus / %d MB; all agents %g cpus / %d MB (%s)",
              MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, TOTAL_CPUS, TOTAL_MEMORY_MB, limits_source())
     log.info("harnesses: %s; default %s", ", ".join(f"{h} ({v['model']}{'' if v['ready']() else ', not ready'})"
@@ -1115,13 +1155,19 @@ async def lifespan(_):
         build()
     except DockerException as e:
         log.error("image build failed: %s", e)
+    boot_agents()
+    yield
+
+
+def boot_agents():
+    """What AgentHost does for its agents when it starts: every setup step of each, so every agent
+    runs again (also after its stack stopped them all), except those stopped here."""
     with lock:
         for n in state:
             try:
                 provision(n, "boot")
             except HTTPException:
                 pass
-    yield
 
 
 app = FastAPI(title="AgentHost", lifespan=lifespan, dependencies=[Depends(auth)],
@@ -1162,9 +1208,10 @@ def get_agent(name: str):
 
 @app.post("/agents/{name}/start")
 def start_agent(name: str):
-    """Start the agent. Its container is recreated only if its config or the image changed."""
+    """Start the agent, and keep it running from now on (if it was stopped here). Its container is
+    recreated only if its config or the image changed."""
     with lock:
-        get(name)
+        get(name).pop("stopped", None)  # provision saves it
         provision(name, "start")
         return view(name)
 
@@ -1172,7 +1219,7 @@ def start_agent(name: str):
 @app.post("/agents/{name}/restart")
 def restart_agent(name: str):
     with lock:
-        get(name)
+        get(name).pop("stopped", None)
         provision(name, "restart")
         container(name).restart(timeout=10)
         return view(name)
@@ -1190,8 +1237,11 @@ def repair_agent(name: str):
 
 @app.post("/agents/{name}/stop")
 def stop_agent(name: str):
+    """Stop the agent, and keep it stopped: when AgentHost or Docker starts again, and on Repair, until
+    Start or Restart. Recorded first, so a stop that fails half-way still keeps it from starting."""
     with lock:
-        get(name)
+        get(name)["stopped"] = True
+        save()
         if c := container(name):
             c.stop(timeout=10)
         audit("stop", name)

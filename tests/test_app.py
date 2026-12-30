@@ -66,7 +66,7 @@ def test_create_and_sandbox(client):
     hc = ah.dk.api.inspect_container("ahtest-a1")["HostConfig"]
     assert hc["Privileged"] is False and hc["CapDrop"] == ah.CAP_DROP and not hc["CapAdd"]
     assert hc["NanoCpus"] == 500_000_000 and hc["Memory"] == 256 * 2**20 == hc["MemorySwap"]
-    assert hc["NetworkMode"] == "ahtest" and hc["RestartPolicy"]["Name"] == "always"
+    assert hc["NetworkMode"] == "ahtest" and hc["RestartPolicy"]["Name"] == "unless-stopped"
     assert not hc["Devices"] and hc["PidMode"] == "" and hc["IpcMode"] == "private"
     mounts = ah.dk.api.inspect_container("ahtest-a1")["Mounts"]
     assert [(m["Type"], m["Name"], m["Destination"]) for m in mounts] == [("volume", "ahtest-a1-home", "/home/node")]
@@ -119,6 +119,20 @@ def test_lifecycle_and_restart_service(client):
     with TestClient(ah.app) as c2:  # service restart with the container intact
         assert c2.get("/agents/a1", headers=H).json()["status"] == "running"
     assert ah.dk.containers.get("ahtest-a1").exec_run("test -e /drift").exit_code == 0  # drift kept
+    # Stopped here, it stays stopped when the service starts again; stopped by `docker stop` (the
+    # stack stopping its agents), it is started again.
+    assert client.post("/agents/a1/stop", headers=H).json()["stopped"] is True
+    with TestClient(ah.app) as c2:
+        assert c2.get("/agents/a1", headers=H).json()["status"] == "exited"
+    assert client.post("/agents/a1/start", headers=H).json()["status"] == "running"
+    ah.dk.containers.get("ahtest-a1").stop(timeout=10)
+    with TestClient(ah.app) as c2:
+        assert c2.get("/agents/a1", headers=H).json()["status"] == "running"
+    assert ah.dk.containers.get("ahtest-a1").exec_run("test -e /drift").exit_code == 0  # same container
+    # A container an older AgentHost made with restart policy "always" is moved to "unless-stopped".
+    ah.dk.containers.get("ahtest-a1").update(restart_policy={"Name": "always"})
+    assert client.post("/agents/a1/start", headers=H).status_code == 200
+    assert ah.dk.api.inspect_container("ahtest-a1")["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped"
     ah.dk.containers.get("ahtest-a1").remove(force=True)  # simulate lost container
     ah.state.clear()
     with TestClient(ah.app) as c2:  # service restart: state reloaded, agents started

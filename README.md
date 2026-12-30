@@ -97,9 +97,9 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 | `GET` | `/agents` | list with status and CPU/memory usage |
 | `POST` | `/agents` | add an agent from a spec: create and start it, then its team and Multica agent (`setup` shows progress) |
 | `GET` | `/agents/{name}` | one agent |
-| `POST` | `/agents/{name}/start` · `/restart` | start / restart; the container is recreated only if its config or the image changed |
+| `POST` | `/agents/{name}/start` · `/restart` | start / restart, and keep it running from now on (if it was stopped); the container is recreated only if its config or the image changed |
 | `POST` | `/agents/{name}/repair` | check every setup step again and redo what is missing |
-| `POST` | `/agents/{name}/stop` | stop |
+| `POST` | `/agents/{name}/stop` | stop, and keep it stopped until it is started here (see [Behaviour on restart](#behaviour-on-restart)) |
 | `DELETE` | `/agents/{name}` | remove the container and its home volume, delete its Forgejo user's tokens and SSH keys and stop it signing in, and revoke its wuji and Multica tokens (the Forgejo user and the Multica account are kept). `502` while any of them can't be revoked: the agent is kept, marked `deleting`; delete again to finish |
 | `GET` | `/agents/{name}/logs?tail=200` | container logs with secrets redacted |
 | `POST` | `/images/rebuild` | rebuild the agent image with the latest upstream CLIs; each agent is recreated with it on its next start/restart |
@@ -123,7 +123,11 @@ Failed provisioning returns `502` with the redacted error. The agent is kept, wi
 
 ## Behaviour on restart
 
-The state lives in `/data/agents.json`. When the service starts, it builds the image if missing and starts **every** agent (recreating only those whose config or image changed). Containers also use `restart: always`, so they come back with the Docker daemon even before AgentHost is up.
+The state lives in `/data/agents.json`. When the service starts, it builds the image if missing and starts every agent (recreating only those whose config or image changed) **except those stopped here**.
+
+**A stop here is kept.** Stop (the button, or `POST /agents/{name}/stop`) records that the agent is stopped (`"stopped": true` in the API) before it stops the container. Nothing but Start or Restart here starts it again: not AgentHost starting, not Repair (which still checks its credentials, and makes its container if it is missing, without starting it), and not the Docker daemon. Its Multica agent, if not made yet, waits for it to start (`waiting`), since that needs the container's daemon.
+
+**Anything else that stops an agent is undone when AgentHost starts.** Containers use restart policy `unless-stopped`: Docker restarts one that crashes, and brings the running ones back when the Docker daemon starts, but not one that was stopped. So a stack that stops its agents with `docker stop` before it stops AgentHost (Northworld's `just stop` does) leaves nothing running, even across a reboot, and when it starts again AgentHost starts exactly the agents that were meant to run. Their home volumes and containers are kept, so everything they installed survives too. Containers made by an older AgentHost, with `always`, are moved to `unless-stopped` the next time AgentHost starts. If the agents' network was removed and made again meanwhile (`docker compose down` removes it once no agent runs on it), an agent's container can't start on the old one, so AgentHost recreates it (its home volume is kept).
 
 To work inside an agent, SSH to the host and run `docker exec -it agenthost-<name> bash`. No sshd runs in the agents.
 
