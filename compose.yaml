@@ -42,8 +42,9 @@
 #   home/        index.html, the home page the front door serves
 #   theme/       the Northworld look ("Cradle"): northworld-tokens.css (the design
 #                tokens, shared by the home page and Forgejo's theme), its fonts
-#                (fonts/, served next to it), the Forgejo theme and logo, and
-#                the link from Forgejo's top bar back to the home page
+#                (fonts/, served next to it), the Forgejo theme and logo, the
+#                link from Forgejo's top bar back to the home page, the MLflow
+#                theme, and the Multica theme (multica/, imported in Multica)
 #
 # How it keeps the guide's rules (README.md, "How it stays safe"):
 #   * Nothing is reachable from any network: both ports are on 127.0.0.1.
@@ -136,6 +137,8 @@ services:
         target: /srv/northworld/index.html
       - source: northworld-tokens.css
         target: /srv/northworld/northworld-tokens.css
+      - source: mlflow-theme.css
+        target: /srv/northworld/mlflow-theme.css
       - source: ibm-plex-sans.woff2
         target: /srv/northworld/fonts/ibm-plex-sans.woff2
       - source: ibm-plex-mono-400.woff2
@@ -366,6 +369,11 @@ services:
         FROM python:3.12-slim
         RUN pip install --no-cache-dir "mlflow[genai]==${MLFLOW_VERSION:-3.17.0}" \
          && useradd --uid 1000 --create-home mlflow && mkdir -p /data && chown mlflow:mlflow /data
+        # The Northworld look: MLflow's page gets theme/mlflow-head.html at the end
+        # of its <head> (dark mode on, and a link to theme/mlflow-theme.css, which
+        # the front door serves).
+        COPY theme/mlflow-head.html /tmp/mlflow-head.html
+        RUN python -c "import importlib.util as u, pathlib as p; page = p.Path(u.find_spec('mlflow').origin).parent / 'server/js/build/index.html'; html = page.read_text(); assert html.count('</head>') == 1, page; page.write_text(html.replace('</head>', p.Path('/tmp/mlflow-head.html').read_text().strip() + '</head>'))"
         USER mlflow
         WORKDIR /data
     restart: unless-stopped
@@ -548,6 +556,8 @@ configs:
     file: ./theme/fonts/ibm-plex-mono-600.woff2
   forgejo-theme.css:
     file: ./theme/forgejo-theme.css
+  mlflow-theme.css:
+    file: ./theme/mlflow-theme.css
   forgejo-logo.svg:
     file: ./theme/forgejo-logo.svg
   forgejo-favicon.svg:

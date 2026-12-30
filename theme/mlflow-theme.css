@@ -1,0 +1,154 @@
+/*
+  MLflow, dressed as Northworld ("Cradle"): black-glass chrome around graphite
+  detail, teal data ink. A light touch, not a re-skin.
+
+  MLflow has no theme support, so the mlflow image adds two lines to the end
+  of its page's <head> (theme/mlflow-head.html): one turns on MLflow's own
+  dark mode, the other links this file, which the front door serves from
+  /northworld/ on mlflow.<domain>, next to the tokens and fonts. So it starts
+  from MLflow's dark mode (every widget, chart and editor keeps working) and
+  then changes only:
+
+    1. Type: IBM Plex Sans, Plex Mono for code.
+    2. Chrome: the side bar and the ground around the page, black glass;
+       the logo flat ice-white; nav items as in the other services.
+    3. Detail: the page on the grid, square corners, teal for primary
+       actions, links and selection, and the runs table on the tokens.
+
+  It holds on to what MLflow names (element names, its du-bois-dark-* and
+  ag-* classes, ARIA roles), never to its generated css-* classes, so an
+  MLflow upgrade can at worst lose a detail of the look.
+*/
+@import "northworld-tokens.css";
+
+/* ================================================================== 1. type */
+body.dark-mode,
+body.dark-mode #root,
+body.dark-mode #modal,
+body.dark-mode :is(button, input, textarea, select, h1, h2, h3, h4, h5, h6, .du-bois-dark-typography) {
+  font-family: var(--nw-font-sans);
+}
+body.dark-mode :is(code, pre, kbd, samp) {
+  font-family: var(--nw-font-mono);
+}
+body.dark-mode ::selection {
+  background: var(--nw-accent);
+  color: var(--nw-accent-ink);
+}
+
+/* ================================================================ 2. chrome */
+body.dark-mode,
+body.dark-mode #root div:has(> main),
+body.dark-mode #root div:has(> aside) {
+  background: var(--nw-chrome-bg);
+}
+body.dark-mode #root aside {
+  background: var(--nw-chrome-bg);
+  color: var(--nw-chrome-ink-2);
+}
+/* The mlflow wordmark, flat ice-white like the other services' marks. */
+body.dark-mode #root aside > div:first-child svg {
+  filter: grayscale(1) brightness(1.8);
+}
+/* The GenAI / Model training switch: a plain hairline track. */
+body.dark-mode #root aside > div:has(> div) {
+  background: transparent;
+}
+body.dark-mode #root aside nav a {
+  border-radius: 0;
+  color: var(--nw-chrome-ink-2);
+}
+body.dark-mode #root aside nav a:hover {
+  background: var(--nw-chrome-hover);
+  color: var(--nw-chrome-ink);
+}
+body.dark-mode #root aside nav a[aria-current="page"],
+body.dark-mode #root aside nav a.active {
+  background: var(--nw-chrome-hover);
+  color: var(--nw-chrome-ink);
+  box-shadow: inset var(--nw-indicator) 0 var(--nw-chrome-ink);
+}
+
+/* ================================================================ 3. detail */
+
+/* The page: a graphite plate on the grid, square, edged by a hairline. */
+body.dark-mode #root main {
+  background: var(--nw-grid), var(--nw-bg);
+  border: 1px solid var(--nw-chrome-line);
+  border-radius: 0;
+}
+/* The assistant panel beside it: another plate. */
+body.dark-mode #root div:has(main) ~ div {
+  background: var(--nw-surface);
+  border: 1px solid var(--nw-chrome-line);
+  border-radius: 0;
+}
+
+/* Square controls. */
+body.dark-mode :is(.du-bois-dark-btn, .du-bois-dark-input, .du-bois-dark-input-affix-wrapper,
+  .du-bois-dark-select-selector, .du-bois-dark-radio-button-wrapper, .du-bois-dark-tag,
+  .du-bois-dark-dropdown-menu, .du-bois-dark-modal-content, .du-bois-dark-card, .du-bois-dark-tabs-tab) {
+  border-radius: 0;
+}
+
+/* The thing to press: a teal outline that fills when you reach for it.
+   MLflow styles its buttons at run time, after this file, hence !important. */
+body.dark-mode .du-bois-dark-btn.du-bois-dark-btn-primary:not(:disabled) {
+  background: var(--nw-accent-wash) !important;
+  border: 1px solid var(--nw-accent) !important;
+  color: var(--nw-accent) !important;
+}
+body.dark-mode .du-bois-dark-btn.du-bois-dark-btn-primary:not(:disabled):hover,
+body.dark-mode .du-bois-dark-btn.du-bois-dark-btn-primary:not(:disabled):focus-visible {
+  background: var(--nw-accent) !important;
+  color: var(--nw-accent-ink) !important;
+}
+
+/* Selected segments and tabs: teal. */
+body.dark-mode .du-bois-dark-radio-button-wrapper-checked {
+  background: var(--nw-accent-wash-strong);
+  border-color: var(--nw-accent);
+  color: var(--nw-accent);
+}
+
+/* Links in the page are teal. */
+body.dark-mode .du-bois-dark-btn.du-bois-dark-btn-link,
+body.dark-mode #root main a:not(.du-bois-dark-btn) {
+  color: var(--nw-accent);
+}
+body.dark-mode #root main a:not(.du-bois-dark-btn):hover {
+  color: var(--nw-accent-hover);
+}
+
+/* The runs table (ag-grid) on the tokens. */
+body.dark-mode .ag-theme-balham {
+  --ag-background-color: transparent;
+  --ag-odd-row-background-color: var(--nw-stripe);
+  --ag-header-background-color: var(--nw-surface-raised);
+  --ag-row-hover-color: var(--nw-surface-hover);
+  --ag-selected-row-background-color: var(--nw-selected);
+  --ag-border-color: var(--nw-line);
+  --ag-secondary-border-color: var(--nw-line-faint);
+  --ag-foreground-color: var(--nw-fg);
+  --ag-secondary-foreground-color: var(--nw-fg-3);
+  --ag-balham-active-color: var(--nw-accent);
+  --ag-checkbox-checked-color: var(--nw-accent);
+  --ag-input-focus-border-color: var(--nw-focus);
+  --ag-range-selection-border-color: var(--nw-accent);
+  font-family: var(--nw-font-sans);
+}
+body.dark-mode .ag-theme-balham .ag-header-cell-text,
+body.dark-mode #root main [role="columnheader"] {
+  font-family: var(--nw-font-sans);
+  font-stretch: var(--nw-label-stretch);
+  font-weight: var(--nw-label-weight);
+  font-size: var(--nw-label-size);
+  letter-spacing: var(--nw-label-tracking);
+  text-transform: uppercase;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+  }
+}

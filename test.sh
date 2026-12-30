@@ -38,7 +38,7 @@ sources = {"setup.sh": "bootstrap/setup.sh", "forgejo-init.sh": "bootstrap/forge
            "front-door.Caddyfile": "doors/front-door.Caddyfile", "agent-door.Caddyfile": "doors/agent-door.Caddyfile",
            "index.html": "home/index.html", "northworld-tokens.css": "theme/northworld-tokens.css",
            "forgejo-theme.css": "theme/forgejo-theme.css", "forgejo-logo.svg": "theme/forgejo-logo.svg",
-           "forgejo-favicon.svg": "theme/forgejo-favicon.svg",
+           "forgejo-favicon.svg": "theme/forgejo-favicon.svg", "mlflow-theme.css": "theme/mlflow-theme.css",
            "forgejo-extra-links.tmpl": "theme/forgejo-extra-links.tmpl",
            **{f: f"theme/fonts/{f}" for f in ("ibm-plex-sans.woff2", "ibm-plex-mono-400.woff2",
                                               "ibm-plex-mono-500.woff2", "ibm-plex-mono-600.woff2")}}
@@ -108,9 +108,9 @@ print("ok: the home page reads /heartbeat, which the front door proxies to the R
 
 # The Northworld look: one palette (theme/northworld-tokens.css) that the home
 # page links and Forgejo's theme imports, so nothing invents its own colours.
-tokens, theme = read("northworld-tokens.css"), read("forgejo-theme.css")
+tokens, theme, mlflow = read("northworld-tokens.css"), read("forgejo-theme.css"), read("mlflow-theme.css")
 defined = set(re.findall(r"(--nw-[\w-]+)\s*:", tokens))
-for name, text in (("the home page", home), ("Forgejo's theme", theme), ("the tokens", tokens)):
+for name, text in (("the home page", home), ("Forgejo's theme", theme), ("MLflow's theme", mlflow), ("the tokens", tokens)):
     missing = set(re.findall(r"var\((--nw-[\w-]+)", text)) - defined
     assert not missing, f"{name} uses palette variables that northworld-tokens.css doesn't define: {sorted(missing)}"
 assert '<link rel="stylesheet" href="/northworld-tokens.css">' in home, "the home page links the palette"
@@ -132,7 +132,7 @@ for f in fonts:
     assert f'url("fonts/{f}")' in tokens, f"the tokens don't load {f}"
     assert door_files[f"/srv/northworld/fonts/{f}"] == f, door_files
     assert open(sources[f], "rb").read(4) == b"wOF2", f
-assert "fonts.googleapis" not in tokens + home + theme and "@import url(" not in tokens + home + theme
+assert "fonts.googleapis" not in tokens + home + theme + mlflow and "@import url(" not in tokens + home + theme + mlflow
 # Forgejo and the Rookery link back to the home page, which is the bare domain:
 # Forgejo's link drops "git." from its ROOT_URL; the Rookery is told the address.
 home_url = "http://northworld.internal/"
@@ -148,6 +148,45 @@ assert prep["image"] == svc["forgejo"]["image"] == svc["forgejo-init"]["image"],
 assert not prep.get("configs") and [(v["source"], v["target"]) for v in prep["volumes"]] == [("forgejo-data", "/var/lib/gitea")], prep
 assert "chown 1000:1000 /var/lib/gitea/custom" in " ".join(prep["entrypoint"]), prep["entrypoint"]
 print("ok: the home page and Forgejo's theme share one palette and its fonts, and compose.yaml installs the theme and makes it the default")
+
+# MLflow: its image adds theme/mlflow-head.html to its page (dark mode, and a
+# link to its theme), and the front door serves that theme next to the tokens.
+mlflow_head = open("theme/mlflow-head.html").read()
+assert '<link rel="stylesheet" href="/northworld/mlflow-theme.css">' in mlflow_head, mlflow_head
+assert 'localStorage.setItem("_mlflow_dark_mode_toggle_enabled", "true")' in mlflow_head, mlflow_head
+build = svc["mlflow"]["build"]
+assert build["context"] == os.getcwd(), build
+assert "COPY theme/mlflow-head.html /tmp/mlflow-head.html" in build["dockerfile_inline"], build
+assert "server/js/build/index.html" in build["dockerfile_inline"] and "</head>" in build["dockerfile_inline"], build
+assert build["dockerfile_inline"].index("mlflow-head") < build["dockerfile_inline"].index("USER mlflow"), "patch the page as root"
+assert '@import "northworld-tokens.css";' in mlflow, "MLflow's theme reads the tokens next to it"
+assert door_files["/srv/northworld/mlflow-theme.css"] == "mlflow-theme.css", door_files
+assert re.search(r"@look path /northworld/mlflow-theme\.css /northworld/northworld-tokens\.css /northworld/fonts/\*\s+"
+                 r"handle @look \{\s*uri strip_prefix /northworld\s+root \* /srv/northworld\s+file_server", caddy), "the front door serves MLflow's look"
+
+# Multica: a theme package (theme/multica), imported once in Multica. A theme
+# may load nothing from outside its folder, so it carries a copy of the
+# tokens it uses: the same values, and fonts that are the same files.
+mdir = "theme/multica"
+manifest = json.load(open(f"{mdir}/manifest.json"))
+assert manifest["apiVersion"] == 1 and manifest["id"] == "northworld" and manifest["name"] == "Northworld", manifest
+mtheme = open(f"{mdir}/theme.css").read()
+norm = lambda v: re.sub(r"\s+", " ", v.strip())
+token_values = {k: norm(v) for k, v in re.findall(r"(--nw-[\w-]+)\s*:\s*([^;]+);", tokens)}
+for k, v in re.findall(r"(--nw-[\w-]+)\s*:\s*([^;]+);", mtheme):
+    assert k in token_values, f"Multica's theme defines {k}, which northworld-tokens.css doesn't"
+    assert norm(v) == token_values[k], f"Multica's theme has {k}: {v}; northworld-tokens.css has {token_values[k]}"
+missing = set(re.findall(r"var\((--nw-[\w-]+)", mtheme)) - set(re.findall(r"(--nw-[\w-]+)\s*:", mtheme))
+assert not missing, f"Multica's theme uses tokens it doesn't copy: {sorted(missing)}"
+bare = re.sub(r"/\*.*?\*/", "", mtheme, flags=re.S)
+assert "@import" not in bare and "http" not in bare, "a Multica theme loads nothing from outside"
+size = 0
+for f in re.findall(r"url\(([^)#]+)\)", mtheme):
+    path = os.path.join(mdir, f.strip("\"'"))
+    assert os.path.realpath(path) == os.path.realpath(os.path.join("theme/fonts", os.path.basename(f))), path
+    size += os.path.getsize(path)
+assert size + len(mtheme) < 1 << 20, "a Multica theme is at most 1 MB"
+print("ok: MLflow's page links its theme, which the front door serves; Multica's theme carries the tokens' own values and fonts")
 
 # Signing you in: the home page offers it, Forgejo trusts its header (web pages
 # only), the browser's Multica token is only multica-init's and your door's,
@@ -363,11 +402,15 @@ while True:
     c, _ = s.accept(); c.sendall(b"SSH-2.0-forgejo\r\n"); c.close()
 ' & pids+=($!)
   echo mul_browser > "$tmp/doors/browser-token"
+  # What compose.yaml mounts at /srv/northworld in the front door.
+  mkdir -p "$tmp/doors/srv/fonts"
+  cp home/index.html theme/northworld-tokens.css theme/mlflow-theme.css "$tmp/doors/srv/"
+  cp theme/fonts/*.woff2 "$tmp/doors/srv/fonts/"
   for f in front-door.Caddyfile agent-door.Caddyfile; do
     sed -e 's/forgejo:3000/127.0.0.1:18473/; s/rookery:8000/127.0.0.1:18474/g; s/multica-api:8080/127.0.0.1:18475/g' \
         -e 's/multica-web:3000/127.0.0.1:18476/; s/mlflow:5000/127.0.0.1:18477/; s/forgejo:2222/127.0.0.1:18478/' \
         -e 's/ :2222 {/ :18479 {/' -e "s#/run/northworld/multica-browser/token#$tmp/doors/browser-token#" \
-        -e "s#/srv/northworld#$PWD/home#" "doors/$f" > "$tmp/doors/$f"
+        -e "s#/srv/northworld#$tmp/doors/srv#" "doors/$f" > "$tmp/doors/$f"
   done
   # The home page's values, as compose.yaml would give them for NORTHWORLD_PORT=8080.
   (set -a; . "$tmp/secrets/caddy/caddy.env"; NW_PORT=$fd; NW_PORT_SUFFIX=:8080
@@ -467,10 +510,20 @@ for want in ("http://multica.northworld.internal:8080/northworld/issues", "http:
              "<code>owner</code>", "<code>owner@northworld.internal</code>"):
     assert want in page, want
 assert "{{" not in page and "NW_" not in page, "template left in the page"
+# MLflow's look: the front door serves it on MLflow's name, to you only, and
+# only those files; everything else there is MLflow's.
+for path, kind in (("/northworld/mlflow-theme.css", "text/css"), ("/northworld/northworld-tokens.css", "text/css"),
+                   ("/northworld/fonts/ibm-plex-sans.woff2", "font/woff2")):
+    status, h, body = get(fd, ml, path, Cookie=you)
+    assert status == 200 and h.get("Content-Type", "").startswith(kind), (path, status, h.get("Content-Type"))
+    assert get(fd, ml, path)[0] == 401, path
+assert b'@import "northworld-tokens.css";' in get(fd, ml, "/northworld/mlflow-theme.css", Cookie=you)[2]
+assert get(fd, ml, "/northworld/index.html", Cookie=you)[2]["to"] == "mlflow"
 EOF
   kill "${pids[@]}" 2>/dev/null || true
   echo "ok: the front door signs in only the browser with your cookie, which it sets only for your key or password; the agents' door never does"
   echo "ok: the front door renders the home page with your domain, port, organisation and logins"
+  echo "ok: the front door serves MLflow's theme, tokens and fonts on MLflow's name, to you only"
   echo "ok: the agents' door passes git over SSH on both its SSH ports; the web port doesn't"
 }
 

@@ -75,6 +75,13 @@ show:
         echo "bootstrap), then run just show again."
     fi
 
+# The Multica theme (theme/multica) as northworld-multica-theme.zip, to import in
+# Multica under Settings → Appearance → Import theme (once per browser)
+multica-theme:
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/theme:/theme:ro" -v "$PWD:/out" -w /theme/multica \
+        python:3.12-slim python -I -m zipfile -c /out/northworld-multica-theme.zip manifest.json theme.css fonts
+    @echo "Wrote northworld-multica-theme.zip. In Multica: Settings → Appearance → Import theme, then pick Northworld."
+
 # What's running
 ps:
     docker compose ps -a
