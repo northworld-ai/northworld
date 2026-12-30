@@ -464,3 +464,18 @@ def test_credentials_only_go_to_configured_addresses(world, monkeypatch):
     monkeypatch.setattr(ah, "FORGEJO_URL", "")
     env = ah.container_env("nw16")
     assert not {"MULTICA_SERVER_URL", "MULTICA_TOKEN", "FORGEJO_URL", "FORGEJO_TOKEN"} & set(env), env
+
+
+def test_ui_look():
+    """The look is two files, served signed out because the login page needs them; the CSP lets the
+    page load them and nothing else, and no style is ever inline."""
+    ui = TestClient(ah.app, base_url="https://testserver")
+    login = ui.get("/ui/login")
+    assert 'href="/ui/style.css"' in login.text and 'href="/ui/favicon.svg"' in login.text
+    assert "style=" not in login.text and "<style" not in login.text
+    csp = login.headers["content-security-policy"]
+    assert "style-src 'self'" in csp and "img-src 'self'" in csp and "script-src" not in csp
+    css = ui.get("/ui/style.css")
+    assert css.headers["content-type"].startswith("text/css") and "--nw-bg" in css.text
+    icon = ui.get("/ui/favicon.svg")
+    assert icon.headers["content-type"] == "image/svg+xml" and icon.text.startswith("<svg")
