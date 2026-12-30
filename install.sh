@@ -199,6 +199,66 @@ valid_agents() {
   done
 }
 
+# Multica's issue prefix: 1-10 letters or digits (Multica stores it in capitals).
+valid_prefix() {
+  printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | grep -Eq '^[A-Z0-9]{1,10}$' ||
+    { echo "1 to 10 letters or digits, e.g. NW"; return 1; }
+}
+valid_prefix_or_keep() { [ -z "$1" ] || valid_prefix "$1"; }
+
+# Public GitHub repositories to import: comma-separated owner/name, also given as
+# github.com/owner/name or https://github.com/owner/name(.git).
+repo_slug() {
+  local s=${1%/}
+  s=${s#https://}; s=${s#http://}; s=${s#github.com/}; s=${s%.git}
+  printf '%s' "$s"
+}
+
+# normalize_repos LIST: every entry as owner/name.
+normalize_repos() {
+  local item out='' items
+  IFS=, read -ra items <<< "$(printf '%s' "$1" | tr -d '[:space:]')"
+  for item in ${items[@]+"${items[@]}"}; do
+    [ -n "$item" ] && out="$out${out:+,}$(repo_slug "$item")"
+  done
+  printf '%s' "$out"
+}
+
+# valid_repos LIST (normalized): each is owner/name, and no two share a name in Forgejo.
+valid_repos() {
+  local item name seen=',' items
+  IFS=, read -ra items <<< "$1"
+  for item in ${items[@]+"${items[@]}"}; do
+    name=${item#*/}
+    if ! printf '%s' "$item" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$' || [ "$name" = . ] || [ "$name" = .. ]; then
+      echo "'$item' isn't a GitHub repository: use owner/name or https://github.com/owner/name"; return 1
+    fi
+    if [ "$name" = starter ]; then
+      echo "'$item': $ORG/starter is the starter task's repository; pick another"; return 1
+    fi
+    case $seen in
+      *",$name,"*) echo "'$item': two repositories are named '$name', and $ORG can hold only one"; return 1 ;;
+    esac
+    seen="$seen$name,"
+  done
+}
+
+# check_repos LIST: warn about any GitHub doesn't show (missing, or private). Not fatal:
+# this machine may be offline now.
+check_repos() {
+  local item code items
+  command -v curl >/dev/null || return 0
+  IFS=, read -ra items <<< "$1"
+  for item in ${items[@]+"${items[@]}"}; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://github.com/$item" || true)
+    case $code in
+      200) ;;
+      404) warn "GitHub has no public repository $item (a typo, or private?): Forgejo can't import it" ;;
+      *) warn "couldn't check https://github.com/$item (no answer from GitHub); importing it is tried anyway" ;;
+    esac
+  done
+}
+
 valid_domain() {
   printf '%s' "$1" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$' ||
     { echo "a lowercase name such as northworld.internal or northworld.example.com"; return 1; }
@@ -469,6 +529,19 @@ start_step() {
   ok "the services are up"
 }
 
+# setup_notes SINCE: what forgejo-init and multica-init did with your GitHub
+# repositories and the issue prefix this start, and what they couldn't do (a
+# repository that didn't import, a prefix Multica refused). Neither stops
+# Northworld; the next start tries again.
+setup_notes() {
+  local line
+  docker compose logs --no-log-prefix --since "$1" forgejo-init multica-init 2>/dev/null |
+    grep -a -E '^(forgejo|multica)-init: (imported|added|issue prefix|couldn.t|skipped) ' | while IFS= read -r line; do
+      line=${line#*-init: }
+      case $line in couldn* | skipped*) warn "$line" ;; *) ok "$line" ;; esac
+    done || true
+}
+
 web_step() {
   local domain=$1 port=$2 suffix=$3 code='' i=0
   command -v curl >/dev/null || { warn "curl isn't installed: open http://$domain$suffix yourself"; return 0; }
@@ -536,7 +609,7 @@ open_browser() {
 # --- The steps ---------------------------------------------------------------------------
 
 settings_step() {
-  local user email pw pw2 claude ollama agents domain port ssh_port def why pwnote
+  local user email pw pw2 claude ollama agents prefix repos domain port ssh_port def why pwnote
   ORG=$(setting NORTHWORLD_ORG northworld)
 
   say "  Enter keeps the value in [brackets]. Everything here ends up in .env, which only you can read."
@@ -618,6 +691,34 @@ settings_step() {
   done
 
   say ""
+  say "  ${B}Work${N}: how issues are numbered in Multica, and GitHub repositories to bring in."
+  # Empty in a .env from before this setting: then the workspace keeps the prefix it has.
+  def=$(setting NORTHWORLD_ISSUE_PREFIX '' | tr '[:lower:]' '[:upper:]')
+  if [ -z "$def" ] && [ "$STARTED" = 1 ]; then
+    hint "Northworld started before this setting existed, so Multica kept the prefix it picked (NORT, unless"
+    hint "you changed it there). Enter keeps that; a prefix here replaces it."
+    ask_valid prefix "Multica issue prefix (Enter: keep it)" "" valid_prefix_or_keep
+  else
+    ask_valid prefix "Multica issue prefix" "${def:-NW}" valid_prefix
+  fi
+  prefix=$(printf '%s' "$prefix" | tr '[:lower:]' '[:upper:]')
+  if [ "$STARTED" = 1 ] && [ -n "$prefix" ] && [ "$prefix" != "$def" ]; then
+    hint "Multica renames every existing issue to $prefix-<number>; links with the old names stop working."
+  fi
+  hint "Public GitHub repositories (owner/name or their URL), comma-separated, 'none' for none. Each is copied"
+  hint "once into $ORG as a private repository the agents can work in, and listed in the Multica workspace."
+  while :; do
+    ask "GitHub repositories" "$(normalize_repos "$(setting NORTHWORLD_REPOS '')")"
+    repos=$REPLY
+    case $repos in none | NONE | None) repos='' ;; esac
+    repos=$(normalize_repos "$repos")
+    why=$(valid_repos "$repos") && break
+    [ "$YES" = 0 ] || die "NORTHWORLD_REPOS: $why"
+    hint "$why"
+  done
+  check_repos "$repos"
+
+  say ""
   say "  ${B}Addresses${N}: every web page is at <service>.<domain> on one port, and git over SSH on a second"
   say "  port. Both are on this machine only."
   hint "Keep northworld.internal and this wizard adds the names to your hosts file. Or use a domain of"
@@ -650,6 +751,8 @@ settings_step() {
   say "    You        $user <$email>, password $pwnote"
   say "    Models     Claude Code login: $([ -n "$claude" ] && echo set || echo none); Ollama Cloud key: $([ -n "$ollama" ] && echo set || echo none)"
   say "    Agents     $(printf '%s' "${agents:-none}" | sed 's/,/, /g')"
+  say "    Multica    issues $([ -n "$prefix" ] && echo "$prefix-1, $prefix-2, ..." || echo "keep their prefix")"
+  say "    GitHub     $(printf '%s' "${repos:-none}" | sed 's/,/, /g') (copied into $ORG)"
   say "    Northworld http://$domain$SUFFIX, git over SSH on port $ssh_port (127.0.0.1 only)"
   yesno "Save this to .env and start?" y || die "Nothing saved."
 
@@ -661,6 +764,8 @@ settings_step() {
   env_set CLAUDE_CODE_OAUTH_TOKEN "$claude"
   env_set OLLAMA_API_KEY "$ollama"
   env_set NORTHWORLD_AGENTS "$agents"
+  env_set NORTHWORLD_ISSUE_PREFIX "$prefix"
+  env_set NORTHWORLD_REPOS "$repos"
   # Leave the commented defaults alone unless they change.
   if [ "$domain" != "$(env_get NORTHWORLD_DOMAIN || true)" ] && [ "$domain$(env_get NORTHWORLD_DOMAIN)" != northworld.internal ]; then
     env_set NORTHWORLD_DOMAIN "$domain"
@@ -678,7 +783,7 @@ settings_step() {
     case $sock in /*.sock) [ "$sock" = /var/run/docker.sock ] || { env_set DOCKER_SOCKET "$sock"; ok "the Rookery will use rootless Docker's socket, $sock"; } ;; esac
   fi
   ok "saved .env"
-  DOMAIN=$domain PORT=$port SSH_PORT=$ssh_port USER_NAME=$user EMAIL=$email AGENTS=$agents
+  DOMAIN=$domain PORT=$port SSH_PORT=$ssh_port USER_NAME=$user EMAIL=$email AGENTS=$agents REPOS=$repos
 }
 
 finish() {
@@ -695,6 +800,10 @@ finish() {
     say "  ${B}First task${N}: $display has an issue in Multica to fix a typo in $ORG/starter. Its pull request"
     say "     appears here in a few minutes; approve it and merge it:"
     say "       http://git.$DOMAIN$SUFFIX/$ORG/starter/pulls"
+  fi
+  if [ -n "$REPOS" ]; then
+    say "  Your GitHub repositories are in $ORG (and in Multica's repository list):"
+    printf '%s\n' "$REPOS" | tr ',' '\n' | sed "s|.*/|       http://git.$DOMAIN$SUFFIX/$ORG/|"
   fi
   say "  1. Forgejo (http://git.$DOMAIN$SUFFIX, where you are $USER_NAME): create a repository in $ORG, and push to it:"
   say "       git push http://git.$DOMAIN$SUFFIX/$ORG/<repo>.git main"
@@ -774,6 +883,7 @@ main() {
   step "Starting Northworld"
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   start_step
+  setup_notes "$since"
 
   step "Checking the front door and git over SSH"
   web_step "$DOMAIN" "$PORT" "$SUFFIX"

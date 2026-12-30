@@ -76,6 +76,8 @@ x-names:
   you: &you ${NORTHWORLD_USER:-owner}
   email: &email ${NORTHWORLD_EMAIL:-owner@northworld.internal}
   org: &org ${NORTHWORLD_ORG:-northworld}
+  # Public GitHub repositories copied into the organisation: forgejo-init, multica-init.
+  repos: &repos ${NORTHWORLD_REPOS:-}
 
 # Run the image's own command after loading this service's secrets.
 x-with-secrets: &with-secrets ["/bin/sh", "-c", "set -a && for f in /run/northworld/*/*.env; do . \"$$f\"; done && set +a && exec \"$$@\"", "sh"]
@@ -278,6 +280,8 @@ services:
       NW_USER: *you
       NW_EMAIL: *email
       NW_ORG: *org
+      # Public GitHub repositories to copy into the organisation (once each).
+      NW_REPOS: *repos
     configs:
       - source: forgejo-init.sh
         target: /northworld/forgejo-init.sh
@@ -356,6 +360,13 @@ services:
       NW_ADMIN_EMAIL: *email
       NW_WORKSPACE_NAME: Northworld
       NW_WORKSPACE_SLUG: northworld
+      # Issues are <prefix>-1, <prefix>-2, ...; set on every start. Unset: NW for a
+      # new workspace, and an existing one keeps its own.
+      NW_ISSUE_PREFIX: ${NORTHWORLD_ISSUE_PREFIX:-}
+      # The workspace's repository list gets each one's Forgejo copy (forgejo-init).
+      NW_REPOS: *repos
+      NW_ORG: *org
+      NW_GIT_URL: *git-url
     configs:
       - source: multica-init.py
         target: /northworld/multica-init.py

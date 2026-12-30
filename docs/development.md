@@ -9,8 +9,8 @@ This repository is a `compose.yaml` that wires the services together, the script
 | File | Run by | What it does |
 |---|---|---|
 | `bootstrap/setup.sh` | `setup` | creates the secrets and gives each service its share; `show`, `hosts`, `signin-link` and `signin-code` for you |
-| `bootstrap/forgejo-init.sh` | `forgejo-init` | your Forgejo account, the agents' organisation and team, and the Rookery's and agents-init's tokens |
-| `bootstrap/multica-init.py` | `multica-init` | signs in to Multica, creates the workspace, mints the Rookery's and your browser's tokens |
+| `bootstrap/forgejo-init.sh` | `forgejo-init` | your Forgejo account, the agents' organisation and team, the starter repository, a copy of each GitHub repository in `NORTHWORLD_REPOS`, and the Rookery's tokens |
+| `bootstrap/multica-init.py` | `multica-init` | signs in to Multica, creates the workspace, mints the Rookery's and your browser's tokens, and sets the workspace's issue prefix and repository list |
 | `bootstrap/agents-init.py` | `agents-init` | creates the agents in `NORTHWORLD_AGENTS` in the Rookery, Forgejo and Multica |
 | `doors/front-door.Caddyfile` | `front-door` | your door: every web name, and signing you in |
 | `doors/agent-door.Caddyfile` | `agent-door` | the agents' door: Multica and Forgejo only (web and git over SSH), and never signed in |
@@ -38,7 +38,9 @@ To run a bootstrap step by hand, set the variables its service sets in `compose.
 - the home page's heartbeat is wired: the page reads `/heartbeat`, and the front door proxies it to the Rookery. The front door gives the page every value it shows, and, with `caddy`, serves it with the domain, port, organisation and logins filled in;
 - signing you in is wired: Forgejo trusts the header, the browser's Multica token is only multica-init's and the front door's, and the agents' door strips the header. With a `caddy` that has caddy-l4, both doors also run in front of stand-ins: only a request with your cookie is signed in, the cookie is given only for the key or your password (never with a `401`), and the agents' door never signs anyone in. The agents' door also passes SSH to a stand-in for Forgejo on both its SSH ports, and the front door's web port doesn't;
 - the bootstrap scripts and `install.sh` lint and run, and `agents-init.py` runs on its own (it refuses a bad agent name before calling anything);
-- the wizard runs end to end against a stand-in for Docker. It finds both default ports taken and offers others, refuses the web port as the SSH port, writes `.env` and the hosts entries from the answers it's given, hands `multica-init` its sign-in code while `up` waits, and sees git over SSH answer. A second run with `--yes` changes nothing, and a missing model key is refused.
+- `multica-init.py` against a stand-in Multica: a new workspace gets `NW`, `NORTHWORLD_ISSUE_PREFIX` is set when given (an invalid one changes nothing), and each GitHub repository's Forgejo copy is listed once, next to repositories you added in Multica;
+- `forgejo-init.sh` against a stand-in Forgejo: each repository in `NORTHWORLD_REPOS` that's missing is imported once, private and not a mirror, one that fails is reported and tried again on the next run, and setup carries on. With `forgejo` installed it also runs against a real Forgejo, and `NW_TEST_GITHUB=1` adds a real import of a public GitHub repository;
+- the wizard runs end to end against a stand-in for Docker. It finds both default ports taken and offers others, refuses the web port as the SSH port, refuses a bad issue prefix and a bad repository, writes `.env` and the hosts entries from the answers it's given, shows what setup imported and what it couldn't, hands `multica-init` its sign-in code while `up` waits, and sees git over SSH answer. A second run with `--yes` changes nothing, and a missing model key is refused.
 
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.
 

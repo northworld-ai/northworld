@@ -10,6 +10,8 @@
    ```
    Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
 
+   **From GitHub:** list public repositories in `NORTHWORLD_REPOS` (the wizard asks for them), as `owner/name` or `https://github.com/owner/name`, comma-separated. On each start, `forgejo-init` copies any that aren't in the organisation yet, as private repositories of the same name, and `multica-init` adds each copy's URL to the Multica workspace's repositories, where agents find it. Each copy is an ordinary repository, not a mirror, so agents can push branches to it. It's made once: later changes on GitHub aren't pulled in, and taking a repository out of the list deletes nothing. A repository that can't be imported (a typo, or a private one) is reported in `just logs forgejo-init` and by the wizard, and the next start tries again; it doesn't stop the rest of Northworld.
+
    `main` is protected on `starter` only. In any other repository an agent can push straight to `main` until you protect it, so protect `main` in each repository whose history you care about (see [Security](security.md#the-three-rules-and-what-enforces-each)).
 
    **Over SSH** instead: add your public key in Forgejo (**Settings → SSH / GPG keys**), then copy a repository's SSH URL and use it as it is:
@@ -17,7 +19,7 @@
    git clone ssh://git@git.northworld.internal:2222/northworld/myrepo.git
    ```
    Your private key stays where it is, with your own `ssh`: Forgejo only checks it against the public key you added.
-2. **Multica** (`http://multica.northworld.internal`): open the **Northworld** workspace. Not signed in (another browser)? Sign in with your email. The one-time code is in the backend's logs: `just show` prints the newest one with its time (each lasts 10 minutes; ask for a fresh one on the login page, then `just show` again). Inviting someone to the workspace works the same way: their invitation link appears in `docker compose logs multica-api`. Write an issue that names the repository's URL and assign it to Richard.
+2. **Multica** (`http://multica.northworld.internal`): open the **Northworld** workspace. Its issues are numbered `NW-1`, `NW-2`, …; `NORTHWORLD_ISSUE_PREFIX` sets another prefix. Not signed in (another browser)? Sign in with your email. The one-time code is in the backend's logs: `just show` prints the newest one with its time (each lasts 10 minutes; ask for a fresh one on the login page, then `just show` again). Inviting someone to the workspace works the same way: their invitation link appears in `docker compose logs multica-api`. Write an issue that names the repository's URL and assign it to Richard.
 3. The agent's pull request appears in Forgejo. Review it and merge.
 
 ## Add an agent
@@ -84,6 +86,7 @@ Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and 
 
 - **Agents you remove** from `NORTHWORLD_AGENTS` aren't deleted. Delete them in the Rookery, and archive them in Multica.
 - **Changing `NORTHWORLD_DOMAIN`, `NORTHWORLD_PORT`, your user or the organisation after the first start** isn't handled for you. Forgejo has already written addresses into clone URLs, and the accounts already exist. Settle them before the first `just up`.
+- **Changing `NORTHWORLD_ISSUE_PREFIX`** works: the next start sets it in Multica, which renames every existing issue (`NW-7` becomes `XY-7`), so links that use the old names stop working. Unset, the workspace keeps the prefix it has; a Northworld that started before this setting existed keeps the prefix Multica picked for it (`NORT`).
 - **Changing `NORTHWORLD_SSH_PORT`** is fine: `just up` (or `./install.sh`) applies it, Forgejo shows the new port in its SSH URLs, and agents need nothing. Point your own SSH clones at the new port: `git remote set-url origin ssh://git@git.northworld.internal:<port>/<owner>/<repo>.git` (Forgejo shows the exact URL). The first fetch asks you to trust the host key on the new port; it is the same Forgejo key. If your `~/.ssh/config` sets a `Port` for `git.northworld.internal`, change it too.
 - **Setup runs on every start** and changes nothing that already exists. If a step fails, `just ps` shows which one, `just logs <it>` shows why, and `just up` tries again.
 
