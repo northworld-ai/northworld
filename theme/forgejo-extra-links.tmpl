@@ -1,0 +1,16 @@
+{{- /*
+  Northworld: a link from Forgejo's top bar back to the home page. Forgejo
+  includes this file (custom/templates/custom/extra_links.tmpl) in its navbar;
+  it is an extension point, not an override, so Forgejo's own templates stay
+  as shipped. The home page is the bare domain, and compose sets ROOT_URL to
+  http://git.<domain>[:port]/, so dropping "git." gives the home address. With
+  any other ROOT_URL the link is left out. The theme (forgejo-theme.css) puts
+  it first, as "NORTHWORLD / FORGEJO".
+*/ -}}
+{{- $root := StringUtils.Cut AppUrl "://git." -}}
+{{- if index $root 2 -}}
+<a class="item" id="navbar-home" href="{{index $root 0}}://{{index $root 1}}" title="Northworld home">
+	<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.1"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/><path d="M12 0v6M12 18v6M0 12h6M18 12h6"/></svg>
+	<span>Northworld</span>
+</a>
+{{- end -}}

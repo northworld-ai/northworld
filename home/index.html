@@ -25,218 +25,286 @@
 <title>Northworld</title>
 <link rel="stylesheet" href="/northworld-tokens.css">
 <style>
-  :root { color-scheme: dark; }
+  /* The home page is mostly chrome (the console bar, the hero, the doors to
+     each service) around one detail panel (diagnostics). Every value comes
+     from northworld-tokens.css. */
   * { box-sizing: border-box; }
-  body { margin: 0; color: var(--nw-fg); font: 15px/1.55 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-         background: var(--nw-sky), var(--nw-grid), var(--nw-bg); }
-  main { max-width: 1040px; margin: 0 auto; padding: 0 24px 40px; }
-  a { color: var(--nw-fg); }
-  code { padding: 1px 6px; border: 1px solid var(--nw-line); border-radius: 3px; background: #15181c; color: var(--nw-fg);
-         font: 12.5px var(--nw-mono); white-space: nowrap; }
-  code.cmd { display: block; margin-top: 8px; padding: 8px 10px; white-space: normal; overflow-wrap: anywhere;
-             background: #0a0b0d; box-shadow: inset 0 1px 3px rgba(0, 0, 0, .8); }
+  body { margin: 0; min-height: 100vh; color: var(--nw-fg); font: 14px/1.55 var(--nw-font-sans);
+         background: var(--nw-sky) no-repeat, var(--nw-bg); -webkit-font-smoothing: antialiased; }
+  /* The measuring grid, fading out towards the edges of the page. */
+  body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: var(--nw-grid);
+                 -webkit-mask-image: radial-gradient(90% 70% at 50% 30%, #000 30%, transparent 100%);
+                 mask-image: radial-gradient(90% 70% at 50% 30%, #000 30%, transparent 100%); }
+  a { color: var(--nw-fg); text-decoration-color: var(--nw-line-strong); text-underline-offset: 3px; }
+  a:hover { text-decoration-color: currentcolor; }
+  :focus-visible { outline: 1px solid var(--nw-focus); outline-offset: 2px; }
+  ::selection { background: var(--nw-accent); color: var(--nw-accent-ink); }
+  code { padding: 1px 6px; border: 1px solid var(--nw-line); background: var(--nw-well); color: var(--nw-accent);
+         font: 12px var(--nw-font-mono); white-space: nowrap; }
+  code.cmd { display: block; margin-top: 8px; padding: 8px 10px; white-space: normal; overflow-wrap: anywhere; color: var(--nw-fg); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+  .label { font-family: var(--nw-font-sans); font-stretch: var(--nw-label-stretch); font-weight: var(--nw-label-weight);
+           font-size: var(--nw-label-size); letter-spacing: var(--nw-label-tracking); text-transform: uppercase; }
 
-  /* Brushed-metal plate with a bevelled, light-catching rim. */
-  .plate { position: relative; border: 1px solid transparent; border-radius: 8px;
-           background: var(--nw-brush) padding-box, var(--nw-plate) padding-box, var(--nw-rim) border-box;
-           box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 -1px 0 rgba(0, 0, 0, .6), 0 14px 34px rgba(0, 0, 0, .55); }
+  /* --- Chrome: the console bar --------------------------------------------- */
+  .console { position: relative; background: var(--nw-chrome-bg); }
+  .console .wrap { display: flex; align-items: center; gap: 28px; height: 56px; }
+  .console::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--nw-lit-edge); }
+  .mark { display: flex; align-items: center; gap: 12px; color: var(--nw-chrome-ink); font: 300 13px var(--nw-font-sans);
+          letter-spacing: var(--nw-chrome-tracking); text-transform: uppercase; }
+  .mark svg { width: 22px; height: 22px; fill: none; stroke: var(--nw-chrome-ink); stroke-width: 1.1; }
+  .telemetry { display: flex; gap: 22px; margin: 0; color: var(--nw-chrome-ink-3); font: var(--nw-text-xs) var(--nw-font-mono);
+               letter-spacing: .12em; text-transform: uppercase; }
+  .telemetry b { color: var(--nw-chrome-ink-2); font-weight: 400; }
+  #you { display: flex; align-items: center; gap: 14px; margin: 0 0 0 auto; white-space: nowrap; color: var(--nw-chrome-ink-2);
+         font: var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .12em; text-transform: uppercase; }
+  #you.on::before { content: ""; width: 6px; height: 6px; background: var(--nw-ok); animation: live var(--nw-live) var(--nw-ease) infinite; }
+  .scale { height: 4px; background: var(--nw-scale); opacity: .55; }
 
-  .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 0; }
-  .mark { display: flex; align-items: center; gap: 10px; font: 600 12px var(--nw-mono); letter-spacing: .28em; color: var(--nw-silver); }
-  .mark svg { width: 22px; height: 22px; fill: none; stroke: var(--nw-silver); stroke-width: 1.4; }
-  #you { display: flex; align-items: center; gap: 12px; margin: 0; color: var(--nw-muted); font-size: 13px; }
-  #you.on::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--nw-ok); box-shadow: 0 0 8px var(--nw-ok); }
-  .btn { display: inline-block; padding: 6px 14px; border: 1px solid #d6dce2; border-radius: 4px; color: #0d0f12;
-         font-weight: 600; font-size: 13px; text-decoration: none;
-         background: var(--nw-metal);
-         box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(0, 0, 0, .5); }
-  .btn:hover { filter: brightness(1.08); }
-  .btn.ghost { border: 1px solid #4a5058; color: var(--nw-fg); background: var(--nw-metal-dark);
-               box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1); }
+  /* Buttons: the chrome's are outlined in ice; the one inside a panel is teal. */
+  .btn { display: inline-flex; align-items: center; height: var(--nw-control-h); padding: 0 14px; white-space: nowrap; border: 1px solid var(--nw-chrome-line-lit);
+         color: var(--nw-chrome-ink); background: transparent; font: 500 var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .12em;
+         text-transform: uppercase; text-decoration: none;
+         transition: background var(--nw-dur-fast) var(--nw-ease), color var(--nw-dur-fast) var(--nw-ease), border-color var(--nw-dur-fast) var(--nw-ease); }
+  .btn:hover { background: var(--nw-chrome-ink); color: var(--nw-chrome-bg); border-color: var(--nw-chrome-ink); }
+  .btn.ghost { border-color: var(--nw-chrome-line); color: var(--nw-chrome-ink-2); }
+  .btn.ghost:hover { background: var(--nw-chrome-hover); color: var(--nw-chrome-ink); border-color: var(--nw-chrome-line-lit); }
 
-  .hero { position: relative; display: grid; place-items: center; text-align: center; padding: 56px 0 44px; overflow: hidden; }
-  .reticle { position: absolute; top: 50%; left: 50%; width: min(460px, 96vw); transform: translate(-50%, -54%);
-             fill: none; stroke: var(--nw-silver); stroke-width: 1; opacity: .14; pointer-events: none; }
-  .reticle .ring { stroke-dasharray: 2 9; transform-origin: 200px 200px; animation: turn 120s linear infinite; }
+  /* --- Chrome: the hero ------------------------------------------------------ */
+  .hero { position: relative; display: grid; place-items: center; text-align: center; padding: 84px 0 72px; overflow: hidden; }
+  .reticle { position: absolute; top: 50%; left: 50%; width: min(520px, 96vw); transform: translate(-50%, -50%);
+             fill: none; stroke: var(--nw-chrome-ink); stroke-width: 1; pointer-events: none; }
+  .reticle .r0 { opacity: .10; }
+  .reticle .r1 { opacity: .30; stroke-dasharray: 1 6.2; transform-origin: 200px 200px; animation: turn 240s linear infinite; }
+  .reticle .r2 { opacity: .07; }
+  .reticle .r3 { opacity: .16; stroke-dasharray: 2 10; transform-origin: 200px 200px; animation: turn 160s linear infinite reverse; }
+  .reticle .cross { opacity: .22; }
   @keyframes turn { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .reticle .ring { animation: none; } }
-  h1 { position: relative; margin: 0; font-size: clamp(30px, 8.4vw, 78px); font-weight: 700; line-height: 1.05;
-       letter-spacing: .2em; margin-right: -.2em; text-transform: uppercase;
-       background: var(--nw-chrome); -webkit-background-clip: text; background-clip: text; color: transparent;
-       filter: drop-shadow(0 1px 0 rgba(0, 0, 0, .9)) drop-shadow(0 0 24px rgba(190, 205, 220, .18)); }
-  .rule { position: relative; width: min(520px, 80%); height: 1px; margin: 18px auto 16px;
-          background: linear-gradient(90deg, transparent, #c3cad2 50%, transparent); }
-  .sub { position: relative; margin: 0; color: var(--nw-silver); font: 12px var(--nw-mono); letter-spacing: .3em; text-transform: uppercase; }
-  .pills { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 26px; }
-  .pill { padding: 6px 14px; border-radius: 999px; color: var(--nw-silver); font-size: 13px; }
+  h1 { position: relative; margin: 0; color: var(--nw-chrome-ink); font: 200 clamp(32px, 8vw, 76px)/1.05 var(--nw-font-sans);
+       letter-spacing: .34em; margin-right: -.34em; text-transform: uppercase; }
+  .rule { position: relative; width: min(560px, 80%); height: 1px; margin: 22px auto 18px; background: var(--nw-lit-edge); }
+  .rule::before, .rule::after { content: ""; position: absolute; top: -3px; width: 1px; height: 7px; background: var(--nw-chrome-line-lit); }
+  .rule::before { left: 20%; } .rule::after { right: 20%; }
+  .sub { position: relative; margin: 0; color: var(--nw-chrome-ink-2); font: 12px var(--nw-font-mono); letter-spacing: .34em; text-transform: uppercase; }
+  .specs { position: relative; display: flex; flex-wrap: wrap; justify-content: center; margin: 34px 0 0; padding: 0; list-style: none; }
+  .specs li { padding: 0 20px; color: var(--nw-chrome-ink-2); font-size: 13px; }
+  .specs li + li { border-left: 1px solid var(--nw-chrome-line); }
+  .specs li span { margin-right: 10px; color: var(--nw-chrome-ink-3); font: var(--nw-text-xs) var(--nw-font-mono); }
 
-  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
-  a.card { display: flex; flex-direction: column; padding: 18px; color: var(--nw-fg); text-decoration: none;
-           transition: transform .2s, box-shadow .2s; }
-  a.card:hover { transform: translateY(-2px);
-                 box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 -1px 0 rgba(0, 0, 0, .6),
-                             0 18px 40px rgba(0, 0, 0, .65), 0 0 0 1px rgba(200, 210, 220, .25); }
-  .card .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-  .icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 8px; border: 1px solid transparent;
-          background: linear-gradient(180deg, #30353c, #15181c) padding-box, var(--nw-rim) border-box;
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, .15); }
-  .icon svg { width: 20px; height: 20px; fill: none; stroke: #e6ebf0; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-  .tag { color: var(--nw-dim); font: 10.5px var(--nw-mono); letter-spacing: .22em; text-transform: uppercase; }
-  .card b { font-size: 19px; font-weight: 600; }
-  .card .url { margin-top: 2px; color: var(--nw-muted); font: 11.5px var(--nw-mono); overflow-wrap: anywhere; }
-  .card p { margin: 12px 0 0; color: var(--nw-silver); font-size: 13.5px; }
+  /* --- Chrome: the doors to each service ----------------------------------- */
+  .doors { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--nw-chrome-line); background: rgba(3, 5, 6, .6); }
+  a.door { position: relative; display: flex; flex-direction: column; min-height: 212px; padding: 18px 20px 16px; color: var(--nw-fg); text-decoration: none;
+           transition: background var(--nw-dur) var(--nw-ease); }
+  a.door + a.door { border-left: 1px solid var(--nw-chrome-line); }
+  a.door::before { content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 1px; background: var(--nw-lit-edge);
+                   opacity: 0; transition: opacity var(--nw-dur) var(--nw-ease); }
+  a.door:hover { background: var(--nw-chrome-hover); }
+  a.door:hover::before { opacity: 1; }
+  .door-head { display: flex; align-items: baseline; justify-content: space-between; color: var(--nw-chrome-ink-3); }
+  .door-head .n { font: var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .1em; }
+  .door svg { width: 26px; height: 26px; margin: 22px 0 18px; fill: none; stroke: var(--nw-chrome-ink); stroke-width: 1.1;
+              stroke-linecap: square; stroke-linejoin: miter; }
+  .door b { font: 300 22px/1.2 var(--nw-font-sans); letter-spacing: .04em; }
+  .door .url { margin-top: 4px; color: var(--nw-accent); font: var(--nw-text-sm) var(--nw-font-mono); overflow-wrap: anywhere; }
+  .door p { margin: 10px 0 0; color: var(--nw-fg-2); font-size: 13px; line-height: 1.5; }
+  .door .go { margin-top: auto; padding-top: 14px; color: var(--nw-chrome-ink-3); font: var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .14em;
+              text-transform: uppercase; transition: color var(--nw-dur) var(--nw-ease); }
+  a.door:hover .go { color: var(--nw-chrome-ink); }
 
-  h2 { display: flex; align-items: center; gap: 14px; margin: 0; color: var(--nw-silver);
-       font: 600 11.5px var(--nw-mono); letter-spacing: .3em; text-transform: uppercase; }
-  h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, #4a5058, transparent); }
-  section { margin-top: 18px; padding: 20px 22px; }
-  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
-  .split section { margin-top: 0; }
+  /* --- Detail: panels ---------------------------------------------------------- */
+  .panels { counter-reset: sec; }
+  .panel { position: relative; margin-top: 20px; border: 1px solid var(--nw-line); background: var(--nw-surface); }
+  .panel::before, .panel::after { content: ""; position: absolute; width: 7px; height: 7px; border: 0 solid var(--nw-tick); pointer-events: none; }
+  .panel::before { top: -4px; left: -4px; border-width: 1px 0 0 1px; }
+  .panel::after { right: -4px; bottom: -4px; border-width: 0 1px 1px 0; }
+  .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 40px;
+                padding: 0 18px; border-bottom: 1px solid var(--nw-line); }
+  h2 { margin: 0; color: var(--nw-fg); font-family: var(--nw-font-sans); font-stretch: var(--nw-label-stretch); font-weight: var(--nw-label-weight);
+       font-size: var(--nw-label-size); letter-spacing: var(--nw-label-tracking); text-transform: uppercase; }
+  h2::before { counter-increment: sec; content: counter(sec, decimal-leading-zero) " / "; color: var(--nw-accent); }
+  .panel-body { padding: 18px; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 
-  .hb-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-  .hb-head h2 { flex: 1; }
-  #hb-line { margin: 0; color: var(--nw-muted); font: 12px var(--nw-mono); }
-  #hb-line.live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%;
-                          background: var(--nw-ok); box-shadow: 0 0 8px var(--nw-ok); vertical-align: 1px; }
+  #hb-line { margin: 0; color: var(--nw-fg-3); font: var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .08em; text-transform: uppercase; }
+  #hb-line.live { color: var(--nw-fg-2); }
+  #hb-line.live::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 8px; background: var(--nw-accent);
+                          vertical-align: 1px; animation: live var(--nw-live) var(--nw-ease) infinite; }
   #hb-line.down { color: var(--nw-down); }
-  .meters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin: 18px 0 16px; }
-  .meter .lbl { display: flex; justify-content: space-between; color: var(--nw-muted); font: 11px var(--nw-mono);
-                letter-spacing: .14em; text-transform: uppercase; }
-  .meter .lbl span { color: var(--nw-fg); letter-spacing: 0; text-transform: none; }
-  .track { height: 8px; margin-top: 8px; border-radius: 4px; background: #08090b;
-           box-shadow: inset 0 1px 2px rgba(0, 0, 0, .9), 0 1px 0 rgba(255, 255, 255, .06); overflow: hidden; }
-  .track b { display: block; width: 0; height: 100%; border-radius: 4px; transition: width .6s ease;
-             background: linear-gradient(180deg, #f4f6f8 0%, #b5bdc6 45%, #78818b 55%, #c7ced6 100%); }
-  .meter.hot .track b { background: linear-gradient(180deg, #fff1c8 0%, #e0bf63 50%, #b08e3a 100%); }
-  .row { display: flex; align-items: flex-start; gap: 14px; margin-top: 10px; }
-  .row .k { flex: none; width: 64px; padding-top: 5px; color: var(--nw-dim); font: 10.5px var(--nw-mono); letter-spacing: .2em; text-transform: uppercase; }
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; min-height: 28px; }
-  .chip { display: inline-flex; align-items: center; gap: 8px; padding: 3px 11px; border: 1px solid #30353c; border-radius: 4px;
-          background: linear-gradient(180deg, #1d2125, #131518); color: var(--nw-fg); font: 12px var(--nw-mono);
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); }
-  .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--nw-dim); }
-  .chip.ok i { background: var(--nw-ok); box-shadow: 0 0 6px var(--nw-ok); }
-  .chip.warn i { background: var(--nw-warn); box-shadow: 0 0 6px var(--nw-warn); }
-  .chip.down i { background: var(--nw-down); }
+  @keyframes live { 50% { opacity: .3; } }
+  .meters { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--nw-line); }
+  .meter { padding: 16px 18px 18px; }
+  .meter + .meter { border-left: 1px solid var(--nw-line); }
+  .meter .lbl { display: flex; align-items: baseline; justify-content: space-between; color: var(--nw-fg-3); }
+  .meter .lbl span { color: var(--nw-accent); font: 400 22px var(--nw-font-mono); letter-spacing: -.01em; text-transform: none; }
+  .meter.hot .lbl span { color: var(--nw-warn); }
+  /* Segmented gauge: each segment is 3px of 4. */
+  .track { height: 6px; margin-top: 12px; background: repeating-linear-gradient(90deg, var(--nw-line) 0 3px, transparent 3px 4px); }
+  .track b { display: block; width: 0; height: 100%; transition: width var(--nw-dur-slow) var(--nw-ease);
+             background: repeating-linear-gradient(90deg, var(--nw-accent) 0 3px, transparent 3px 4px); }
+  .meter.hot .track b { background: repeating-linear-gradient(90deg, var(--nw-warn) 0 3px, transparent 3px 4px); }
+  .row { display: flex; align-items: flex-start; gap: 16px; padding: 12px 18px; }
+  .row + .row { border-top: 1px solid var(--nw-line-faint); }
+  .row .k { flex: none; width: 72px; padding-top: 3px; color: var(--nw-fg-3); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px 18px; min-height: 22px; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; color: var(--nw-fg-2); font: 12px/22px var(--nw-font-mono); }
+  .chip::before { content: "["; color: var(--nw-fg-4); }
+  .chip::after { content: "]"; color: var(--nw-fg-4); }
+  .chip i { width: 6px; height: 6px; background: var(--nw-fg-3); }
+  .chip.ok i { background: var(--nw-ok); }
+  .chip.warn { color: var(--nw-warn); } .chip.warn i { background: var(--nw-warn); }
+  .chip.down { color: var(--nw-down); } .chip.down i { background: var(--nw-down); }
+  .note { margin: 0; padding: 0 18px 14px; color: var(--nw-fg-3); font-size: 13px; }
 
-  ol { list-style: none; counter-reset: step; margin: 16px 0 0; padding: 0; }
-  li { position: relative; margin: 0 0 14px; padding-left: 40px; counter-increment: step; color: var(--nw-silver); font-size: 14px; }
-  li:last-child { margin-bottom: 0; }
-  li::before { content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 0; width: 28px; padding: 2px 0;
-               border-radius: 4px; text-align: center; color: #0d0f12; font: 700 11px/1.5 var(--nw-mono);
-               background: var(--nw-metal); }
-  li b { color: var(--nw-fg); font-weight: 600; }
-  dl { margin: 16px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 10px 16px; font-size: 14px; }
-  dt { color: var(--nw-muted); font: 11px/1.9 var(--nw-mono); letter-spacing: .14em; text-transform: uppercase; }
-  dd { margin: 0; color: var(--nw-silver); }
-  .note { margin: 14px 0 0; color: var(--nw-muted); font-size: 13px; }
+  ol { list-style: none; counter-reset: step; margin: 0; padding: 0; }
+  ol li { position: relative; margin: 0 0 16px; padding-left: 44px; counter-increment: step; color: var(--nw-fg-2); font-size: 14px; }
+  ol li:last-child { margin-bottom: 0; }
+  ol li::before { content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 1px; width: 30px; border: 1px solid var(--nw-accent-line);
+                  color: var(--nw-accent); text-align: center; font: 500 11px/20px var(--nw-font-mono); }
+  ol li b { color: var(--nw-fg); font-weight: 500; }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 12px 18px; font-size: 14px; }
+  dt { padding-top: 2px; color: var(--nw-fg-3); }
+  dd { margin: 0; color: var(--nw-fg-2); }
 
-  footer { margin-top: 32px; color: var(--nw-dim); font: 11.5px var(--nw-mono); letter-spacing: .06em; text-align: center; }
-  ::selection { background: var(--nw-silver); color: var(--nw-bg); }
+  /* --- Chrome: the footer ------------------------------------------------------ */
+  footer { margin-top: 48px; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; padding-top: 14px; padding-bottom: 28px;
+                 color: var(--nw-chrome-ink-3); font: var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .12em; text-transform: uppercase; }
 
-  @media (max-width: 900px) { .grid { grid-template-columns: repeat(2, 1fr); } .split { grid-template-columns: 1fr; } }
+  @media (max-width: 960px) {
+    .doors { grid-template-columns: repeat(2, 1fr); }
+    a.door:nth-child(3) { border-left: 0; }
+    a.door:nth-child(n+3) { border-top: 1px solid var(--nw-chrome-line); }
+    .split { grid-template-columns: 1fr; gap: 0; }
+    .telemetry { display: none; }
+  }
   @media (max-width: 560px) {
-    main { padding: 0 16px 32px; }
-    .grid, .meters { grid-template-columns: 1fr; }
-    .hero { padding: 36px 0 32px; }
-    h1 { letter-spacing: .14em; margin-right: -.14em; }
+    .wrap { padding: 0 16px; }
+    .doors, .meters { grid-template-columns: 1fr; }
+    a.door { min-height: 0; border-left: 0 !important; }
+    a.door + a.door { border-top: 1px solid var(--nw-chrome-line); }
+    .meter + .meter { border-left: 0; border-top: 1px solid var(--nw-line); }
+    .hero { padding: 52px 0 44px; }
+    h1 { letter-spacing: .2em; margin-right: -.2em; }
     .sub { font-size: 10.5px; letter-spacing: .2em; }
-    section { padding: 18px 16px; }
+    .specs li { padding: 4px 12px; border: 0 !important; }
     dl { grid-template-columns: 1fr; gap: 2px 0; } dd { margin-bottom: 10px; }
   }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<main>
-  <div class="bar">
-    <div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/><path d="M12 0v6M12 18v6M0 12h6M18 12h6"/></svg>NORTHWORLD</div>
+<header class="console">
+  <div class="wrap">
+    <div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/><path d="M12 0v6M12 18v6M0 12h6M18 12h6"/></svg>Northworld</div>
+    <p class="telemetry"><span>Domain <b>{{$domain}}</b></span><span>Network <b>closed</b></span></p>
     <p id="you"><a class="btn" href="/sign-in">Sign in</a></p>
   </div>
+</header>
+<div class="scale" aria-hidden="true"></div>
 
-  <header class="hero">
+<main class="wrap">
+  <section class="hero">
     <svg class="reticle" viewBox="0 0 400 400" aria-hidden="true">
-      <circle cx="200" cy="200" r="196"/>
-      <circle class="ring" cx="200" cy="200" r="168"/>
-      <circle cx="200" cy="200" r="118"/>
-      <path d="M200 0v56M200 344v56M0 200h56M344 200h56"/>
+      <circle class="r0" cx="200" cy="200" r="198"/>
+      <circle class="r1" cx="200" cy="200" r="184"/>
+      <circle class="r2" cx="200" cy="200" r="150"/>
+      <circle class="r3" cx="200" cy="200" r="112"/>
+      <path class="cross" d="M200 0v40M200 360v40M0 200h40M360 200h40"/>
     </svg>
     <h1>Northworld</h1>
     <div class="rule"></div>
     <p class="sub">A closed world for built minds</p>
-    <div class="pills">
-      <span class="pill plate">Isolated network</span>
-      <span class="pill plate">Review-gated changes</span>
-      <span class="pill plate">Metered model access</span>
-    </div>
-  </header>
+    <ul class="specs">
+      <li><span>01</span>Isolated network</li>
+      <li><span>02</span>Review-gated changes</li>
+      <li><span>03</span>Metered model access</li>
+    </ul>
+  </section>
 
-  <div class="grid">
-    <a class="card plate" href="http://multica.{{$domain}}{{$port}}/northworld/issues">
-      <div class="top"><span class="icon"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M7.5 9.5l1.5 1.5 3-3M14.5 10h2.5M7.5 15h9"/></svg></span><span class="tag">Control</span></div>
+  <nav class="doors" aria-label="Services">
+    <a class="door" href="http://multica.{{$domain}}{{$port}}/northworld/issues">
+      <span class="door-head"><span class="label">Control</span><span class="n">01</span></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15"/><path d="M7.5 9.5l1.5 1.5 3-3M14.5 10h2.5M7.5 15h9"/></svg>
       <b>Multica</b>
       <span class="url">multica.{{$domain}}</span>
       <p>Assign work to agents and track it.</p>
+      <span class="go">Open →</span>
     </a>
-    <a class="card plate" href="http://git.{{$domain}}{{$port}}/">
-      <div class="top"><span class="icon"><svg viewBox="0 0 24 24"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="7.5" r="2"/><path d="M6.5 7.5v9M17.5 9.5c0 4-3 5-6 5.5s-4.5 1-5 1.5"/></svg></span><span class="tag">Output</span></div>
+    <a class="door" href="http://git.{{$domain}}{{$port}}/">
+      <span class="door-head"><span class="label">Output</span><span class="n">02</span></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="7.5" r="2"/><path d="M6.5 7.5v9M17.5 9.5c0 4-3 5-6 5.5s-4.5 1-5 1.5"/></svg>
       <b>Forgejo</b>
       <span class="url">git.{{$domain}}</span>
       <p>Every change arrives as a pull request.</p>
+      <span class="go">Open →</span>
     </a>
-    <a class="card plate" href="http://rookery.{{$domain}}{{$port}}/">
-      <div class="top"><span class="icon"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/></svg></span><span class="tag">Fabrication</span></div>
+    <a class="door" href="http://rookery.{{$domain}}{{$port}}/">
+      <span class="door-head"><span class="label">Fabrication</span><span class="n">03</span></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/></svg>
       <b>Rookery</b>
       <span class="url">rookery.{{$domain}}</span>
       <p>Adds, starts, stops and repairs the agents.</p>
+      <span class="go">Open →</span>
     </a>
-    <a class="card plate" href="http://mlflow.{{$domain}}{{$port}}/">
-      <div class="top"><span class="icon"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg></span><span class="tag">Telemetry</span></div>
+    <a class="door" href="http://mlflow.{{$domain}}{{$port}}/">
+      <span class="door-head"><span class="label">Telemetry</span><span class="n">04</span></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
       <b>MLflow</b>
       <span class="url">mlflow.{{$domain}}</span>
       <p>Model gateway: provider keys, every call and its cost.</p>
+      <span class="go">Open →</span>
     </a>
-  </div>
+  </nav>
 
-  <section class="plate">
-    <div class="hb-head"><h2>Diagnostics</h2><p id="hb-line">Connecting…</p></div>
-    <div class="meters">
-      <div class="meter" id="m-agents"><div class="lbl">Agents <span>–</span></div><div class="track"><b></b></div></div>
-      <div class="meter" id="m-cpus"><div class="lbl">CPU <span>–</span></div><div class="track"><b></b></div></div>
-      <div class="meter" id="m-mem"><div class="lbl">Memory <span>–</span></div><div class="track"><b></b></div></div>
+  <div class="panels">
+    <section class="panel">
+      <div class="panel-head"><h2>Diagnostics</h2><p id="hb-line">Connecting…</p></div>
+      <div class="meters">
+        <div class="meter" id="m-agents"><div class="lbl label">Agents <span>–</span></div><div class="track"><b></b></div></div>
+        <div class="meter" id="m-cpus"><div class="lbl label">CPU <span>–</span></div><div class="track"><b></b></div></div>
+        <div class="meter" id="m-mem"><div class="lbl label">Memory <span>–</span></div><div class="track"><b></b></div></div>
+      </div>
+      <div class="row"><span class="k label">Systems</span><div id="hb-services" class="chips"></div></div>
+      <div class="row"><span class="k label">Agents</span><div id="hb-agents" class="chips"></div></div>
+      <noscript><p class="note">Enable JavaScript for live diagnostics, or open the Rookery.</p></noscript>
+    </section>
+
+    <div class="split">
+      <section class="panel">
+        <div class="panel-head"><h2>Protocol</h2></div>
+        <div class="panel-body">
+          <ol>
+            <li><b>Push a repository</b> to <code>{{$org}}/</code> in Forgejo:
+                <code class="cmd">git push http://git.{{$domain}}{{$port}}/{{$org}}/myrepo.git main</code></li>
+            <li><b>Assign an issue</b> in Multica's <b>Northworld</b> workspace that names the repository.</li>
+            <li><b>Review and merge</b> the agent's pull request. Agents never merge their own work.</li>
+          </ol>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Access</h2></div>
+        <div class="panel-body">
+          <dl>
+            <dt class="label">Single sign-on</dt>
+            <dd><a href="/sign-in">Sign in</a> once per browser and every service opens as you for a year, or until you
+                <a href="/sign-out">sign out</a>. Agents never get it.</dd>
+            <dt class="label">Forgejo · MLflow</dt>
+            <dd><code>{{$user}}</code>, password from <code>.env</code> or <code>just show</code></dd>
+            <dt class="label">Multica</dt>
+            <dd><code>{{$email}}</code>, sign-in code via <code>just show</code></dd>
+            <dt class="label">Rookery</dt>
+            <dd>Token via <code>just show</code>; starting agents from <code>NORTHWORLD_AGENTS</code></dd>
+          </dl>
+        </div>
+      </section>
     </div>
-    <div class="row"><span class="k">Systems</span><div id="hb-services" class="chips"></div></div>
-    <div class="row"><span class="k">Agents</span><div id="hb-agents" class="chips"></div></div>
-    <noscript><p class="note">Enable JavaScript for live diagnostics, or open the Rookery.</p></noscript>
-  </section>
-
-  <div class="split">
-    <section class="plate">
-      <h2>Protocol</h2>
-      <ol>
-        <li><b>Push a repository</b> to <code>{{$org}}/</code> in Forgejo:
-            <code class="cmd">git push http://git.{{$domain}}{{$port}}/{{$org}}/myrepo.git main</code></li>
-        <li><b>Assign an issue</b> in Multica's <b>Northworld</b> workspace that names the repository.</li>
-        <li><b>Review and merge</b> the agent's pull request. Agents never merge their own work.</li>
-      </ol>
-    </section>
-    <section class="plate">
-      <h2>Access</h2>
-      <dl>
-        <dt>Single sign-on</dt>
-        <dd><a href="/sign-in">Sign in</a> once per browser and every service opens as you for a year, or until you
-            <a href="/sign-out">sign out</a>. Agents never get it.</dd>
-        <dt>Forgejo · MLflow</dt>
-        <dd><code>{{$user}}</code>, password from <code>.env</code> or <code>just show</code></dd>
-        <dt>Multica</dt>
-        <dd><code>{{$email}}</code>, sign-in code via <code>just show</code></dd>
-        <dt>Rookery</dt>
-        <dd>Token via <code>just show</code>; starting agents from <code>NORTHWORLD_AGENTS</code></dd>
-      </dl>
-    </section>
   </div>
-
-  <footer>Not reachable from the network · Agents reach only Multica, Forgejo, the model gateway and the internet</footer>
 </main>
+
+<footer>
+  <div class="scale" aria-hidden="true"></div>
+  <div class="wrap"><span>Not reachable from the network</span><span>Agents reach only Multica, Forgejo, the model gateway and the internet</span></div>
+</footer>
 <script>
   // Diagnostics are the Rookery's heartbeat, proxied same-origin at /heartbeat by
   // the front door: service and agent states and capacity — nothing sensitive.

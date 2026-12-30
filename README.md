@@ -202,16 +202,39 @@ What each part can reach:
 | `doors/front-door.Caddyfile` | `front-door` | your door: every web name, and signing you in |
 | `doors/agent-door.Caddyfile` | `agent-door` | the agents' door: Multica and Forgejo only (web and git over SSH), and never signed in |
 | `home/index.html` | `front-door` | the home page, a Caddy template the front door fills in with your domain, port, organisation and logins |
-| `theme/northworld-tokens.css` | `front-door`, `forgejo` | the look as variables (silver and black): the home page links it and Forgejo's theme imports it |
-| `theme/forgejo-theme.css`, `forgejo-logo.svg`, `forgejo-favicon.svg` | `forgejo` | the **northworld** theme (Forgejo's dark theme, repainted), logo and icon, installed as Forgejo custom assets |
+| `theme/northworld-tokens.css` | `front-door`, `forgejo` | the look as design tokens (CSS variables): the home page links it and Forgejo's theme imports it |
+| `theme/fonts/` | `front-door`, `forgejo` | IBM Plex Sans and Mono (SIL Open Font License, `OFL.txt`), served next to the tokens |
+| `theme/forgejo-theme.css`, `forgejo-logo.svg`, `forgejo-favicon.svg` | `forgejo` | the **northworld** theme (Forgejo's dark theme on Northworld's tokens), logo and icon, installed as Forgejo custom assets |
+| `theme/forgejo-extra-links.tmpl` | `forgejo` | the link from Forgejo's top bar back to the home page |
 
 To run a bootstrap step by hand, set the variables its service sets in `compose.yaml`. The paths and addresses a script uses are at its top, each with a variable that changes it (`NW_SECRETS_DIR` for `setup.sh`, `NW_RUN_DIR` for `forgejo-init.sh` and `agents-init.py`, the `NW_*_FILE` variables for `multica-init.py`, and the service addresses), so you can point it at a scratch directory or at stand-ins. `agents-init.py` shows an example in its header.
 
 ## Look and feel
 
-Forgejo's default theme is **northworld**: black and brushed silver, like the home page. It is Forgejo's own dark theme with a new palette (`theme/forgejo-theme.css`), so code, diffs and everything else keep working. The palette is one file, `theme/northworld-tokens.css`, which the home page and the theme both read; change a colour there and both follow. The other Forgejo themes stay in **Settings → Appearance**.
+Northworld's look is called **Cradle**: a diagnostic instrument in a corporate research facility. Every service wears it in two zones:
 
-An account keeps the theme it picked: choose **northworld** in **Settings → Appearance**. Browsers cache a theme for a few hours, so after changing it a hard refresh shows it at once.
+- **Chrome** is the shell around a service: the top bar, the page ground and the footer, and most of the home page. It is black glass with luminous ice-white hairlines, a measuring scale under the top bar, and wide-tracked capitals. It frames a service but never holds its data.
+- **Detail** is the working surface inside: tables, panels, forms and code. It is graphite plates on a faint 16px grid, with monospace data and teal as the ink for whatever is live, selected or actionable.
+
+Corners are square and lines are 1px. Light is a hairline, never a glow. Colour marks state and is never decoration: green, amber and red, desaturated. Motion is short and stops; only live indicators repeat, and all of it turns off under *reduce motion*.
+
+The whole design is one file of design tokens, `theme/northworld-tokens.css`, in three layers:
+
+| Layer | Examples | Use |
+|---|---|---|
+| primitives | `--nw-gray-900`…`100`, `--nw-teal-*`, `--nw-ice-*` | raw values; rarely used directly |
+| roles | `--nw-surface`, `--nw-line`, `--nw-fg-2`, `--nw-accent`, `--nw-ok`, `--nw-chrome-ink`, `--nw-font-mono`, `--nw-label-*`, `--nw-dur` | what a service's theme maps its own variables onto |
+| patterns | `--nw-grid`, `--nw-scale`, `--nw-lit-edge`, `--nw-sky` | backgrounds built from the roles |
+
+Each service has an adapter that maps its own variables onto the roles:
+
+- **Home page** (`home/index.html`): reads the tokens directly.
+- **Forgejo** (`theme/forgejo-theme.css`): Forgejo's own dark theme with its `--steel-*`, `--color-*` and `--fonts-*` variables mapped onto the tokens. Code, diffs and every widget keep working, and it uses no template overrides, so a Forgejo upgrade can at worst change a detail of the look.
+- **The Rookery**: its `agenthost/ui/style.css` starts with a verbatim copy of the tokens file (it runs on its own, so it can't link this one). Replace that copy when the tokens change.
+
+Both services lead back home: their top bars start **Northworld / Forgejo** and **Northworld / AgentHost**, and *Northworld* opens the home page. Forgejo's link is `theme/forgejo-extra-links.tmpl`, installed as Forgejo's `extra_links` template (an extension point, so Forgejo's own templates stay as shipped). It drops `git.` from Forgejo's address to find the home page. The Rookery is given the address in `AGENTHOST_HOME_URL`.
+
+The fonts are served from next to the tokens, so the look loads nothing from outside the closed network. Forgejo's default theme is **northworld**, and its other themes stay in **Settings → Appearance**. An account keeps the theme it picked: to switch, choose **northworld** there. Browsers cache a theme for a few hours, so after a change a hard refresh shows it at once.
 
 ## Updating
 
