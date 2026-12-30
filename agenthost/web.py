@@ -132,8 +132,11 @@ def usage(v: dict) -> tuple[str, str]:
     return cpu, mem
 
 
-def buttons(name: str, status: str, repair: bool = False) -> str:
+def buttons(name: str, status: str, repair: bool = False, deleting: bool = False) -> str:
+    """An agent being deleted can only be deleted again (to finish revoking its credentials)."""
     acts = (["stop", "restart"] if status == "running" else ["start"]) + (["repair"] if repair else [])
+    if deleting:
+        acts = []
     n = escape(name)
     return " ".join(f'<a class="btn" href="{ROOT}/agents/{n}/{a}">{a}</a>' for a in [*acts, "delete"])
 
@@ -255,7 +258,7 @@ async def inventory(req: Request):
         f'<td>{badge(v["status"])}{" ⚠" if v["last_error"] else ""}</td>'
         + "".join(f"<td>{c}</td>" for c in usage(v))
         + f'<td>{harness_label(v)}</td><td>{setup_summary(v)}</td><td>{escape(v["forgejo_user"] or "–")}</td>'
-        f'<td>{buttons(v["name"], v["status"], not v["setup"]["complete"])}</td></tr>'
+        f'<td>{buttons(v["name"], v["status"], not v["setup"]["complete"], v["deleting"])}</td></tr>'
         for v in agents)
     used_cpu = sum(v["cpus"] for v in agents)
     used_mem = sum(v["memory_mb"] for v in agents)
@@ -340,7 +343,8 @@ async def detail(req: Request, name: str):
             ("Environment", f'<pre>{escape(kv_lines(v["env"])) or "–"}</pre>'),
             ("Credentials", escape(", ".join(v["secrets"])) or "–")]
     err = (f'<div class="err"><b>Last error</b><pre>{escape(v["last_error"])}</pre>'
-           'Fix the cause (e.g. capacity, Forgejo, image build), then press Repair.</div>'
+           + ("Its credentials could not all be revoked yet. Fix the cause, then press Delete again.</div>"
+              if v["deleting"] else "Fix the cause (e.g. capacity, Forgejo, image build), then press Repair.</div>")
            if v["last_error"] else "")
     su = v["setup"]
     steps = "".join(f'<tr><th>{i}. {step_title(s["step"], v)}</th>'
@@ -352,7 +356,7 @@ async def detail(req: Request, name: str):
              "any that failed or went missing.</p>")
     body = (err + "<h2>Setup</h2>" + ready + "<table>" + steps + "</table><h2>Agent</h2>"
             "<table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows) + "</table>"
-            f"<p>{buttons(name, v['status'], repair=True)}</p>")
+            f"<p>{buttons(name, v['status'], repair=True, deleting=v['deleting'])}</p>")
     return page(name, body, req, refresh=f"/agents/{name}")
 
 
@@ -367,8 +371,10 @@ async def confirm(req: Request, name: str, action: str):
                  "its SSH key is kept and registered once.</p>")
     else:
         extra = ('<p>This removes the container <b>and its home volume</b> (SSH key, Multica login, anything not '
-                 'pushed). Its SSH key is taken off its Forgejo user, and its wuji and Multica tokens are revoked; '
-                 'the Forgejo user and the Multica account are kept, and so is its Multica agent.</p>'
+                 'pushed), and revokes everything it could still reach Git and models with: its Forgejo user\'s '
+                 'tokens and SSH keys (and that user can no longer sign in), and its wuji and Multica tokens. '
+                 'If one of them can\'t be revoked, the agent is kept until a later Delete finishes. The Forgejo '
+                 'user and the Multica account are kept for their history, and so is its Multica agent.</p>'
                  '<label>Type the agent name to confirm '
                  f'<input name="confirm" required autocomplete="off" pattern="{n}"></label>'
                  if action == "delete" else "")
