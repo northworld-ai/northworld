@@ -133,10 +133,12 @@ def test_delete(client):
 
 
 class FakeForgejo(BaseHTTPRequestHandler):
-    """Just enough of the Forgejo API for forgejo_account() and ssh_key()."""
+    """Just enough of the Forgejo API for forgejo_account(), ssh_key() and forgejo_retire(). The users
+    have no tokens to list; `patches` records each admin edit of a user."""
     users: dict = {}
     keys: list = []
     calls: list = []
+    patches: list = []
 
     def _reply(self, code, body=None):
         self.send_response(code)
@@ -148,6 +150,8 @@ class FakeForgejo(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path.endswith("/keys"):
             return self._reply(200, list(self.keys) if "page=1" in query else [])
+        if path.endswith("/tokens"):
+            return self._reply(200, [])
         u = self.users.get(path.rsplit("/", 1)[1])
         self._reply(200, u) if u else self._reply(404, {"message": "not found"})
 
@@ -164,7 +168,7 @@ class FakeForgejo(BaseHTTPRequestHandler):
             self._reply(201, {"sha1": "fj-agent-token-xyz"})
 
     def do_PATCH(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        self.patches.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         self.calls.append(("PATCH", self.path, self.headers["Authorization"]))
         self._reply(200, {})
 
@@ -206,13 +210,16 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         import time
         time.sleep(1)
         assert "forgejo=[REDACTED]" in client.get("/agents/f1/logs", headers=H).text
-        # Recreating reclaims the same user; a user AgentHost didn't create is refused.
-        client.delete("/agents/f1", headers=H)
-        assert FakeForgejo.keys == []  # its key went with its home
+        # Delete locks the user (it keeps its history) and takes its key off; recreating reclaims it,
+        # and lets it sign in again. A user AgentHost didn't create is refused.
+        assert client.delete("/agents/f1", headers=H).status_code == 204
+        assert FakeForgejo.keys == [] and FakeForgejo.patches[-1]["prohibit_login"] is True
+        n = len(FakeForgejo.calls)
         assert client.post("/agents", json=spec("f1"), headers=H).status_code == 201
-        assert ("PATCH", "/api/v1/admin/users/ahtest-f1") in [(m, p) for m, p, _ in FakeForgejo.calls]
+        assert [m for m, *_ in FakeForgejo.calls[n:n + 5]] == ["GET", "PATCH", "GET", "GET", "POST"]
+        assert FakeForgejo.patches[-1]["prohibit_login"] is False
         assert len(FakeForgejo.keys) == 1  # a new home, a new key
-        client.delete("/agents/f1", headers=H)
+        assert client.delete("/agents/f1", headers=H).status_code == 204
         FakeForgejo.users["ahtest-f2"] = {"login": "ahtest-f2", "full_name": "A Human"}
         r = client.post("/agents", json=spec("f2"), headers=H)
         assert r.status_code == 502 and "not created by AgentHost" in r.text
@@ -394,12 +401,7 @@ def test_multica_account_per_agent(client, monkeypatch):
             else:
                 assert auth != "Bearer mul-rookery-token", path
         assert client.delete("/agents/m1", headers=H).status_code == 204
-        import time
-        for _ in range(100):  # the revoke runs in a thread of its own
-            if FakeMultica.revoked:
-                break
-            time.sleep(0.05)
-        assert FakeMultica.revoked == {"pat-1"}
+        assert FakeMultica.revoked == {"pat-1"}  # revoked before the delete returns
     finally:
         srv.shutdown()
         FakeMultica.calls, FakeMultica.pats, FakeMultica.revoked, FakeMultica.members = [], [], [], set()

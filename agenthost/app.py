@@ -13,6 +13,10 @@ Everything an auditor needs is in this file, images/ and .env:
     so the private key never leaves the volume), and only its public half is
     registered here, with the admin token, on the Forgejo user in AgentHost's own
     record. The agent cannot name the account its key goes to.
+  * Deleting an agent retires every credential it held, since a copy outlives the
+    container: its Forgejo user's tokens and SSH keys are deleted and that user may
+    no longer sign in, and its wuji and Multica tokens are revoked. The agent is
+    forgotten only once all of them are; until then it is kept, marked `deleting`.
   * Each agent's Multica daemon registers with a token of the agent's own Multica
     account (`runtime-<name>`, a plain member of MULTICA_WORKSPACE), created here:
     workspace-bound and expiring, so a leaked copy is only that account's member
@@ -153,7 +157,7 @@ lock = threading.RLock()  # serialises every mutation of state and containers
 # name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None,
 #          "ssh_key": {"user", "key", "id"} | None,  (the public key registered on that Forgejo user)
 #          "wuji": {"id", "token"} | None, "multica": {"email", "token", "token_id"} | None,
-#          "last_error": str | None,
+#          "last_error": str | None, "deleting": True while delete has credentials left to revoke,
 #          "setup": {"forgejo_team": {"state", "detail"}, "multica_agent": {"state", "detail"}}}
 state: dict[str, dict] = {}
 workers: dict[str, threading.Thread] = {}  # name -> the thread finishing its Multica agent
@@ -264,15 +268,47 @@ def forgejo(method: str, path: str, body=None, auth: str | None = None):
         return json.loads(r.read() or b"null")
 
 
+def forgejo_error(e: urllib.error.HTTPError) -> str:
+    return f"forgejo: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}"
+
+
+def basic_auth(user: str, password: str) -> str:
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+def forgejo_login(user: str) -> str:
+    """Let AgentHost's Forgejo user `user` sign in, with a fresh random password, and return Basic auth
+    with it. Forgejo only lets a user manage its tokens authenticating as itself, so the password is
+    used here and not stored."""
+    password = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    forgejo("PATCH", f"/admin/users/{user}", {"password": password, "must_change_password": False,
+                                              "login_name": user, "source_id": 0, "prohibit_login": False})
+    return basic_auth(user, password)
+
+
+def forgejo_wipe(user: str, basic: str):
+    """Delete every access token and SSH key `user` has, so no copy of one still opens Git."""
+    for _ in range(100):  # a page at a time: each round deletes what it lists
+        tokens = forgejo("GET", f"/users/{user}/tokens?limit=50", auth=basic) or []
+        keys = forgejo_keys(user)
+        if not tokens and not keys:
+            return
+        for t in tokens:
+            forgejo("DELETE", f"/users/{user}/tokens/{t['id']}", auth=basic)
+        for k in keys:
+            forgejo("DELETE", f"/admin/users/{user}/keys/{k['id']}")
+    raise ValueError(f"forgejo: {user} still has tokens or SSH keys after deleting them")
+
+
 def forgejo_account(n: str) -> dict:
     """Create agent `n`'s own Forgejo user (or reclaim one AgentHost created earlier) and mint it a token.
 
     Forgejo only issues a token to a user authenticating as itself, so a random
-    password is set and used once here. It is not stored.
+    password is set and used once here. It is not stored. A reclaimed user is let
+    sign in again, and any token or SSH key it still has from before is deleted first.
     """
     user, full_name = f"{PREFIX}-{n}", f"AgentHost {n}"
     email = f"{user}@noreply.{urllib.parse.urlsplit(FORGEJO_URL).hostname}"
-    password = base64.urlsafe_b64encode(os.urandom(24)).decode()
     try:
         existing = forgejo("GET", f"/users/{user}")
     except urllib.error.HTTPError as e:
@@ -280,14 +316,15 @@ def forgejo_account(n: str) -> dict:
             raise
         existing = None
     if existing is None:
+        password = base64.urlsafe_b64encode(os.urandom(24)).decode()
         forgejo("POST", "/admin/users", {"username": user, "email": email, "full_name": full_name,
                                          "password": password, "must_change_password": False})
+        basic = basic_auth(user, password)
     elif existing.get("full_name") == full_name:
-        forgejo("PATCH", f"/admin/users/{user}", {"password": password, "must_change_password": False,
-                                                  "login_name": user, "source_id": 0})
+        basic = forgejo_login(user)
+        forgejo_wipe(user, basic)
     else:
         raise ValueError(f"Forgejo user {user} exists and was not created by AgentHost")
-    basic = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
     token = forgejo("POST", f"/users/{user}/tokens",
                     {"name": f"agenthost-{int(time.time())}", "scopes": ["all"]}, auth=basic)["sha1"]
     return {"user": user, "email": email, "token": token}
@@ -388,20 +425,26 @@ def ssh_key(n: str):
     a["ssh_key"] = {"user": user, "key": pub, "id": (found or {}).get("id")}
 
 
-def ssh_key_remove(n: str, a: dict):
-    """On delete, take the key off its Forgejo user: its private half goes with the home volume.
-    Best-effort, like wuji: a failure is audited and does not stop the delete."""
-    k = a.get("ssh_key")
-    if not (k and FORGEJO_URL and FORGEJO_ADMIN_TOKEN):
-        return
+def forgejo_retire(n: str, a: dict):
+    """On delete: the agent's Forgejo user keeps its history but loses all Git access. Every token and
+    SSH key it has is deleted and it may no longer sign in, so a copy of its token or private key stops
+    working with the container. Raises when it can't be done; adding the agent again reclaims the user."""
+    user = a["forgejo"]["user"]
+    if not (FORGEJO_URL and FORGEJO_ADMIN_TOKEN):
+        raise ValueError(f"forgejo: FORGEJO_URL and FORGEJO_ADMIN_TOKEN are not set, so {user} can't be locked")
     try:
-        ids = [x["id"] for x in forgejo_keys(k["user"]) if (x.get("key") or "").split()[:2] == k["key"].split()]
-        for i in ids:
-            forgejo("DELETE", f"/admin/users/{urllib.parse.quote(k['user'])}/keys/{int(i)}")
+        try:
+            forgejo("GET", f"/users/{user}")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:  # the user is gone, and its tokens and keys with it
+                return
+            raise
+        forgejo_wipe(user, forgejo_login(user))
+        forgejo("PATCH", f"/admin/users/{user}", {"prohibit_login": True, "login_name": user, "source_id": 0})
     except urllib.error.HTTPError as e:
-        audit("forgejo-ssh-key-remove", n, redact(f"forgejo: {e.code}: {forgejo_message(e)}", a))
-    except (urllib.error.URLError, OSError, KeyError, TypeError, ValueError) as e:
-        audit("forgejo-ssh-key-remove", n, redact(f"forgejo: {e}", a))
+        raise ValueError(forgejo_error(e)) from None
+    except OSError as e:
+        raise ValueError(f"forgejo: cannot reach {FORGEJO_URL}: {getattr(e, 'reason', e)}") from None
 
 
 # --- wuji --------------------------------------------------------------------
@@ -432,15 +475,12 @@ def wuji_token(n: str) -> dict:
 
 
 def wuji_revoke(n: str, a: dict):
-    """Revoke the agent's wuji token. A failure is audited and does not stop the delete."""
-    t = a.get("wuji")
-    if not t:
-        return
+    """Revoke the agent's wuji token on delete. Raises when it can't (the agent is then kept)."""
     try:
-        wuji("DELETE", f"/tokens/{urllib.parse.quote(t['id'])}")
+        wuji("DELETE", f"/tokens/{urllib.parse.quote(a['wuji']['id'])}")
     except ValueError as e:
         if not str(e).startswith("wuji: 404"):  # already gone
-            audit("wuji-revoke", n, redact(f"token {t['id']} not revoked: {e}", a))
+            raise
 
 
 def wuji_env(n: str, a: dict) -> dict:
@@ -563,14 +603,13 @@ def multica_account(n: str) -> dict:
 
 def multica_revoke(n: str, a: dict):
     """Revoke the agent's Multica token on delete. Only its own account can, so sign in
-    as it first; best-effort, like wuji: a failure is audited and changes nothing."""
-    m = a.get("multica")
-    if not m:
-        return
+    as it first. Raises when it can't (the agent is then kept)."""
+    m = a["multica"]
     try:
         multica_req("DELETE", f"/api/tokens/{urllib.parse.quote(m['token_id'])}", token=multica_signin(m["email"]))
     except ValueError as e:
-        audit("multica-revoke", n, redact(f"token {m['token_id']} not revoked: {e}", a))
+        if not str(e).startswith("multica: 404"):  # already gone
+            raise
 
 
 def container_env(n: str) -> dict:
@@ -668,6 +707,8 @@ def provision(n: str, action: str):
     token and Multica runtime account, `run(n)`, then its team membership and its Multica agent
     (that one finishes in the background). Raises 502 with a redacted error when step 1 fails."""
     a = state[n]
+    if a.get("deleting"):  # its credentials are being revoked: nothing may start it again
+        raise HTTPException(409, f"{n} is being deleted: delete it again to finish")
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
             a["forgejo"] = forgejo_account(n)
@@ -682,7 +723,7 @@ def provision(n: str, action: str):
         run(n)
         a["last_error"] = None
     except urllib.error.HTTPError as e:
-        a["last_error"] = redact(f"forgejo: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}", a)
+        a["last_error"] = redact(forgejo_error(e), a)
     except (DockerException, OSError, ValueError) as e:
         a["last_error"] = redact(str(e), a)
     join_team(n)
@@ -722,9 +763,14 @@ def multica_configured() -> bool:
     return bool(MULTICA_SERVER_URL and MULTICA_WORKSPACE and MULTICA_TOKEN and MULTICA_API_URL)
 
 
+def live(n: str) -> bool:
+    """The agent exists and is not being deleted: a step-3 thread for it carries on."""
+    return n in state and not state[n].get("deleting")
+
+
 def set_step(n: str, step: str, st: str, detail: str):
     with lock:
-        if n in state and state[n]["setup"].get(step) != (new := {"state": st, "detail": detail}):
+        if live(n) and state[n]["setup"].get(step) != (new := {"state": st, "detail": detail}):
             state[n]["setup"][step] = new
             save()
 
@@ -751,7 +797,7 @@ def join_team(n: str):
         forgejo("PUT", f"/teams/{found['id']}/members/{urllib.parse.quote(user)}", auth=auth)
         a["setup"]["forgejo_team"] = {"state": "done", "detail": f"{user} is in {FORGEJO_TEAM}"}
     except urllib.error.HTTPError as e:
-        detail = redact(f"forgejo: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}", a)
+        detail = redact(forgejo_error(e), a)
         a["setup"]["forgejo_team"] = {"state": "failed", "detail": detail}
     except (OSError, ValueError, KeyError, TypeError) as e:
         a["setup"]["forgejo_team"] = {"state": "failed", "detail": redact(f"forgejo: {e}", a)}
@@ -807,7 +853,7 @@ def multica_agent(n: str) -> str:
 def finish_multica(n: str):
     """Step 3, in its own thread: look every MULTICA_POLL seconds, for up to MULTICA_RUNTIME_WAIT."""
     deadline = time.monotonic() + MULTICA_RUNTIME_WAIT
-    while n in state:
+    while live(n):
         try:
             set_step(n, "multica_agent", "done", multica_agent(n))
             return
@@ -820,8 +866,8 @@ def finish_multica(n: str):
             set_step(n, "multica_agent", "working", f"{e}{container_trouble(n)}")
         except Exception as e:  # noqa: BLE001 - recorded on the agent, never left at "working"
             with lock:
-                if a := state.get(n):
-                    set_step(n, "multica_agent", "failed", detail := redact(str(e), a))
+                if live(n):
+                    set_step(n, "multica_agent", "failed", detail := redact(str(e), state[n]))
                     audit("multica-agent", n, detail)
             return
         time.sleep(MULTICA_POLL)
@@ -852,7 +898,9 @@ def start_multica(n: str):
 def setup_view(n: str, status: str) -> dict:
     """Each step's state, and whether the agent is set up: all of them done (or off)."""
     a = state[n]
-    if a["last_error"]:
+    if a.get("deleting"):
+        first = {"state": "failed", "detail": a["last_error"] or "being deleted: delete it again to finish"}
+    elif a["last_error"]:
         first = {"state": "failed", "detail": a["last_error"]}
     elif status == "missing":
         first = {"state": "failed", "detail": "its container is missing: Start or Repair recreates it"}
@@ -887,6 +935,7 @@ def view(n: str) -> dict:
     c = container(n)
     status = c.status if c else "missing"
     return {**a["spec"], "secrets": sorted(a["secrets"]), "wuji": bool(a.get("wuji")),
+            "deleting": bool(a.get("deleting")),
             "forgejo_user": (a.get("forgejo") or {}).get("user"),
             "multica_account": (a.get("multica") or {}).get("email"),
             "multica_agent": multica_name(n) if multica_configured() else None,
@@ -1013,7 +1062,8 @@ def list_agents():
 def create_agent(spec: Spec):
     with lock:
         if spec.name in state:
-            raise HTTPException(409, "agent already exists")
+            raise HTTPException(409, "agent is still being deleted: delete it again to finish"
+                                if state[spec.name].get("deleting") else "agent already exists")
         check_capacity(spec)
         if not wuji_configured():
             raise HTTPException(422, "wuji is not configured on this AgentHost: set WUJI_URL and WUJI_ADMIN_TOKEN")
@@ -1072,10 +1122,22 @@ def stop_agent(name: str):
         return view(name)
 
 
+# What an agent holds that a copy could still use after its container is gone, and the function (by name, so
+# it is looked up when called) that delete retires it with.
+CREDENTIALS = (("forgejo", "Forgejo tokens and SSH keys", "forgejo_retire"),
+               ("wuji", "wuji token", "wuji_revoke"),
+               ("multica", "Multica token", "multica_revoke"))
+
+
 @app.delete("/agents/{name}", status_code=204)
 def delete_agent(name: str):
-    """Remove the container and its home volume (with its SSH key, which is taken off its Forgejo
-    user too), and revoke its wuji and Multica tokens. The Forgejo user and the Multica account are kept."""
+    """Remove the container and its home volume, then retire every credential the agent held: its
+    Forgejo user's tokens and SSH keys (and that user may no longer sign in), its wuji token and its
+    Multica token. The Forgejo user and the Multica account are kept, for their history.
+
+    The agent is forgotten only once every credential is revoked. Until then it is kept, marked as
+    being deleted (nothing can start it), with what is still valid in last_error (502); deleting it
+    again retries what is left."""
     with lock:
         a = get(name)
         if c := container(name):
@@ -1084,14 +1146,31 @@ def delete_agent(name: str):
             dk.volumes.get(vname(name)).remove()
         except NotFound:
             pass
-        ssh_key_remove(name, a)
-        wuji_revoke(name, a)
-        del state[name]  # a step-3 thread for it stops at its next look
+        a["deleting"] = True  # a step-3 thread for it stops at its next look
         workers.pop(name, None)
         save()
+        held, left = dict(a), []  # `held`: redact with every token, also the ones revoked below
+        for key, what, revoke in CREDENTIALS:
+            if not a.get(key):
+                continue
+            try:
+                globals()[revoke](name, a)  # signing in to Multica can wait for a sign-in code, as creating does
+            except (DockerException, OSError, ValueError, KeyError) as e:
+                left.append(f"{what}: {e}")
+                continue
+            a[key] = None
+            if key == "forgejo":
+                a["ssh_key"] = None  # forgejo_retire deleted it with every other key of that user
+            save()
+        if left:
+            a["last_error"] = redact("deleting: its container and home volume are gone, but these are still "
+                                     "valid: " + "; ".join(left) + ". Fix that, then delete it again.", held)
+            save()
+            audit("delete", name, a["last_error"])
+            raise HTTPException(502, a["last_error"])
+        del state[name]
+        save()
         audit("delete", name)
-    # Signing in to revoke can wait for a sign-in code; the agent is already gone.
-    threading.Thread(target=multica_revoke, args=(name, a), name=f"multica-revoke-{name}", daemon=True).start()
 
 
 @app.get("/agents/{name}/logs", response_class=PlainTextResponse)

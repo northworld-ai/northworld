@@ -4,6 +4,7 @@
 These tests need no Docker daemon: the container side is stubbed, and Forgejo and Multica are
 small fakes. (test_app.py covers the container side against a real daemon.)
 """
+import base64
 import json
 import os
 import shutil
@@ -63,16 +64,51 @@ class Fake(BaseHTTPRequestHandler):
 
 
 class FakeForgejo(Fake):
-    """Users, tokens, SSH keys, and the org's teams with their members. Like Forgejo, a key's
-    content can be on one account only (422), and `fail_keys` makes adding keys fail with that status."""
-    keys: dict = {}  # user -> [{"id", "key", "title"}]
+    """Users (with their password and whether they may sign in), their tokens and SSH keys, and the
+    org's teams with their members. A user's tokens answer only Basic auth with its current password,
+    which a user that may not sign in has none of. Like Forgejo, a key's content can be on one account
+    only (422), and `fail_keys` makes adding keys fail with that status."""
+    users: dict = {}  # login -> {"full_name", "password", "prohibit_login"}
+    tokens: dict = {}  # login -> {id: sha1}
+    keys: dict = {}  # login -> [{"id", "key", "title"}]
     fail_keys = None
+    minted = 0
+
+    def as_user(self, user, headers):
+        u = self.users[user]
+        return not u["prohibit_login"] and headers.get("Authorization") == \
+            "Basic " + base64.b64encode(f"{user}:{u['password']}".encode()).decode()
 
     def answer(self):
-        method, path, _, body = self.calls[-1]
+        method, path, headers, body = self.calls[-1]
         page = int(parse_qs(urlsplit(path).query).get("page", ["1"])[0])
         path = urlsplit(path).path.removeprefix("/api/v1")
         parts = path.strip("/").split("/")
+        user = (parts[1] if parts[0] == "users" else
+                parts[2] if parts[:2] == ["admin", "users"] and len(parts) > 2 else None)
+        if user and user not in self.users:
+            return (404, {"message": "not found"})
+        if method == "GET" and len(parts) == 2 and parts[0] == "users":
+            return (200, {"login": parts[1], **{k: v for k, v in self.users[parts[1]].items() if k != "password"}})
+        if method == "POST" and path == "/admin/users":
+            self.users[body["username"]] = {"full_name": body["full_name"], "password": body["password"],
+                                            "prohibit_login": False}
+            return (201, body)
+        if method == "PATCH" and parts[:2] == ["admin", "users"] and len(parts) == 3:
+            self.users[parts[2]].update({k: v for k, v in body.items() if k in ("password", "prohibit_login")})
+            return (200, {})
+        if parts[0] == "users" and parts[2:3] == ["tokens"]:
+            if not self.as_user(parts[1], headers):
+                return (401, {"message": "unauthorized"})
+            mine = self.tokens.setdefault(parts[1], {})
+            if method == "POST":
+                type(self).minted += 1
+                mine[self.minted] = f"fj-agent-token-{self.minted}"
+                return (201, {"id": self.minted, "sha1": mine[self.minted]})
+            if method == "GET":
+                return (200, [{"id": i, "name": f"t{i}"} for i in mine] if page == 1 else [])
+            if method == "DELETE":
+                return (204, None) if mine.pop(int(parts[3]), None) else (404, {"message": "no token"})
         if method == "GET" and parts[0] == "users" and parts[2:] == ["keys"]:
             return (200, list(self.keys.get(parts[1], [])) if page == 1 else [])
         if method == "POST" and parts[:2] == ["admin", "users"] and parts[3:] == ["keys"]:
@@ -80,18 +116,16 @@ class FakeForgejo(Fake):
                 return (self.fail_keys, {"message": f"auth method not allowed {ah.FORGEJO_ADMIN_TOKEN}"})
             if any(k["key"] == body["key"] for ks in self.keys.values() for k in ks):
                 return (422, {"message": "Key content has been used as non-deploy key"})
-            key = {"id": 1 + sum(map(len, self.keys.values())), "key": body["key"], "title": body["title"]}
+            key = {"id": 1 + max((k["id"] for ks in self.keys.values() for k in ks), default=0),
+                   "key": body["key"], "title": body["title"]}
             self.keys.setdefault(parts[2], []).append(key)
             return (201, key)
         if method == "DELETE" and parts[:2] == ["admin", "users"] and parts[3:4] == ["keys"]:
-            self.keys[parts[2]] = [k for k in self.keys.get(parts[2], []) if str(k["id"]) != parts[4]]
+            mine = self.keys.get(parts[2], [])
+            if not any(str(k["id"]) == parts[4] for k in mine):
+                return (404, {"message": "no key"})
+            self.keys[parts[2]] = [k for k in mine if str(k["id"]) != parts[4]]
             return (204, None)
-        if method == "GET" and path.startswith("/users/"):
-            return (404, {"message": "not found"})
-        if method == "POST" and path == "/admin/users":
-            return (201, body)
-        if method == "POST" and path.endswith("/tokens"):
-            return (201, {"sha1": "fj-agent-token"})
         if method == "GET" and path == "/orgs/northworld/teams":
             return (200, [{"id": 3, "name": "owners"}, {"id": 7, "name": "agents"}])
         if method == "PUT" and path.startswith("/teams/7/members/"):
@@ -199,7 +233,8 @@ def homes(tmp_path):
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     """A configured AgentHost with every step on: fake Forgejo and Multica, stubbed container side."""
-    FakeForgejo.calls, FakeForgejo.members, FakeForgejo.keys, FakeForgejo.fail_keys = [], set(), {}, None
+    FakeForgejo.calls, FakeForgejo.members, FakeForgejo.fail_keys = [], set(), None
+    FakeForgejo.users, FakeForgejo.tokens, FakeForgejo.keys, FakeForgejo.minted = {}, {}, {}, 0
     FakeMultica.calls, FakeMultica.agents, FakeMultica.runtimes, FakeMultica.fail = [], [], [], False
     FakeMultica.members, FakeMultica.pending, FakeMultica.pats = set(), [], []
     FakeMultica.revoked, FakeMultica.requested, FakeMultica.fail_mint = set(), "", False
@@ -368,17 +403,73 @@ def test_runtime_account_is_reused_after_delete(world):
     assert c.post("/agents", json={"name": "nw16", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
     pat1 = ah.state["nw16"]["multica"]
     assert c.delete("/agents/nw16", headers=H).status_code == 204
-    for _ in range(50):  # the revoke runs in a thread of its own
-        if "pat-1" in mu.revoked:
-            break
-        time.sleep(0.02)
-    assert "pat-1" in mu.revoked
+    assert "pat-1" in mu.revoked  # revoked before the delete returns
     assert c.post("/agents", json={"name": "nw16", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
     pat2 = ah.state["nw16"]["multica"]
     assert pat2["email"] == pat1["email"] and pat2["token"] != pat1["token"]
     invites = [p for m, p, h, b in mu.calls if m == "POST" and p == "/api/workspaces/ws-1/members"]
     assert len(invites) == 2  # the second found the account already a member
     assert [b for m, p, h, b in mu.calls if m == "POST" and p == "/api/invitations/inv-1/accept"]
+
+
+def test_delete_retires_git_access(world):
+    """A copy of the agent's Forgejo token or SSH key stops working with its container: delete removes
+    every token and key its user has and stops that user signing in. The user itself is kept."""
+    c, fj = world["client"], world["forgejo"]
+    assert c.post("/agents", json={"name": "nw18", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    user = "ahtest-nw18"
+    assert list(fj.tokens[user].values()) == [ah.state["nw18"]["forgejo"]["token"]]
+    assert [k["key"] for k in fj.keys[user]] == [home_key(world, "nw18")]  # AgentHost registered its home's key
+    fj.keys[user].append({"id": 98, "key": "ssh-ed25519 AAAAcopied", "title": "added with its token"})
+    fj.tokens[user][99] = "fj-copied-token"  # and one more token, made with the first
+    assert c.delete("/agents/nw18", headers=H).status_code == 204
+    assert "nw18" not in ah.state
+    assert fj.users[user]["prohibit_login"] is True and fj.users[user]["full_name"] == "AgentHost nw18"
+    assert not fj.tokens[user] and not fj.keys[user]
+    # Adding it again reclaims the user: it may sign in again, with one new token and its home's key only.
+    fj.tokens[user][100] = "fj-stray-token"  # e.g. left over by hand
+    fj.keys[user].append({"id": 97, "key": "ssh-ed25519 AAAAstray", "title": "left over"})
+    assert c.post("/agents", json={"name": "nw18", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    assert fj.users[user]["prohibit_login"] is False
+    assert list(fj.tokens[user].values()) == [ah.state["nw18"]["forgejo"]["token"]] != ["fj-stray-token"]
+    assert [k["key"] for k in fj.keys[user]] == [home_key(world, "nw18")]
+    assert not any(h.get("Authorization") == "token fj-admin-token" for m, p, h, _ in fj.calls if "/tokens" in p)
+
+
+def test_delete_keeps_the_agent_until_every_credential_is_revoked(world, monkeypatch):
+    """A revoke that fails (here wuji is down) leaves the agent in place, marked as being deleted, with
+    what is still valid in its error. Nothing starts it again; deleting it again finishes the job."""
+    c, mu, fj = world["client"], world["multica"], world["forgejo"]
+    assert c.post("/agents", json={"name": "nw19", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    revoked = []
+
+    def wuji_down(n, a):
+        raise ValueError(f"wuji: cannot reach http://wuji: refused, token {a['wuji']['token']}")
+    monkeypatch.setattr(ah, "wuji_revoke", wuji_down)
+    world["running"].discard("nw19")  # the container goes with the delete
+    r = c.delete("/agents/nw19", headers=H)
+    assert r.status_code == 502 and "wuji token: wuji: cannot reach" in r.text
+    assert "wuji-nw19" not in r.text and "[REDACTED]" in r.text
+    a = ah.state["nw19"]
+    assert a["deleting"] and a["wuji"] and a["forgejo"] is None and a["multica"] is None  # the others are done
+    assert fj.users["ahtest-nw19"]["prohibit_login"] and "pat-1" in mu.revoked
+    body = c.get("/agents/nw19", headers=H).json()
+    assert body["deleting"] and steps(body)["rookery"] == "failed" and "still valid" in body["setup"]["steps"][0]["detail"]
+    assert c.get("/heartbeat").json()["agents"] == [{"name": "nw19", "status": "missing", "error": True}]
+    for action in ("start", "restart", "repair"):
+        assert c.post(f"/agents/nw19/{action}", headers=H).status_code == 409, action
+    assert c.post("/agents", json={"name": "nw19", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 409
+    assert "nw19" not in world["running"] and fj.users["ahtest-nw19"]["prohibit_login"]
+    ui = TestClient(ah.app, base_url="https://testserver")
+    ui.post("/ui/login", data={"token": "t" * 32})
+    page = ui.get("/ui/agents/nw19").text
+    assert "press Delete again" in page and "/agents/nw19/delete" in page and "/agents/nw19/start" not in page
+    # wuji is back: the next delete revokes what was left, and only that.
+    monkeypatch.setattr(ah, "wuji_revoke", lambda n, a: revoked.append(a["wuji"]["id"]))
+    signins = len([x for x in mu.calls if x[1] == "/auth/send-code"])
+    assert c.delete("/agents/nw19", headers=H).status_code == 204
+    assert revoked == ["w-nw19"] and "nw19" not in ah.state
+    assert len([x for x in mu.calls if x[1] == "/auth/send-code"]) == signins
 
 
 def test_container_failure_holds_the_later_steps(world, monkeypatch):
