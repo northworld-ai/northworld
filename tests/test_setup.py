@@ -149,6 +149,7 @@ class FakeMultica(Fake):
     revoked: set = set()
     requested: str = ""
     fail_mint = False
+    shared: dict = {}  # runtime id -> the users it is shared with
 
     @staticmethod
     def runtime_owner(daemon: str) -> str:
@@ -169,7 +170,13 @@ class FakeMultica(Fake):
     @classmethod
     def runtimes_view(cls):
         return [{"id": f"rt-{d}-{p}", "daemon_id": d, "provider": p, "owner_id": cls.runtime_owner(d),
-                 "visibility": "private"} for d, p in cls.runtimes]
+                 "visibility": "private", "shared_with": list(cls.shared.get(f"rt-{d}-{p}", []))}
+                for d, p in cls.runtimes]
+
+    @staticmethod
+    def may_use(user, rt) -> bool:
+        """Multica's RuntimeAllowsUser for a private runtime: its owner, and whoever it is shared with."""
+        return user == rt["owner_id"] or user in rt["shared_with"]
 
     def answer(self):
         method, raw, headers, body = self.calls[-1]
@@ -180,6 +187,8 @@ class FakeMultica(Fake):
             user = None
         elif not (user := self.caller(headers)):
             return (401, {"error": "invalid token"})
+        if method == "GET" and path == "/api/me":
+            return (200, {"id": user, "email": user})
         if method == "GET" and path == "/api/workspaces":
             return (200, {"workspaces": [{"id": "ws-1", "slug": "northworld", "name": "Northworld"}]})
         if method == "POST" and path == "/api/workspaces/ws-1/members":
@@ -222,7 +231,7 @@ class FakeMultica(Fake):
             rt = next((r for r in self.runtimes_view() if r["id"] == body["runtime_id"]), None)
             if rt is None:
                 return (400, {"error": "invalid runtime_id"})
-            if rt["owner_id"] != user:  # private: only its owner may put agents on it
+            if not self.may_use(user, rt):  # private: only its owner, and whom it shares it with
                 return (403, {"error": "this runtime is private; ask its owner to grant you access before "
                                        "creating agents"})
             if any(a["name"] == body["name"] and not a.get("archived_at") for a in self.agents):
@@ -230,6 +239,14 @@ class FakeMultica(Fake):
             self.agents.append({"id": f"ag{len(self.agents)}", **body, "owner_id": user,
                                 "permission_mode": body.get("permission_mode") or "private"})
             return (201, self.agents[-1])
+        if method == "PATCH" and path.startswith("/api/runtimes/"):
+            rt = next((r for r in self.runtimes_view() if r["id"] == path.rsplit("/", 1)[1]), None)
+            if rt is None or not self.may_use(user, rt):
+                return (404, {"error": "runtime not found"})
+            if rt["owner_id"] != user or set(body) != {"shared_with"}:
+                return (403, {"error": "only the runtime owner can change its visibility"})
+            self.shared[rt["id"]] = [u for u in body["shared_with"] if u != user]
+            return (200, self.runtimes_view()[[r["id"] for r in self.runtimes_view()].index(rt["id"])])
         return (404, {"error": "fake multica"})
 
 
@@ -281,6 +298,7 @@ def world(monkeypatch, tmp_path):
     FakeMultica.calls, FakeMultica.agents, FakeMultica.runtimes, FakeMultica.fail = [], [], [], False
     FakeMultica.members, FakeMultica.pending, FakeMultica.pats = set(), [], []
     FakeMultica.revoked, FakeMultica.requested, FakeMultica.fail_mint = set(), "", False
+    FakeMultica.shared = {}
     fj, mu = serve(FakeForgejo), serve(FakeMultica)
     running = set()
     saved = dict(ah.state)
@@ -344,12 +362,16 @@ def test_add_agent_does_every_step(world):
     assert mu.agents == [{"id": "ag0", "name": "Nw1", "runtime_id": "rt-agenthost-nw1-claude",
                           "model": "claude-sonnet-5-5", "permission_mode": "public_to",
                           "owner_id": "runtime-nw1@noreply.multica.example"}]
-    # AgentHost's token only invites the runtime account; the account's own session signs it up and
-    # mints its token, and that token runs step 3 — never AgentHost's token.
+    # Its container's runtimes, and no one else's, are shared with the operator alone, and stay private:
+    # that is what lets the operator's model picker list their models.
+    assert mu.shared == {"rt-agenthost-nw1-codex": ["operator"], "rt-agenthost-nw1-claude": ["operator"]}
+    assert {r["visibility"] for r in mu.runtimes_view()} == {"private"}
+    # AgentHost's token only invites the runtime account and asks who the operator is; the account's
+    # own session signs it up and mints its token, and that token runs step 3 — never AgentHost's token.
     for method, path, headers, _ in mu.calls:
-        if path.startswith("/api/workspaces"):
+        if path.startswith("/api/workspaces") or path == "/api/me":
             assert headers["Authorization"] == "Bearer mul-token", (method, path)
-        elif urlsplit(path).path in ("/api/agents", "/api/runtimes"):
+        elif urlsplit(path).path in ("/api/agents", "/api/runtimes") or path.startswith("/api/runtimes/"):
             assert headers["Authorization"] == "Bearer mul_runtime_1", (method, path)
             assert headers["X-Workspace-Slug"] == "northworld"
         else:
@@ -439,19 +461,68 @@ def test_private_runtime_takes_agents_from_its_own_account_only(world):
     AgentHost, as runtime-<name>, succeeds. The operator then sees the agent and may assign it."""
     c, mu = world["client"], world["multica"]
     mu.runtimes.append(("agenthost-nw30", "claude"))
-    assert c.post("/agents", json={"name": "nw30", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
-    wait_step("nw30", "multica_agent", "done")
-    assert {h for _, _, h in step3_calls(mu)} == {"Bearer " + ah.state["nw30"]["multica"]["token"]}
     rt = "rt-agenthost-nw30-claude"
     human = {"name": "Nw30x", "runtime_id": rt, "model": "claude-sonnet-5-5"}
     with pytest.raises(ValueError, match="multica: 403 .*this runtime is private"):
         ah.multica("POST", "/api/agents", human, token="mul-token")
+    mu.calls.clear()
+    assert c.post("/agents", json={"name": "nw30", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    wait_step("nw30", "multica_agent", "done")
+    assert {h for _, _, h in step3_calls(mu)} == {"Bearer " + ah.state["nw30"]["multica"]["token"]}
     agent, = mu.agents
     assert agent["owner_id"] == "runtime-nw30@noreply.multica.example" and agent["runtime_id"] == rt
     assert agent["permission_mode"] == "public_to"  # public to the workspace: the operator may assign it
-    assert [r["visibility"] for r in mu.runtimes_view()] == ["private"]  # the runtime is not shared
+    # Still private, shared with the operator only, so their model picker can list its models.
+    view, = mu.runtimes_view()
+    assert (view["visibility"], view["shared_with"]) == ("private", ["operator"])
     seen = ah.multica("GET", "/api/agents", token="mul-token")["agents"]
     assert [a["name"] for a in seen] == ["Nw30"]
+
+
+def test_runtimes_are_shared_with_the_operator_only(world):
+    """The reported "No models available": Multica's model picker lists a runtime's models only for a
+    user who may use it. Step 3 shares the container's runtimes with the operator, keeping anyone they
+    were already shared with, never makes them public, and never touches another container's runtime.
+    An agent already in Multica gets its runtimes shared on Repair, so existing installs heal."""
+    c, mu = world["client"], world["multica"]
+    mu.runtimes += [("agenthost-nw34", "claude"), ("agenthost-nw34", "opencode"), ("agenthost-other", "claude")]
+    mu.shared = {"rt-agenthost-nw34-opencode": ["someone"]}
+    mu.agents.append({"id": "mine", "name": "Nw34", "runtime_id": "rt-agenthost-nw34-opencode",
+                      "owner_id": "runtime-nw34@noreply.multica.example", "permission_mode": "public_to"})
+    c.post("/agents", json={"name": "nw34", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert wait_step("nw34", "multica_agent", "done")["detail"] == "Nw34 in Multica"
+    assert mu.shared == {"rt-agenthost-nw34-claude": ["operator"],
+                         "rt-agenthost-nw34-opencode": ["someone", "operator"]}
+    assert {r["visibility"] for r in mu.runtimes_view()} == {"private"}
+    # Already shared: Repair asks again and changes nothing.
+    patches = lambda: [p for m, p, _, _ in mu.calls if m == "PATCH"]  # noqa: E731
+    before = len(patches())
+    c.post("/agents/nw34/repair", headers=H)
+    wait_step("nw34", "multica_agent", "done")
+    time.sleep(0.1)
+    assert len(patches()) == before == 2
+
+
+def test_runtime_share_failure_fails_the_step(world, monkeypatch):
+    """When Multica refuses to share (on Multica Cloud it is a paid feature), step 3 says so and Repair
+    tries again, rather than reporting done while the operator's model picker stays empty."""
+    c, mu = world["client"], world["multica"]
+    mu.runtimes.append(("agenthost-nw35", "claude"))
+    real = ah.multica
+
+    def refuse(method, path, body=None, *, token):
+        if method == "PATCH":
+            raise ValueError('multica: 403 Forbidden: {"code": "feature_locked"}')
+        return real(method, path, body, token=token)
+    monkeypatch.setattr(ah, "multica", refuse)
+    c.post("/agents", json={"name": "nw35", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    s = wait_step("nw35", "multica_agent", "failed")
+    assert "could not share its claude runtime with you" in s["detail"] and "feature_locked" in s["detail"]
+    assert [a["name"] for a in mu.agents] == ["Nw35"]  # the agent itself is made
+    monkeypatch.setattr(ah, "multica", real)
+    c.post("/agents/nw35/repair", headers=H)
+    wait_step("nw35", "multica_agent", "done")
+    assert mu.shared == {"rt-agenthost-nw35-claude": ["operator"]} and len(mu.agents) == 1
 
 
 def test_one_repair_finishes_the_reported_403_state(world, monkeypatch):

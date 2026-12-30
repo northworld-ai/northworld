@@ -30,9 +30,10 @@ Everything an auditor needs is in this file, images/ and .env:
     container and credentials, its Forgejo user in a team (FORGEJO_TEAM), and a
     Multica agent on the runtime its container registers (MULTICA_WORKSPACE),
     created with the agent's own runtime-account token, since that account owns
-    the runtime and keeps it private. Each step is checked and redone on every
-    start, on `POST /agents/{name}/repair` and when AgentHost starts, so a partial
-    setup repairs itself.
+    the runtime and keeps it private (shared only with MULTICA_TOKEN's user, so
+    the operator's model picker can list its models). Each step is checked and
+    redone on every start, on `POST /agents/{name}/repair` and when AgentHost
+    starts, so a partial setup repairs itself.
 """
 import base64
 import hashlib
@@ -849,7 +850,8 @@ def multica_agent(n: str) -> str:
     registered with: that account owns the runtimes, which stay private, so only it may put an agent on
     them (Multica refuses MULTICA_TOKEN's user, 403). There is no fallback to MULTICA_TOKEN. The agent
     it creates is owned by the runtime account and public to the workspace, so the operator sees it and
-    can assign it issues, and Multica runs them as that agent on that runtime."""
+    can assign it issues, and Multica runs them as that agent on that runtime. Then it shares those
+    runtimes with the operator (share_runtimes)."""
     account = f"runtime-{n}"
     token = (state[n].get("multica") or {}).get("token")
     if not token:
@@ -882,6 +884,7 @@ def multica_agent(n: str) -> str:
                                  f"its container ({daemon}) registered: move it to one of those in Multica, or "
                                  "archive it, then Repair")
             other = x.get("model") not in (None, model)
+            share_runtimes(n, call, mine)
             return f"{x['name']} in Multica" + (f" (kept, with its own model {x['model']})" if other else "")
     rt = next((r for r in mine if r.get("provider") == provider), None)
     if rt is None:
@@ -896,7 +899,31 @@ def multica_agent(n: str) -> str:
                              f"({e}): archive or rename it in Multica, then Repair") from None
         raise
     audit("multica-agent", n)
+    share_runtimes(n, call, mine)
     return f"{multica_name(n)} in Multica (created: {provider}, {model})"
+
+
+def share_runtimes(n: str, call, mine: list):
+    """Step 3, last: share the runtimes its container registered with the operator, MULTICA_TOKEN's user.
+
+    Multica's agent page lists a runtime's models, and lets you change the agent's runtime, only for a
+    user who may use that runtime. These are private to runtime-<n>, so without this the operator
+    sees "No models available" in the model picker of every agent AgentHost made. They stay private:
+    shared with that one user, never public, which would let every member, the other agents' runtime
+    accounts included, use them. Only the runtime's owner may share it, so this is done as runtime-<n>,
+    with `call`; MULTICA_TOKEN is used only to ask Multica who the operator is. Anyone it is already
+    shared with is kept."""
+    operator = multica_req("GET", "/api/me", token=MULTICA_TOKEN)["id"]
+    for rt in mine:
+        shared = rt.get("shared_with") or []
+        if rt.get("visibility") == "public" or operator in shared:
+            continue
+        try:
+            call("PATCH", f"/api/runtimes/{urllib.parse.quote(rt['id'])}", {"shared_with": [*shared, operator]})
+        except ValueError as e:
+            raise ValueError(f"could not share its {rt.get('provider')} runtime with you, so Multica shows you "
+                             f"no models for it ({e}): Repair tries again") from None
+        audit("multica-share", n)
 
 
 def finish_multica(n: str):
