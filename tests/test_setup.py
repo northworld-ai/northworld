@@ -30,6 +30,7 @@ try:
 except docker.errors.DockerException:  # no Docker daemon here: nothing below talks to it
     with mock.patch.object(docker, "from_env", lambda: mock.MagicMock()):
         from agenthost import app as ah
+from agenthost import web  # noqa: E402
 
 H = {"Authorization": "Bearer " + "t" * 32}
 
@@ -611,6 +612,16 @@ def test_ui_look():
     assert css.headers["content-type"].startswith("text/css") and "--nw-bg" in css.text
     icon = ui.get("/ui/favicon.svg")
     assert icon.headers["content-type"] == "image/svg+xml" and icon.text.startswith("<svg")
+    # The type is self-hosted (no CDN, no network), signed out too, and only the files it names.
+    assert "font-src 'self'" in csp
+    for name in web.FONTS:
+        assert f"fonts/{name}" in css.text
+        font = ui.get(f"/ui/fonts/{name}")
+        assert font.status_code == 200 and font.headers["content-type"] == "font/woff2", name
+        assert font.content[:4] == b"wOF2" and font.headers["cache-control"] == "max-age=86400", name
+    for other in ("OFL.txt", "..%2Fstyle.css", "..%2F..%2Fweb.py"):  # nothing else in or near ui/
+        assert ui.get(f"/ui/fonts/{other}", follow_redirects=False).status_code in (303, 404), other
+    assert ui.get("/ui/fonts/OFL.txt", headers=H).status_code == 404
 
 
 # --- SSH key: part of step 1, registered by AgentHost with Forgejo's admin API (PRAX-62) -----------
