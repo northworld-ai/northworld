@@ -79,9 +79,10 @@ Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and 
 | `just ps` | `docker compose ps -a` | what's running |
 | `just logs rookery` | `docker compose logs -f rookery` | a service's logs (an agent's: `docker logs agenthost-richard`) |
 | `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | everything at its latest version |
-| `just down` | `docker compose down` | stop the services. Agents keep running; stop them in the Rookery |
+| `just stop` | `stop rookery`, `docker stop` each agent, `stop` | stop Northworld: no agent keeps running. `just up` brings back the agents that ran (`just down` does the same as `just stop`) |
 | `just destroy` | | delete everything: repositories, issues, agents, secrets |
 
+- **Stopping and starting** keeps everything: `just stop` stops the Rookery, then every agent, then the other services; `just up` starts them again, with every agent that was running, in its own container with its home. An agent you **stopped in the Rookery** stays stopped, through `just stop`, `just up` and reboots, until you start it there. Stop Northworld with `just stop`, not `docker compose stop` or `down`: those don't know the agents, which keep running.
 - **Agents you remove** from `NORTHWORLD_AGENTS` aren't deleted. Delete them in the Rookery, and archive them in Multica.
 - **Changing `NORTHWORLD_DOMAIN`, `NORTHWORLD_PORT`, your user or the organisation after the first start** isn't handled for you. Forgejo has already written addresses into clone URLs, and the accounts already exist. Settle them before the first `just up`.
 - **Changing `NORTHWORLD_SSH_PORT`** is fine: `just up` (or `./install.sh`) applies it, Forgejo shows the new port in its SSH URLs, and agents need nothing. Point your own SSH clones at the new port: `git remote set-url origin ssh://git@git.northworld.internal:<port>/<owner>/<repo>.git` (Forgejo shows the exact URL). The first fetch asks you to trust the host key on the new port; it is the same Forgejo key. If your `~/.ssh/config` sets a `Port` for `git.northworld.internal`, change it too.
