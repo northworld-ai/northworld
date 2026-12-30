@@ -7,7 +7,7 @@
 #   shows a live heartbeat of what is running.
 #
 # Quick start: ./install.sh, a wizard that does the steps below for you and
-# checks each one. By hand (README.md has the details):
+# checks each one. By hand (docs/install.md has the details):
 #
 #   cp .env.example .env              # your name, email, password, model key, agents
 #   docker compose run --rm setup hosts | sudo tee -a /etc/hosts   # or a DNS record
@@ -46,7 +46,7 @@
 #                link from Forgejo's top bar back to the home page, the MLflow
 #                theme, and the Multica theme (multica/, imported in Multica)
 #
-# How it keeps the guide's rules (README.md, "How it stays safe"):
+# How it keeps the guide's rules (docs/security.md):
 #   * Nothing is reachable from any network: both ports are on 127.0.0.1.
 #   * Agents are containers the Rookery creates on the `agents` network. There
 #     they find only the agents' door (Multica and Forgejo) and wuji (models).
