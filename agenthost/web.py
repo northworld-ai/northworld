@@ -16,6 +16,7 @@ import hmac
 import time
 import urllib.parse
 from html import escape
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -27,6 +28,10 @@ from agenthost import app as ah
 ROOT = "/ui"
 COOKIE = "agenthost_session"
 SESSION_SECONDS = 8 * 3600
+ASSETS = Path(__file__).parent / "ui"  # style.css, favicon.svg: Northworld's look
+PUBLIC = ("/login", "/style.css", "/favicon.svg")  # the login page needs both, signed out
+MARK = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/>'
+        '<path d="M12 0v6M12 18v6M0 12h6M18 12h6"/></svg>')
 KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
 ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent, "repair": ah.repair_agent}
 OK = {"created": "Agent added. Its setup steps below finish on their own; this page refreshes every 10 s.",
@@ -63,11 +68,11 @@ async def guard(req: Request, call_next):
         origin = req.headers.get("origin")
         if origin and urllib.parse.urlsplit(origin).netloc != req.headers.get("host"):
             return PlainTextResponse("cross-origin request refused", 403)
-    if req.url.path.removeprefix(ROOT) not in ("/login", "/style.css") and not logged_in(req):
+    if req.url.path.removeprefix(ROOT) not in PUBLIC and not logged_in(req):
         return RedirectResponse(f"{ROOT}/login", 303)
     resp = await call_next(req)
-    resp.headers.update({"Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; "
-                                                    "frame-ancestors 'none'; base-uri 'none'",
+    resp.headers.update({"Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
+                                                    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
                          # Not no-referrer: with it, browsers send `Origin: null` on our own forms.
                          "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
                          "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
@@ -108,7 +113,9 @@ def page(title: str, body: str, req: Request | None = None, error: str | None = 
         f'<!doctype html><html><head><meta charset="utf-8"><title>{escape(title)} · AgentHost</title>'
         f'<meta name="viewport" content="width=device-width">'
         + (f'<meta http-equiv="refresh" content="10;url={ROOT}{escape(refresh)}">' if refresh else "")
-        + f'<link rel="stylesheet" href="{ROOT}/style.css"></head><body><header><b>AgentHost</b>{nav}</header><main>'
+        + f'<link rel="icon" href="{ROOT}/favicon.svg" type="image/svg+xml">'
+        f'<link rel="stylesheet" href="{ROOT}/style.css"></head><body><header>'
+        f'<a class="mark" href="{ROOT}/">{MARK}AgentHost</a>{nav}</header><main>'
         + (f'<p class="ok">{escape(ok)}</p>' if ok else "")
         + (f'<p class="err">{escape(error)}</p>' if error else "")
         + f"<h1>{escape(title)}</h1>{body}</main></body></html>", status)
@@ -203,7 +210,12 @@ def parse_kv(text: str, what: str) -> dict[str, str]:
 # --- Pages -------------------------------------------------------------------
 @ui.get("/style.css")
 def style():
-    return Response(CSS, media_type="text/css")
+    return Response((ASSETS / "style.css").read_text(), media_type="text/css")
+
+
+@ui.get("/favicon.svg")
+def favicon():
+    return Response((ASSETS / "favicon.svg").read_text(), media_type="image/svg+xml")
 
 
 @ui.get("/login")
@@ -402,25 +414,3 @@ async def rebuild(req: Request):
     except Exception as e:  # noqa: BLE001 - shown to the operator, nothing secret in a build error
         return page("Rebuild failed", "", req, problem(e), status=502)
     return go("/", "rebuild")
-
-
-CSS = """
-body{font:15px/1.45 system-ui,sans-serif;margin:0;color:#1d1d1f;background:#f6f6f4}
-header{display:flex;gap:1.5rem;align-items:center;padding:.6rem 1.5rem;background:#1d1d1f;color:#fff}
-nav{display:flex;gap:1rem;align-items:center;flex:1}nav a{color:#ddd}nav form{margin-left:auto}
-main{max-width:960px;margin:1.5rem auto;padding:0 1.5rem}h1{font-size:1.4rem}
-table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:.45rem .7rem;
-border-bottom:1px solid #e4e4e0;vertical-align:top}th{font-weight:600;color:#555}
-pre{margin:0;white-space:pre-wrap;word-break:break-all;font-size:13px}
-.card{background:#fff;padding:1.2rem;border:1px solid #e4e4e0;max-width:560px}
-label{display:block;margin-bottom:1rem;font-weight:600}small{display:block;font-weight:400;color:#666}
-input,textarea{display:block;width:100%;box-sizing:border-box;font:inherit;padding:.35rem;margin-top:.2rem}
-textarea{font-family:ui-monospace,monospace;font-size:13px}
-button,.btn{font:inherit;padding:.3rem .8rem;border:1px solid #888;background:#fff;color:#1d1d1f;
-cursor:pointer;text-decoration:none;display:inline-block;border-radius:3px}
-.danger{background:#b3261e;color:#fff;border-color:#b3261e}
-.ok{background:#e3f4e1;padding:.6rem}.err{background:#fbe4e2;padding:.6rem;margin-bottom:1rem}
-.muted{color:#666}.s{padding:.05rem .45rem;border-radius:3px;background:#ddd;font-size:13px}
-.s-running,.s-done{background:#cdeccb}.s-exited,.s-missing,.s-dead,.s-failed{background:#f6d2cf}
-.s-restarting,.s-working,.s-waiting{background:#fbe8b5}h2{font-size:1.1rem;margin-top:1.5rem}
-"""
