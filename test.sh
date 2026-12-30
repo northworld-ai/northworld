@@ -38,7 +38,10 @@ sources = {"setup.sh": "bootstrap/setup.sh", "forgejo-init.sh": "bootstrap/forge
            "front-door.Caddyfile": "doors/front-door.Caddyfile", "agent-door.Caddyfile": "doors/agent-door.Caddyfile",
            "index.html": "home/index.html", "northworld-tokens.css": "theme/northworld-tokens.css",
            "forgejo-theme.css": "theme/forgejo-theme.css", "forgejo-logo.svg": "theme/forgejo-logo.svg",
-           "forgejo-favicon.svg": "theme/forgejo-favicon.svg"}
+           "forgejo-favicon.svg": "theme/forgejo-favicon.svg",
+           **{f: f"theme/fonts/{f}" for f in ("ibm-plex-sans.woff2", "ibm-plex-mono-400.woff2",
+                                              "ibm-plex-mono-500.woff2", "ibm-plex-mono-600.woff2")}}
+fonts = [n for n in sources if n.endswith(".woff2")]
 mounted = {n: os.path.relpath(cfg.get("file", ""), os.getcwd()) for n, cfg in c["configs"].items()}
 assert mounted == sources, mounted
 read = lambda name: open(sources[name]).read()
@@ -117,8 +120,17 @@ ui = svc["forgejo"]["environment"]
 assert ui["FORGEJO__ui__DEFAULT_THEME"] == "northworld" and ui["FORGEJO__ui__THEMES"].split(",")[0] == "northworld", ui
 forgejo_files = {f["target"]: f["source"] for f in svc["forgejo"]["configs"]}
 assert forgejo_files == {f"{css}/css/theme-northworld.css": "forgejo-theme.css", f"{css}/css/northworld-tokens.css": "northworld-tokens.css",
-                         f"{css}/img/logo.svg": "forgejo-logo.svg", f"{css}/img/favicon.svg": "forgejo-favicon.svg"}, forgejo_files
-assert {f["target"]: f["source"] for f in svc["front-door"]["configs"]}["/srv/northworld/northworld-tokens.css"] == "northworld-tokens.css"
+                         f"{css}/img/logo.svg": "forgejo-logo.svg", f"{css}/img/favicon.svg": "forgejo-favicon.svg",
+                         **{f"{css}/css/fonts/{f}": f for f in fonts}}, forgejo_files
+door_files = {f["target"]: f["source"] for f in svc["front-door"]["configs"]}
+assert door_files["/srv/northworld/northworld-tokens.css"] == "northworld-tokens.css"
+# The type is served from next to the tokens (no CDN: nothing here reaches out),
+# at the address the tokens name, for both the home page and Forgejo.
+for f in fonts:
+    assert f'url("fonts/{f}")' in tokens, f"the tokens don't load {f}"
+    assert door_files[f"/srv/northworld/fonts/{f}"] == f, door_files
+    assert open(sources[f], "rb").read(4) == b"wOF2", f
+assert "fonts.googleapis" not in tokens + home + theme and "@import url(" not in tokens + home + theme
 # Those theme files make Docker create custom/ as root on a new volume, so
 # forgejo-volume makes it Forgejo's first: same image, the volume and nothing else.
 prep = svc["forgejo-volume"]
@@ -126,7 +138,7 @@ assert svc["forgejo"]["depends_on"]["forgejo-volume"]["condition"] == "service_c
 assert prep["image"] == svc["forgejo"]["image"] == svc["forgejo-init"]["image"], prep["image"]
 assert not prep.get("configs") and [(v["source"], v["target"]) for v in prep["volumes"]] == [("forgejo-data", "/var/lib/gitea")], prep
 assert "chown 1000:1000 /var/lib/gitea/custom" in " ".join(prep["entrypoint"]), prep["entrypoint"]
-print("ok: the home page and Forgejo's theme share one palette, and compose.yaml installs the theme and makes it the default")
+print("ok: the home page and Forgejo's theme share one palette and its fonts, and compose.yaml installs the theme and makes it the default")
 
 # Signing you in: the home page offers it, Forgejo trusts its header (web pages
 # only), the browser's Multica token is only multica-init's and your door's,

@@ -40,8 +40,9 @@
 #   doors/       front-door.Caddyfile (yours) and agent-door.Caddyfile (the
 #                agents'): what each door lets through
 #   home/        index.html, the home page the front door serves
-#   theme/       the Northworld look: northworld-tokens.css (the palette, shared
-#                by the home page and Forgejo's theme), the Forgejo theme and logo
+#   theme/       the Northworld look ("Cradle"): northworld-tokens.css (the design
+#                tokens, shared by the home page and Forgejo's theme), its fonts
+#                (fonts/, served next to it), the Forgejo theme and logo
 #
 # How it keeps the guide's rules (README.md, "How it stays safe"):
 #   * Nothing is reachable from any network: both ports are on 127.0.0.1.
@@ -134,6 +135,14 @@ services:
         target: /srv/northworld/index.html
       - source: northworld-tokens.css
         target: /srv/northworld/northworld-tokens.css
+      - source: ibm-plex-sans.woff2
+        target: /srv/northworld/fonts/ibm-plex-sans.woff2
+      - source: ibm-plex-mono-400.woff2
+        target: /srv/northworld/fonts/ibm-plex-mono-400.woff2
+      - source: ibm-plex-mono-500.woff2
+        target: /srv/northworld/fonts/ibm-plex-mono-500.woff2
+      - source: ibm-plex-mono-600.woff2
+        target: /srv/northworld/fonts/ibm-plex-mono-600.woff2
     volumes:
       - {type: volume, source: secrets, target: /run/northworld/caddy, read_only: true, volume: {subpath: caddy}}
       # Your browser's own Multica token (multica-init mints it), read per request.
@@ -213,8 +222,9 @@ services:
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION_API: "false"
       FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: "false"
       FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: "*"
-      # The Northworld look (theme/): Forgejo's own dark theme, repainted. It is
-      # the default for new accounts; the others stay in your appearance settings.
+      # The Northworld look (theme/): Forgejo's own dark theme, mapped onto
+      # Northworld's tokens, with their fonts next to them. It is the default for
+      # new accounts; the others stay in your appearance settings.
       FORGEJO__ui__DEFAULT_THEME: northworld
       FORGEJO__ui__THEMES: northworld,forgejo-auto,forgejo-light,forgejo-dark
     configs:
@@ -222,6 +232,14 @@ services:
         target: /var/lib/gitea/custom/public/assets/css/theme-northworld.css
       - source: northworld-tokens.css
         target: /var/lib/gitea/custom/public/assets/css/northworld-tokens.css
+      - source: ibm-plex-sans.woff2
+        target: /var/lib/gitea/custom/public/assets/css/fonts/ibm-plex-sans.woff2
+      - source: ibm-plex-mono-400.woff2
+        target: /var/lib/gitea/custom/public/assets/css/fonts/ibm-plex-mono-400.woff2
+      - source: ibm-plex-mono-500.woff2
+        target: /var/lib/gitea/custom/public/assets/css/fonts/ibm-plex-mono-500.woff2
+      - source: ibm-plex-mono-600.woff2
+        target: /var/lib/gitea/custom/public/assets/css/fonts/ibm-plex-mono-600.woff2
       - source: forgejo-logo.svg
         target: /var/lib/gitea/custom/public/assets/img/logo.svg
       - source: forgejo-favicon.svg
@@ -514,6 +532,14 @@ configs:
     file: ./home/index.html
   northworld-tokens.css:
     file: ./theme/northworld-tokens.css
+  ibm-plex-sans.woff2:
+    file: ./theme/fonts/ibm-plex-sans.woff2
+  ibm-plex-mono-400.woff2:
+    file: ./theme/fonts/ibm-plex-mono-400.woff2
+  ibm-plex-mono-500.woff2:
+    file: ./theme/fonts/ibm-plex-mono-500.woff2
+  ibm-plex-mono-600.woff2:
+    file: ./theme/fonts/ibm-plex-mono-600.woff2
   forgejo-theme.css:
     file: ./theme/forgejo-theme.css
   forgejo-logo.svg:
