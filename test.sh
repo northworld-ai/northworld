@@ -26,7 +26,6 @@ printf 'NORTHWORLD_PORT=8080\nNORTHWORLD_SSH_PORT=2223\nNORTHWORLD_DOMAIN=nw.exa
 docker compose --env-file "$tmp/empty.env" config -q
 docker compose --env-file .env.example config -q
 docker compose --env-file "$tmp/empty.env" config --format json > "$tmp/config.json"
-docker compose --env-file .env.example config --format json > "$tmp/config-example.json"
 docker compose --env-file "$tmp/custom.env" config --format json > "$tmp/config-custom.json"
 echo "ok: compose.yaml parses with no settings, and with .env.example"
 
@@ -231,17 +230,15 @@ assert svc["rookery"]["environment"]["FORGEJO_SSH_PORT"] == "2222"
 assert svc["setup"]["environment"]["NW_SSH_PORT"] == "2222"
 print("ok: git over SSH is Forgejo's own port on 127.0.0.1; the front door is web only; the agents' door serves SSH")
 
-# Your GitHub repositories and Multica's issue prefix: forgejo-init copies the
-# repositories, multica-init lists their copies in the workspace and sets the
-# prefix. Unset, an existing workspace keeps its prefix; .env.example says NW.
+# NORTHWORLD_REPOS: forgejo-init copies them, multica-init lists them in the
+# workspace, and the Rookery points agents' pushes at the copies. The issue prefix
+# is NW unless set.
 fi_env, mi_env = svc["forgejo-init"]["environment"], svc["multica-init"]["environment"]
-assert fi_env["NW_REPOS"] == mi_env["NW_REPOS"] == "", (fi_env, mi_env)
-assert mi_env["NW_ISSUE_PREFIX"] == "" and mi_env["NW_ORG"] == "northworld", mi_env
+assert fi_env["NW_REPOS"] == mi_env["NW_REPOS"] == env["AGENTHOST_UPSTREAMS"] == "", (fi_env, mi_env)
+assert mi_env["NW_ISSUE_PREFIX"] == "NW" and mi_env["NW_ORG"] == "northworld", mi_env
 assert mi_env["NW_GIT_URL"] == "http://git.northworld.internal/", mi_env
-ex = json.load(open(os.path.join(d, "config-example.json")))["services"]
-assert ex["multica-init"]["environment"]["NW_ISSUE_PREFIX"] == "NW", ex["multica-init"]["environment"]
 assert nets["multica-init"] == {"multica"}, "multica-init only lists the repositories: it never calls Forgejo"
-print("ok: forgejo-init and multica-init get NORTHWORLD_REPOS; multica-init the issue prefix (NW in .env.example)")
+print("ok: forgejo-init, multica-init and the Rookery get NORTHWORLD_REPOS; multica-init the issue prefix (NW)")
 
 cc = json.load(open(os.path.join(d, "config-custom.json")))["services"]
 p = cc["front-door"]["ports"][0]
@@ -278,9 +275,9 @@ fi
 case $out in *"lowercase letters"*) ;; *) echo "FAIL: agents-init, bad name: $out"; exit 1 ;; esac
 echo "ok: agents-init runs on its own and refuses bad agent names before it calls anything"
 
-# multica-init against a stand-in Multica: a new workspace gets NW, an existing one
-# keeps its prefix unless NORTHWORLD_ISSUE_PREFIX names one, and the workspace's
-# repository list gets each GitHub repository's Forgejo copy once, next to yours.
+# multica-init against a stand-in Multica: the workspace is created as NW, follows
+# NORTHWORLD_ISSUE_PREFIX, and its repository list gets each URL in
+# NORTHWORLD_REPOS once (saying where its Forgejo copy is), next to yours.
 mkdir -p "$tmp/mi/multica-token" "$tmp/mi/multica-browser"
 cat > "$tmp/mi/multica.py" <<'EOF'
 import json, sys
@@ -336,7 +333,7 @@ mi() { MULTICA_API=http://127.0.0.1:18490 NW_ADMIN_EMAIL=owner@northworld.intern
          NW_GIT_URL=http://git.northworld.internal/ NW_MULTICA_TOKEN_FILE="$tmp/mi/multica-token/multica.env" \
          NW_MULTICA_BROWSER_TOKEN_FILE="$tmp/mi/multica-browser/token" "$@" python3 -I bootstrap/multica-init.py; }
 echo 123456 > "$tmp/mi/multica-token/signin-code"
-mi env NW_REPOS='northworld-ai/wuji, https://github.com/northworld-ai/rookery.git,not a repo' > "$tmp/mi/1.out" ||
+mi env NW_REPOS='https://github.com/northworld-ai/wuji.git, git://code.example/x/rookery/,not a repo' > "$tmp/mi/1.out" ||
   { cat "$tmp/mi/1.out"; echo "FAIL: multica-init, a first start"; exit 1; }
 grep -q "skipped 'not a repo' in NORTHWORLD_REPOS" "$tmp/mi/1.out"
 # You add a repository of your own in Multica; then the prefix is set in .env.
@@ -345,38 +342,35 @@ import json, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
 [ws] = s["workspaces"]
 assert ws["issue_prefix"] == "NW" and ws["slug"] == "northworld", ws
-assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/wuji.git",
-                                            "http://git.northworld.internal/northworld/rookery.git"], ws["repos"]
-assert ws["repos"][0]["description"] == "wuji, imported from https://github.com/northworld-ai/wuji", ws["repos"]
+assert [r["url"] for r in ws["repos"]] == ["https://github.com/northworld-ai/wuji.git", "git://code.example/x/rookery/"], ws["repos"]
+assert ws["repos"][1]["description"] == ("Read-only original: push to its copy in Forgejo, "
+                                         "http://git.northworld.internal/northworld/rookery, and open pull requests there"), ws["repos"]
 assert s["patches"] == [{"repos": ws["repos"]}], s["patches"]
 req = urllib.request.Request("http://127.0.0.1:18490/api/workspaces/w1", method="PATCH",
                              data=json.dumps({"repos": ws["repos"] + [{"url": "https://example.com/mine.git"}]}).encode(),
                              headers={"Content-Type": "application/json"})
 urllib.request.urlopen(req)
 EOF
-mi env NW_REPOS='northworld-ai/wuji,northworld-ai/rookery' > "$tmp/mi/2.out" || { cat "$tmp/mi/2.out"; exit 1; }
-mi env NW_REPOS='northworld-ai/wuji,northworld-ai/praxis' NW_ISSUE_PREFIX=xy > "$tmp/mi/3.out" || { cat "$tmp/mi/3.out"; exit 1; }
-grep -q "issue prefix is now XY (was NW)" "$tmp/mi/3.out"
-mi env NW_ISSUE_PREFIX='TOO-LONG-PREFIX' > "$tmp/mi/4.out" || { cat "$tmp/mi/4.out"; exit 1; }
-grep -q "couldn't use NORTHWORLD_ISSUE_PREFIX 'TOO-LONG-PREFIX'" "$tmp/mi/4.out"
+mi env NW_REPOS='https://github.com/northworld-ai/wuji.git' > "$tmp/mi/2.out" || { cat "$tmp/mi/2.out"; exit 1; }
+mi env NW_REPOS='https://github.com/northworld-ai/wuji.git,https://github.com/x/praxis' NW_ISSUE_PREFIX=xy > "$tmp/mi/3.out" ||
+  { cat "$tmp/mi/3.out"; exit 1; }
+grep -q "issue prefix is now XY" "$tmp/mi/3.out"
 python3 - <<'EOF'
 import json, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
 [ws] = s["workspaces"]
 assert ws["issue_prefix"] == "XY", ws
-assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/wuji.git",
-                                            "http://git.northworld.internal/northworld/rookery.git",
-                                            "https://example.com/mine.git",
-                                            "http://git.northworld.internal/northworld/praxis.git"], ws["repos"]
+assert [r["url"] for r in ws["repos"]] == ["https://github.com/northworld-ai/wuji.git", "git://code.example/x/rookery/",
+                                            "https://example.com/mine.git", "https://github.com/x/praxis"], ws["repos"]
 # The first start, your own edit, then only the third run changes anything: nothing is
-# re-sent when the workspace already matches, and an invalid prefix changes nothing.
+# re-sent when the workspace already matches, and nothing is ever taken out.
 assert len(s["patches"]) == 3 and s["patches"][2]["issue_prefix"] == "XY", s["patches"]
 EOF
 kill "$mpid" 2>/dev/null || true
-echo "ok: multica-init creates the workspace as NW, sets NORTHWORLD_ISSUE_PREFIX when given, and lists each repository's Forgejo copy once, keeping yours"
+echo "ok: multica-init creates the workspace as NW, follows NORTHWORLD_ISSUE_PREFIX, and lists each repository once, keeping yours"
 
 # forgejo-init's import of NORTHWORLD_REPOS, against a stand-in Forgejo (the import
-# itself needs GitHub): each repository missing from the organisation is migrated
+# itself needs the repository's host): each one missing from the organisation is migrated
 # once, as a private copy (not a mirror); one that fails is reported, and the
 # rest of setup carries on.
 mkdir -p "$tmp/fi/run/forgejo" "$tmp/fi/run/forgejo-token" "$tmp/fi/run/forgejo-team" "$tmp/fi/bin"
@@ -421,15 +415,16 @@ trap "kill $fspid 2>/dev/null; rm -rf '$tmp'" EXIT
 for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:18491/api/v1/version 2>/dev/null && break; sleep 0.1; done
 finit() { PATH="$tmp/fi/bin:$PATH" NW_RUN_DIR=$tmp/fi/run NW_FORGEJO_API=http://127.0.0.1:18491/api/v1 NW_USER=owner \
          NW_EMAIL=owner@northworld.internal NW_ORG=northworld \
-         NW_REPOS=' northworld-ai/wuji,https://github.com/someone/private-one.git , github.com/x/starter,bad*' \
+         NW_REPOS=' https://github.com/northworld-ai/wuji.git,https://code.example/someone/private-one , https://h/x/starter,owner/name,bad*' \
          bash bootstrap/forgejo-init.sh > "$tmp/fi/$1.out" 2>&1 || { cat "$tmp/fi/$1.out"; echo "FAIL: forgejo-init, run $1"; exit 1; }; }
 finit 1
-grep -q "imported https://github.com/northworld-ai/wuji into northworld/wuji" "$tmp/fi/1.out"
-grep -q "couldn't import https://github.com/someone/private-one into northworld/private-one (HTTP 422: .*Authentication failed" "$tmp/fi/1.out"
+grep -q "imported https://github.com/northworld-ai/wuji.git into northworld/wuji" "$tmp/fi/1.out"
+grep -q "couldn't import https://code.example/someone/private-one into northworld/private-one (HTTP 422: .*Authentication failed" "$tmp/fi/1.out"
 grep -q "skipped 'bad\*' in NORTHWORLD_REPOS" "$tmp/fi/1.out"
+grep -q "skipped 'owner/name' in NORTHWORLD_REPOS: not a git URL" "$tmp/fi/1.out"
 finit 2
 grep -q "imported" "$tmp/fi/2.out" && { cat "$tmp/fi/2.out"; echo "FAIL: forgejo-init imported a repository again"; exit 1; }
-grep -q "couldn't import https://github.com/someone/private-one" "$tmp/fi/2.out"
+grep -q "couldn't import https://code.example/someone/private-one" "$tmp/fi/2.out"
 python3 - <<'EOF'
 import json, urllib.request
 m = json.load(urllib.request.urlopen("http://127.0.0.1:18491/api/v1/migrations"))
@@ -437,10 +432,11 @@ m = json.load(urllib.request.urlopen("http://127.0.0.1:18491/api/v1/migrations")
 assert [x["repo_name"] for x in m] == ["wuji", "private-one", "private-one"], m
 assert m[0] == {"clone_addr": "https://github.com/northworld-ai/wuji.git", "repo_owner": "northworld", "repo_name": "wuji",
                 "service": "git", "mirror": False, "private": True,
-                "description": "Imported from https://github.com/northworld-ai/wuji"}, m[0]
+                "description": "Copy of https://github.com/northworld-ai/wuji.git"}, m[0]
+assert m[1]["clone_addr"] == "https://code.example/someone/private-one", m[1]
 EOF
 kill "$fspid" 2>/dev/null || true
-echo "ok: forgejo-init copies each GitHub repository in NORTHWORLD_REPOS once, privately, reports one that fails, and carries on"
+echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privately, reports one that fails, and carries on"
 
 # The wizard, end to end, against a stand-in for Docker: answers on stdin, the
 # names go to a scratch hosts file, and port 80 is taken by "another program".
@@ -472,9 +468,9 @@ case "\$*" in
   "compose logs --no-log-prefix --since "*" agents-init") echo "agents-init: richard: creating its container (Rookery)" ;;
   "compose logs --no-log-prefix --since "*" forgejo-init multica-init") [ -f started ] && [ ! -f setup-noted ] && touch setup-noted &&
     printf '%s\n' "forgejo-init: created your account, kaleb" \
-      "forgejo-init: imported https://github.com/northworld-ai/wuji into northworld/wuji" \
-      "forgejo-init: couldn't import https://github.com/northworld-ai/rookery into northworld/rookery (HTTP 422: no such repository). Is it public?" \
-      "multica-init: added http://git.northworld.internal:8080/northworld/wuji.git to the workspace's repositories" || true ;;
+      "forgejo-init: imported https://github.com/northworld-ai/wuji.git into northworld/wuji" \
+      "forgejo-init: couldn't import https://code.example/x/rookery into northworld/rookery (HTTP 422: no such repository)." \
+      "multica-init: added https://github.com/northworld-ai/wuji.git to the workspace's repositories" || true ;;
   *) echo "fake docker: unexpected: \$*" >&2; exit 1 ;;
 esac
 EOF
@@ -502,23 +498,26 @@ while True:
 # shellcheck disable=SC2064
 trap "kill $ssh_pid 2>/dev/null; rm -rf '$tmp'" EXIT
 # username (reserved, then fine), email, password twice, Claude login, no Ollama
-# key, agents, issue prefix (too long, then lowercase), GitHub repositories (not
-# one, then a URL and a name), domain, web port (80 is taken: the offered 8080),
+# key, agents, issue prefix (too long, then lowercase), repositories (not a URL,
+# two with one name, then two), domain, web port (80 is taken: the offered 8080),
 # SSH port (2222 is taken, 2223 is offered; the web port is refused, then
 # $ssh_port), save, add the names.
 printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse $b#1' \
   sk-ant-oat01-test '' 'Richard, gilfoyle=opencode' ELEVENCHARS ab 'not a repo' \
-  'https://github.com/northworld-ai/wuji.git, northworld-ai/rookery' '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
+  'https://github.com/a/wuji,https://code.example/b/wuji.git' 'https://github.com/northworld-ai/wuji.git, https://code.example/x/rookery' \
+  '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
 grep -q "1 to 10 letters or digits" "$tmp/wizard.out"
-grep -q "'notarepo' isn't a GitHub repository" "$tmp/wizard.out"
+grep -q "'notarepo' isn't a git URL" "$tmp/wizard.out"
+grep -q "two repositories would be northworld/wuji" "$tmp/wizard.out"
 grep -q "issues AB-1, AB-2" "$tmp/wizard.out"
 grep -q "^NORTHWORLD_ISSUE_PREFIX=AB$" "$tmp/wizard/.env"
-grep -q "^NORTHWORLD_REPOS=northworld-ai/wuji,northworld-ai/rookery$" "$tmp/wizard/.env"
-grep -q "✓ imported https://github.com/northworld-ai/wuji into northworld/wuji" "$tmp/wizard.out"
-grep -q "! couldn't import https://github.com/northworld-ai/rookery" "$tmp/wizard.out"
-grep -q "✓ added http://git.northworld.internal:8080/northworld/wuji.git" "$tmp/wizard.out"
+grep -q "^NORTHWORLD_REPOS=https://github.com/northworld-ai/wuji.git,https://code.example/x/rookery$" "$tmp/wizard/.env"
+grep -q "✓ imported https://github.com/northworld-ai/wuji.git into northworld/wuji" "$tmp/wizard.out"
+grep -q "! couldn't import https://code.example/x/rookery" "$tmp/wizard.out"
+grep -q "✓ added https://github.com/northworld-ai/wuji.git to the workspace" "$tmp/wizard.out"
+grep -q "^       http://git.northworld.internal:8080/northworld/wuji$" "$tmp/wizard.out"
 grep -q "created your account" "$tmp/wizard.out" && { echo "FAIL: the wizard repeated a routine setup line"; exit 1; }
 grep -q "^       http://git.northworld.internal:8080/northworld/rookery$" "$tmp/wizard.out"
 grep -q "another program already uses port 2222 (the git SSH port)" "$tmp/wizard.out"
@@ -544,7 +543,8 @@ assert s["rookery"]["environment"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-t
 assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard=claude:claude-sonnet-5-5,gilfoyle=opencode:wuji/glm-5.3"
 assert s["agents-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["multica-init"]["environment"]["NW_ISSUE_PREFIX"] == "AB"
-assert s["multica-init"]["environment"]["NW_REPOS"] == s["forgejo-init"]["environment"]["NW_REPOS"] == "northworld-ai/wuji,northworld-ai/rookery"
+assert (s["multica-init"]["environment"]["NW_REPOS"] == s["forgejo-init"]["environment"]["NW_REPOS"]
+        == s["rookery"]["environment"]["AGENTHOST_UPSTREAMS"] == "https://github.com/northworld-ai/wuji.git,https://code.example/x/rookery")
 assert s["multica-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["front-door"]["ports"][0]["published"] == "8080"
 assert s["forgejo"]["ports"][0]["published"] == "18522"
@@ -807,12 +807,12 @@ assert "reveiw" in get("/raw/README.md"), get("/raw/README.md")
 assert (rule["rule_name"], rule["enable_push"], rule["merge_whitelist_usernames"], rule["required_approvals"]) == ("main", False, ["owner"], 1), rule
 EOF
   echo "ok: against a real Forgejo, forgejo-init creates the starter repository: private, a typo in its README, main protected"
-  # NW_TEST_GITHUB=1: import a real public repository from GitHub (needs the internet).
+  # NW_TEST_GITHUB=1: import a real public repository, from GitHub (needs the internet).
   if [ "${NW_TEST_GITHUB:-0}" = 1 ]; then
-    NW_REPOS=northworld-ai/wuji init
-    grep -q "imported https://github.com/northworld-ai/wuji into northworld/wuji" "$f/init.log" ||
+    NW_REPOS=https://github.com/northworld-ai/wuji.git init
+    grep -q "imported https://github.com/northworld-ai/wuji.git into northworld/wuji" "$f/init.log" ||
       { cat "$f/init.log"; echo "FAIL: forgejo-init didn't import northworld-ai/wuji"; exit 1; }
-    NW_REPOS=northworld-ai/wuji init
+    NW_REPOS=https://github.com/northworld-ai/wuji.git init
     if grep -q imported "$f/init.log"; then cat "$f/init.log"; echo "FAIL: forgejo-init imported wuji again"; exit 1; fi
     python3 - <<'EOF'
 import base64, json, urllib.request
@@ -820,7 +820,7 @@ req = urllib.request.Request("http://127.0.0.1:18480/api/v1/repos/northworld/wuj
                              headers={"Authorization": "Basic " + base64.b64encode(b"owner:correct-horse").decode()})
 r = json.load(urllib.request.urlopen(req, timeout=10))
 assert r["private"] and not r["mirror"] and not r["empty"], r
-assert r["description"] == "Imported from https://github.com/northworld-ai/wuji", r["description"]
+assert r["description"] == "Copy of https://github.com/northworld-ai/wuji.git", r["description"]
 EOF
     echo "ok: against a real Forgejo, forgejo-init imports a public GitHub repository once: private, not a mirror"
   else

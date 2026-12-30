@@ -76,7 +76,8 @@ x-names:
   you: &you ${NORTHWORLD_USER:-owner}
   email: &email ${NORTHWORLD_EMAIL:-owner@northworld.internal}
   org: &org ${NORTHWORLD_ORG:-northworld}
-  # Public GitHub repositories copied into the organisation: forgejo-init, multica-init.
+  # Git URLs of repositories to copy into the organisation (forgejo-init), list in
+  # Multica (multica-init), and point agents' pushes at the copies of (the Rookery).
   repos: &repos ${NORTHWORLD_REPOS:-}
 
 # Run the image's own command after loading this service's secrets.
@@ -280,7 +281,7 @@ services:
       NW_USER: *you
       NW_EMAIL: *email
       NW_ORG: *org
-      # Public GitHub repositories to copy into the organisation (once each).
+      # Repositories to copy into the organisation (once each).
       NW_REPOS: *repos
     configs:
       - source: forgejo-init.sh
@@ -360,10 +361,9 @@ services:
       NW_ADMIN_EMAIL: *email
       NW_WORKSPACE_NAME: Northworld
       NW_WORKSPACE_SLUG: northworld
-      # Issues are <prefix>-1, <prefix>-2, ...; set on every start. Unset: NW for a
-      # new workspace, and an existing one keeps its own.
-      NW_ISSUE_PREFIX: ${NORTHWORLD_ISSUE_PREFIX:-}
-      # The workspace's repository list gets each one's Forgejo copy (forgejo-init).
+      # Issues are <prefix>-1, <prefix>-2, ...; set on every start.
+      NW_ISSUE_PREFIX: ${NORTHWORLD_ISSUE_PREFIX:-NW}
+      # The workspace's repository list gets each one, with where its copy is.
       NW_REPOS: *repos
       NW_ORG: *org
       NW_GIT_URL: *git-url
@@ -469,6 +469,9 @@ services:
       # the assignable Multica agent, in this workspace, with the harness and
       # model it was added with. Repair redoes any step that is missing.
       FORGEJO_TEAM: ${NORTHWORLD_ORG:-northworld}/agents
+      # An agent's clone of one of these fetches from it, read-only, and pushes to
+      # its copy in the organisation (forgejo-init makes the copies).
+      AGENTHOST_UPSTREAMS: *repos
       MULTICA_WORKSPACE: northworld
       WUJI_URL: http://wuji:8080
       # Whose containers the heartbeat reports on the home page: this compose project.

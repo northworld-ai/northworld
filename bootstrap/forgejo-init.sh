@@ -7,7 +7,7 @@
 #     can write to every repository in it, and nothing else,
 #   * the Rookery has an admin token (to create one Forgejo user per agent),
 #   * the Rookery has a second token, to add those users to the team,
-#   * each public GitHub repository in NORTHWORLD_REPOS has a copy in the organisation.
+#   * each repository in NORTHWORLD_REPOS has a copy in the organisation.
 set -euo pipefail
 run=${NW_RUN_DIR:-/run/northworld}
 # shellcheck source=/dev/null
@@ -89,44 +89,35 @@ mint "$run/forgejo-token/forgejo.env" FORGEJO_ADMIN_TOKEN write:admin,read:user
 # The Rookery: add agent users to the agents team (Add agent, step 2).
 mint "$run/forgejo-team/forgejo.env" FORGEJO_TEAM_TOKEN write:organization,read:user
 
-# --- your GitHub repositories (NORTHWORLD_REPOS) -------------------------------------
-# Each public GitHub repository listed is copied into the organisation once, as an
-# ordinary private repository the agents can push branches to (not a mirror, which
-# would be read-only). One that exists already is left alone, so later changes on
-# GitHub are not pulled in. A failed import is reported here and tried again on
-# the next start; it doesn't stop the rest of Northworld. Last, so that the tokens
-# are in place even while a big repository is still being copied.
-# repo_spec ENTRY: "owner name" for owner/name, github.com/owner/name or
-# https://github.com/owner/name(.git); nothing for anything else.
-repo_spec() {
-  local s=${1%/}
-  s=${s#https://}; s=${s#http://}; s=${s#github.com/}; s=${s%.git}
-  [[ $s =~ ^([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+)$ ]] || return 1
-  [[ ${BASH_REMATCH[2]} != . && ${BASH_REMATCH[2]} != .. ]] || return 1
-  printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-}
-IFS=, read -ra entries <<< "${NW_REPOS:-}"
-for entry in "${entries[@]}"; do
-  entry=${entry//[[:space:]]/}
-  [ -n "$entry" ] || continue
-  if ! read -r owner name < <(repo_spec "$entry"); then
-    log "skipped '$entry' in NORTHWORLD_REPOS: not a GitHub repository (owner/name)"
+# --- repositories from elsewhere (NORTHWORLD_REPOS) ----------------------------------
+# Each git URL listed is copied into the organisation once, under its own name (the
+# URL's last part, without .git), as a private repository the agents push to. The
+# agents' clones fetch from the original, read-only (the Rookery points their pushes
+# here), so the copy is never updated from it. A failed import is reported and tried
+# again on the next start; it doesn't stop the rest of Northworld. Last, so that the
+# tokens are in place even while a big repository is still being copied.
+IFS=, read -ra urls <<< "${NW_REPOS:-}"
+for url in ${urls[@]+"${urls[@]}"}; do
+  url=${url//[[:space:]]/}
+  [ -n "$url" ] || continue
+  name=${url%/}; name=${name##*/}; name=${name%.git}
+  if ! [[ $url =~ ^(https?|git)://[A-Za-z0-9.:@_~%+-]+/[A-Za-z0-9._~%+/:@-]+$ && $name =~ ^[A-Za-z0-9._-]+$ ]]; then
+    log "skipped '$url' in NORTHWORLD_REPOS: not a git URL (https://host/path/name.git)"
     continue
   fi
   if curl -fsS -o /dev/null "${as_you[@]}" "$api/repos/$org/$name" 2>/dev/null; then
     continue
   fi
-  from="https://github.com/$owner/$name"
-  # Forgejo clones it (it can take a while for a big repository) and answers when done.
+  # Forgejo clones it (a while, for a big repository) and answers when done.
   reply=$(mktemp)
   status=$(curl -sS --max-time 1800 -o "$reply" -w '%{http_code}' "${as_you[@]}" "$api/repos/migrate" \
-    -d "{\"clone_addr\": \"$from.git\", \"repo_owner\": \"$org\", \"repo_name\": \"$name\", \"service\": \"git\",
-         \"mirror\": false, \"private\": true, \"description\": \"Imported from $from\"}") || status=none
+    -d "{\"clone_addr\": \"$url\", \"repo_owner\": \"$org\", \"repo_name\": \"$name\", \"service\": \"git\",
+         \"mirror\": false, \"private\": true, \"description\": \"Copy of $url\"}") || status=none
   if [ "$status" = 201 ]; then
-    log "imported $from into $org/$name"
+    log "imported $url into $org/$name"
   else
-    log "couldn't import $from into $org/$name (HTTP $status: $(head -c 300 "$reply" | tr '\n' ' '))." \
-        "Is it public, and can this machine reach GitHub? The next start (just up) tries again"
+    log "couldn't import $url into $org/$name (HTTP $status: $(head -c 300 "$reply" | tr '\n' ' '))." \
+        "Can Forgejo reach it without a password? The next start (just up) tries again"
   fi
   rm -f "$reply"
 done

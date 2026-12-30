@@ -10,7 +10,12 @@
    ```
    Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
 
-   **From GitHub:** list public repositories in `NORTHWORLD_REPOS` (the wizard asks for them), as `owner/name` or `https://github.com/owner/name`, comma-separated. On each start, `forgejo-init` copies any that aren't in the organisation yet, as private repositories of the same name, and `multica-init` adds each copy's URL to the Multica workspace's repositories, where agents find it. Each copy is an ordinary repository, not a mirror, so agents can push branches to it. It's made once: later changes on GitHub aren't pulled in, and taking a repository out of the list deletes nothing. A repository that can't be imported (a typo, or a private one) is reported in `just logs forgejo-init` and by the wizard, and the next start tries again; it doesn't stop the rest of Northworld.
+   **From elsewhere:** list git URLs in `NORTHWORLD_REPOS` (the wizard asks for them), comma-separated, e.g. `https://github.com/northworld-ai/wuji.git`. Any host works if Forgejo can clone from it without a password. On each start:
+   - `forgejo-init` copies each one the organisation doesn't have yet, as a private repository named after the URL's last part (`wuji`). The copy is where agents push branches and open pull requests.
+   - `multica-init` adds the original URL to the Multica workspace's repositories, so agents check it out from there.
+   - The Rookery sets up every agent's git so that a clone of the original fetches from the original, read-only (the agent has no credentials for it), and pushes to the copy. `git pull` brings in the original's latest changes; `git push` goes to Forgejo.
+
+   The copy itself is made once and never updated from the original: commits reach it through the agents' pushes and your merges. Taking a URL out of the list deletes nothing. A repository that can't be copied is reported by the wizard and in `just logs forgejo-init`, and the next start tries again; it doesn't stop the rest of Northworld.
 
    `main` is protected on `starter` only. In any other repository an agent can push straight to `main` until you protect it, so protect `main` in each repository whose history you care about (see [Security](security.md#the-three-rules-and-what-enforces-each)).
 
@@ -86,7 +91,7 @@ Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and 
 
 - **Agents you remove** from `NORTHWORLD_AGENTS` aren't deleted. Delete them in the Rookery, and archive them in Multica.
 - **Changing `NORTHWORLD_DOMAIN`, `NORTHWORLD_PORT`, your user or the organisation after the first start** isn't handled for you. Forgejo has already written addresses into clone URLs, and the accounts already exist. Settle them before the first `just up`.
-- **Changing `NORTHWORLD_ISSUE_PREFIX`** works: the next start sets it in Multica, which renames every existing issue (`NW-7` becomes `XY-7`), so links that use the old names stop working. Unset, the workspace keeps the prefix it has; a Northworld that started before this setting existed keeps the prefix Multica picked for it (`NORT`).
+- **Changing `NORTHWORLD_ISSUE_PREFIX`** works: the next start sets it in Multica, which renames every existing issue (`NW-7` becomes `XY-7`), so links that use the old names stop working.
 - **Changing `NORTHWORLD_SSH_PORT`** is fine: `just up` (or `./install.sh`) applies it, Forgejo shows the new port in its SSH URLs, and agents need nothing. Point your own SSH clones at the new port: `git remote set-url origin ssh://git@git.northworld.internal:<port>/<owner>/<repo>.git` (Forgejo shows the exact URL). The first fetch asks you to trust the host key on the new port; it is the same Forgejo key. If your `~/.ssh/config` sets a `Port` for `git.northworld.internal`, change it too.
 - **Setup runs on every start** and changes nothing that already exists. If a step fails, `just ps` shows which one, `just logs <it>` shows why, and `just up` tries again.
 

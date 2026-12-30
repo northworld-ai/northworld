@@ -204,58 +204,24 @@ valid_prefix() {
   printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | grep -Eq '^[A-Z0-9]{1,10}$' ||
     { echo "1 to 10 letters or digits, e.g. NW"; return 1; }
 }
-valid_prefix_or_keep() { [ -z "$1" ] || valid_prefix "$1"; }
 
-# Public GitHub repositories to import: comma-separated owner/name, also given as
-# github.com/owner/name or https://github.com/owner/name(.git).
-repo_slug() {
-  local s=${1%/}
-  s=${s#https://}; s=${s#http://}; s=${s#github.com/}; s=${s%.git}
-  printf '%s' "$s"
-}
-
-# normalize_repos LIST: every entry as owner/name.
-normalize_repos() {
-  local item out='' items
-  IFS=, read -ra items <<< "$(printf '%s' "$1" | tr -d '[:space:]')"
-  for item in ${items[@]+"${items[@]}"}; do
-    [ -n "$item" ] && out="$out${out:+,}$(repo_slug "$item")"
-  done
-  printf '%s' "$out"
-}
-
-# valid_repos LIST (normalized): each is owner/name, and no two share a name in Forgejo.
+# Repositories to work on: comma-separated git URLs. Each is copied into the
+# organisation under its own name (the URL's last part, without .git), so no two
+# may share one, and none may be starter.
+repo_name() { local n=${1%/}; n=${n##*/}; printf '%s' "${n%.git}"; }
 valid_repos() {
-  local item name seen=',' items
-  IFS=, read -ra items <<< "$1"
-  for item in ${items[@]+"${items[@]}"}; do
-    name=${item#*/}
-    if ! printf '%s' "$item" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$' || [ "$name" = . ] || [ "$name" = .. ]; then
-      echo "'$item' isn't a GitHub repository: use owner/name or https://github.com/owner/name"; return 1
-    fi
-    if [ "$name" = starter ]; then
-      echo "'$item': $ORG/starter is the starter task's repository; pick another"; return 1
+  local url name seen=',starter,' urls
+  IFS=, read -ra urls <<< "$1"
+  for url in ${urls[@]+"${urls[@]}"}; do
+    name=$(repo_name "$url")
+    if ! printf '%s' "$url" | grep -Eq '^(https?|git)://[A-Za-z0-9.:@_~%+-]+/[A-Za-z0-9._~%+/:@-]+$' ||
+       ! printf '%s' "$name" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+      echo "'$url' isn't a git URL, such as https://github.com/owner/name.git"; return 1
     fi
     case $seen in
-      *",$name,"*) echo "'$item': two repositories are named '$name', and $ORG can hold only one"; return 1 ;;
+      *",$name,"*) echo "'$url': two repositories would be $ORG/$name (starter is the starter task's)"; return 1 ;;
     esac
     seen="$seen$name,"
-  done
-}
-
-# check_repos LIST: warn about any GitHub doesn't show (missing, or private). Not fatal:
-# this machine may be offline now.
-check_repos() {
-  local item code items
-  command -v curl >/dev/null || return 0
-  IFS=, read -ra items <<< "$1"
-  for item in ${items[@]+"${items[@]}"}; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://github.com/$item" || true)
-    case $code in
-      200) ;;
-      404) warn "GitHub has no public repository $item (a typo, or private?): Forgejo can't import it" ;;
-      *) warn "couldn't check https://github.com/$item (no answer from GitHub); importing it is tried anyway" ;;
-    esac
   done
 }
 
@@ -529,10 +495,9 @@ start_step() {
   ok "the services are up"
 }
 
-# setup_notes SINCE: what forgejo-init and multica-init did with your GitHub
-# repositories and the issue prefix this start, and what they couldn't do (a
-# repository that didn't import, a prefix Multica refused). Neither stops
-# Northworld; the next start tries again.
+# setup_notes SINCE: what forgejo-init and multica-init did with NORTHWORLD_REPOS
+# and the issue prefix this start, and what they couldn't (a repository that
+# didn't import). Neither stops Northworld; the next start tries again.
 setup_notes() {
   local line
   docker compose logs --no-log-prefix --since "$1" forgejo-init multica-init 2>/dev/null |
@@ -691,32 +656,19 @@ settings_step() {
   done
 
   say ""
-  say "  ${B}Work${N}: how issues are numbered in Multica, and GitHub repositories to bring in."
-  # Empty in a .env from before this setting: then the workspace keeps the prefix it has.
-  def=$(setting NORTHWORLD_ISSUE_PREFIX '' | tr '[:lower:]' '[:upper:]')
-  if [ -z "$def" ] && [ "$STARTED" = 1 ]; then
-    hint "Northworld started before this setting existed, so Multica kept the prefix it picked (NORT, unless"
-    hint "you changed it there). Enter keeps that; a prefix here replaces it."
-    ask_valid prefix "Multica issue prefix (Enter: keep it)" "" valid_prefix_or_keep
-  else
-    ask_valid prefix "Multica issue prefix" "${def:-NW}" valid_prefix
-  fi
+  say "  ${B}Work${N}: how issues are numbered in Multica, and the repositories agents work on."
+  ask_valid prefix "Multica issue prefix" "$(setting NORTHWORLD_ISSUE_PREFIX NW)" valid_prefix
   prefix=$(printf '%s' "$prefix" | tr '[:lower:]' '[:upper:]')
-  if [ "$STARTED" = 1 ] && [ -n "$prefix" ] && [ "$prefix" != "$def" ]; then
-    hint "Multica renames every existing issue to $prefix-<number>; links with the old names stop working."
-  fi
-  hint "Public GitHub repositories (owner/name or their URL), comma-separated, 'none' for none. Each is copied"
-  hint "once into $ORG as a private repository the agents can work in, and listed in the Multica workspace."
+  hint "Git URLs Forgejo can clone without a password, comma-separated ('none' for none). Each is copied into"
+  hint "$ORG; agents fetch from the original, read-only, and push to the copy."
   while :; do
-    ask "GitHub repositories" "$(normalize_repos "$(setting NORTHWORLD_REPOS '')")"
-    repos=$REPLY
+    ask "Repositories" "$(setting NORTHWORLD_REPOS '')"
+    repos=$(printf '%s' "$REPLY" | tr -d '[:space:]')
     case $repos in none | NONE | None) repos='' ;; esac
-    repos=$(normalize_repos "$repos")
     why=$(valid_repos "$repos") && break
     [ "$YES" = 0 ] || die "NORTHWORLD_REPOS: $why"
     hint "$why"
   done
-  check_repos "$repos"
 
   say ""
   say "  ${B}Addresses${N}: every web page is at <service>.<domain> on one port, and git over SSH on a second"
@@ -751,8 +703,8 @@ settings_step() {
   say "    You        $user <$email>, password $pwnote"
   say "    Models     Claude Code login: $([ -n "$claude" ] && echo set || echo none); Ollama Cloud key: $([ -n "$ollama" ] && echo set || echo none)"
   say "    Agents     $(printf '%s' "${agents:-none}" | sed 's/,/, /g')"
-  say "    Multica    issues $([ -n "$prefix" ] && echo "$prefix-1, $prefix-2, ..." || echo "keep their prefix")"
-  say "    GitHub     $(printf '%s' "${repos:-none}" | sed 's/,/, /g') (copied into $ORG)"
+  say "    Multica    issues $prefix-1, $prefix-2, ..."
+  say "    Repos      $(printf '%s' "${repos:-none}" | sed 's/,/, /g')"
   say "    Northworld http://$domain$SUFFIX, git over SSH on port $ssh_port (127.0.0.1 only)"
   yesno "Save this to .env and start?" y || die "Nothing saved."
 
@@ -802,8 +754,8 @@ finish() {
     say "       http://git.$DOMAIN$SUFFIX/$ORG/starter/pulls"
   fi
   if [ -n "$REPOS" ]; then
-    say "  Your GitHub repositories are in $ORG (and in Multica's repository list):"
-    printf '%s\n' "$REPOS" | tr ',' '\n' | sed "s|.*/|       http://git.$DOMAIN$SUFFIX/$ORG/|"
+    say "  Your repositories' copies, where agents push and open pull requests:"
+    printf '%s\n' "$REPOS" | tr ',' '\n' | while read -r url; do say "       http://git.$DOMAIN$SUFFIX/$ORG/$(repo_name "$url")"; done
   fi
   say "  1. Forgejo (http://git.$DOMAIN$SUFFIX, where you are $USER_NAME): create a repository in $ORG, and push to it:"
   say "       git push http://git.$DOMAIN$SUFFIX/$ORG/<repo>.git main"

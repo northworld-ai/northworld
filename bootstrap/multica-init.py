@@ -6,11 +6,11 @@ a second one for your browser that only your front door reads (it signs
 you in to Multica; see doors/front-door.Caddyfile).
 
 On every start it also keeps the workspace in step with .env: its issue
-prefix (NORTHWORLD_ISSUE_PREFIX, so issues are NW-1, NW-2, ...), and its
-repository list, which gets the Forgejo copy of each GitHub repository in
-NORTHWORLD_REPOS (forgejo-init makes the copies). Agents find those with
-`multica repo checkout`. Repositories you add to the list in Multica are
-kept; ones you take out of NORTHWORLD_REPOS stay until you remove them there.
+prefix (NORTHWORLD_ISSUE_PREFIX: issues are NW-1, NW-2, ...), and its
+repository list, which gets each git URL in NORTHWORLD_REPOS. Agents check
+those out from the original, read-only, and push to its copy in Forgejo
+(forgejo-init makes the copies; the Rookery points the pushes there).
+Repositories you add in Multica are kept.
 
 No email is configured, so the backend logs each one-time code. This asks
 for one and then waits for it to be handed back through the secrets volume
@@ -23,7 +23,6 @@ import os
 import re
 import sys
 import time
-from functools import cache
 import urllib.error
 import urllib.request
 
@@ -35,8 +34,7 @@ OUT = os.environ.get("NW_MULTICA_TOKEN_FILE", "/run/northworld/multica-token/mul
 CODE_FILE = os.environ.get(
     "NW_SIGNIN_CODE_FILE", os.path.join(os.path.dirname(OUT), "signin-code"))
 BROWSER_OUT = os.environ.get("NW_MULTICA_BROWSER_TOKEN_FILE", "/run/northworld/multica-browser/token")
-# Empty: NW for a new workspace, and an existing workspace keeps the prefix it has.
-PREFIX = os.environ.get("NW_ISSUE_PREFIX", "").strip().upper()
+PREFIX = os.environ.get("NW_ISSUE_PREFIX", "NW").strip().upper()
 REPOS = os.environ.get("NW_REPOS", "")
 ORG = os.environ.get("NW_ORG", "northworld")
 GIT_URL = os.environ.get("NW_GIT_URL", "http://git.northworld.internal/").rstrip("/")
@@ -100,32 +98,20 @@ def works(token):
         return False
 
 
-def repo_names(text):
-    """NORTHWORLD_REPOS as (owner, name) pairs: each entry is owner/name,
-    github.com/owner/name or https://github.com/owner/name(.git). The same
-    rule as forgejo-init.sh's repo_spec; anything else is logged and skipped."""
+def repo_urls(text):
+    """NORTHWORLD_REPOS as (url, name): the same rule as forgejo-init.sh, which names
+    each copy after the URL's last part, without .git. Anything else is skipped."""
     out = []
-    for item in (i.strip() for i in text.split(",")):
-        if not item:
+    for url in (u.strip() for u in text.split(",")):
+        if not url:
             continue
-        s = re.sub(r"^https?://", "", item.rstrip("/"))
-        s = s[len("github.com/"):] if s.startswith("github.com/") else s
-        s = s[:-4] if s.endswith(".git") else s
-        m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+)", s)
-        if not m or m.group(2) in (".", ".."):
-            log(f"skipped '{item}' in NORTHWORLD_REPOS: not a GitHub repository (owner/name)")
+        name = url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+        if not (re.fullmatch(r"(https?|git)://[A-Za-z0-9.:@_~%+-]+/[A-Za-z0-9._~%+/:@-]+", url)
+                and re.fullmatch(r"[A-Za-z0-9._-]+", name)):
+            log(f"skipped '{url}' in NORTHWORLD_REPOS: not a git URL (https://host/path/name.git)")
             continue
-        out.append((m.group(1), m.group(2)))
+        out.append((url, name))
     return out
-
-
-@cache
-def valid_prefix():
-    """NORTHWORLD_ISSUE_PREFIX as Multica takes it (1-10 of A-Z and 0-9), or None."""
-    if not PREFIX or re.fullmatch(r"[A-Z0-9]{1,10}", PREFIX):
-        return PREFIX or None
-    log(f"couldn't use NORTHWORLD_ISSUE_PREFIX '{PREFIX}': it must be 1-10 letters or digits")
-    return None
 
 
 def configure(token):
@@ -135,18 +121,14 @@ def configure(token):
         log(f"couldn't find workspace {WS_SLUG} to set its prefix and repositories")
         return
     change = {}
-    prefix = valid_prefix()
-    if prefix and ws.get("issue_prefix") != prefix:
-        change["issue_prefix"] = prefix
+    if ws.get("issue_prefix") != PREFIX:
+        change["issue_prefix"] = PREFIX
     repos = list(ws.get("repos") or [])
     known = {r.get("url") for r in repos if isinstance(r, dict)}
-    added = []
-    for owner, name in repo_names(REPOS):
-        url = f"{GIT_URL}/{ORG}/{name}.git"
-        if url not in known:
-            known.add(url)
-            repos.append({"url": url, "description": f"{name}, imported from https://github.com/{owner}/{name}"})
-            added.append(url)
+    added = [(url, name) for url, name in repo_urls(REPOS) if url not in known]
+    for url, name in added:
+        repos.append({"url": url, "description": f"Read-only original: push to its copy in Forgejo, "
+                                                 f"{GIT_URL}/{ORG}/{name}, and open pull requests there"})
     if added:
         change["repos"] = repos
     if not change:
@@ -157,8 +139,8 @@ def configure(token):
         log(f"couldn't update workspace {WS_SLUG}: {e}")
         return
     if "issue_prefix" in change:
-        log(f"issue prefix is now {prefix} (was {ws.get('issue_prefix') or 'unset'}): issues are {prefix}-1, {prefix}-2, ...")
-    for url in added:
+        log(f"issue prefix is now {PREFIX}: issues are {PREFIX}-1, {PREFIX}-2, ...")
+    for url, _ in added:
         log(f"added {url} to the workspace's repositories")
 
 
@@ -248,7 +230,7 @@ def workspace(jwt):
     if ws is not None:
         return ws
     log(f"creating workspace {WS_NAME} ({WS_SLUG})")
-    body = {"name": WS_NAME, "slug": WS_SLUG, "issue_prefix": valid_prefix() or "NW"}
+    body = {"name": WS_NAME, "slug": WS_SLUG, "issue_prefix": PREFIX}
     return call("POST", f"{API}/api/workspaces", body, token=jwt)
 
 
