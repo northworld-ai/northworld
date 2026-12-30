@@ -176,11 +176,6 @@
   --nw-live: 1.6s;                       /* a live indicator's pulse */
   --nw-sweep: 7s;                        /* the chrome's scan sweep */
 
-  /* Older names, kept so nothing that read them breaks. */
-  --nw-dim: var(--nw-fg-3);
-  --nw-muted: var(--nw-fg-2);
-  --nw-silver: var(--nw-gray-200);
-
   /* ------------------------------------------------------------------ patterns */
 
   /* The measuring grid under detail pages: faint, teal-tinted, 16px. */
