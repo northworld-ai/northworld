@@ -238,7 +238,7 @@ ask_valid() {
 }
 
 # keep_or_change LABEL OLD NEW: once Northworld has started, some settings are
-# fixed (README, "Day to day"). Prints the value to use.
+# fixed (docs/using.md, "Day to day"). Prints the value to use.
 keep_or_change() {
   if [ "$STARTED" = 0 ] || [ "$2" = "$3" ]; then printf '%s' "$3"; return 0; fi
   warn "Northworld already started with $1 '$2'. Changing it later isn't handled for you: Forgejo has written it into" >&2
@@ -428,7 +428,7 @@ diagnose() {
   done
   say ""
   say "  Fix the problem, then run ./install.sh again: it keeps everything already done."
-  say "  More: just ps, just logs <service>, and README.md."
+  say "  More: just ps, just logs <service>, and docs/install.md."
 }
 
 # Multica sends no email: it prints each sign-in code to multica-api's logs.
@@ -639,7 +639,7 @@ settings_step() {
   fi
   ask_valid ssh_port "Git SSH port" "$def" valid_ssh_port
   if [ "$STARTED" = 1 ] && [ "$ssh_port" != "$(setting NORTHWORLD_SSH_PORT 2222)" ]; then
-    hint "Clones that use the old port need it changed once: git remote set-url (README, \"Day to day\")."
+    hint "Clones that use the old port need it changed once: git remote set-url (docs/using.md, \"Day to day\")."
   fi
 
   SUFFIX=''; [ "$port" = 80 ] || SUFFIX=":$port"
@@ -712,7 +712,7 @@ finish() {
     say "     \"Set up\", assign it an issue in Multica. A step failed? Fix the cause and press Repair there."
   fi
   say ""
-  say "  Change a setting: ./install.sh again. Day to day: just (README.md, \"Day to day\")."
+  say "  Change a setting: ./install.sh again. Day to day: just (docs/using.md, \"Day to day\")."
   # The sign-in link signs this browser in, then lands on the home page.
   if [ "$YES" = 0 ] && [ -t 0 ] && yesno "Open http://$DOMAIN$SUFFIX now, signed in?" y; then
     open_browser "${link:-http://$DOMAIN$SUFFIX/}" || say "  Open ${link:-http://$DOMAIN$SUFFIX} in your browser."

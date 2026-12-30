@@ -1,0 +1,92 @@
+# Using Northworld
+
+## Use it
+
+0. **Sign in once** in your browser: the wizard does it for you, or see [below](#sign-in-once). After that every link on the home page opens signed in.
+   **First task:** a first start creates a private repository, `northworld/starter`, with a typo in its README and a protected `main`, and gives the first agent an issue to fix it. Its pull request appears at `http://git.northworld.internal/northworld/starter/pulls` a few minutes later. Approving and merging it exercises the board, a model, the agent's Git credentials and review, all at once.
+1. **Forgejo** (`http://git.northworld.internal`): create a repository in the **northworld** organisation and push to it:
+   ```sh
+   git push http://git.northworld.internal/northworld/myrepo.git main
+   ```
+   Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
+
+   **Over SSH** instead: add your public key in Forgejo (**Settings → SSH / GPG keys**), then copy a repository's SSH URL and use it as it is:
+   ```sh
+   git clone ssh://git@git.northworld.internal:2222/northworld/myrepo.git
+   ```
+   Your private key stays where it is, with your own `ssh`: Forgejo only checks it against the public key you added.
+2. **Multica** (`http://multica.northworld.internal`): open the **Northworld** workspace. Not signed in (another browser)? Sign in with your email. The one-time code is in the backend's logs: `just show` prints the newest one with its time (each lasts 10 minutes; ask for a fresh one on the login page, then `just show` again). Inviting someone to the workspace works the same way: their invitation link appears in `docker compose logs multica-api`. Write an issue that names the repository's URL and assign it to Richard.
+3. The agent's pull request appears in Forgejo. Review it and merge.
+
+## Add an agent
+
+In the Rookery (`http://rookery.northworld.internal`), press **Add agent**, give it a name, a harness and a model, and it does every step for you:
+
+1. **Container and credentials:** its container, its own Forgejo user (`agenthost-<name>`) and its wuji token.
+2. **Forgejo team:** that user joins the `agents` team, so it can work in every repository of the organisation.
+3. **Multica registration:** once the container has registered its runtime in Multica (a minute or two), the assignable Multica agent: same name, capitalised (`gilfoyle` → `Gilfoyle`), on the runtime of its harness, with its model.
+
+| Harness | | Default model | Needs |
+|---|---|---|---|
+| `claude` | Claude Code | `claude-sonnet-5-5` | the Claude login |
+| `opencode` | OpenCode | `wuji/glm-5.3` | |
+
+Models go by the provider's own names (`claude-opus-5-5`, `wuji/gpt-oss:20b`, …): wuji serves every model its providers offer. An agent keeps the harness and model it was added with; change the model later on the agent in Multica.
+
+The agent's page shows each step. When it says **Set up**, assign the agent an issue in Multica. If a step failed (the agent has a ⚠ in the Rookery and on the home page), the page says why: fix that, then press **Repair**. Repair checks every step again and redoes whatever is missing, such as a lost container, a user taken out of the team or a deleted Multica agent, and changes nothing that exists. The Rookery also does this for every agent whenever it starts.
+
+Adding an entry to `NORTHWORLD_AGENTS` (`name=harness:model`, comma-separated) and running `just up` does the same: `agents-init` asks the Rookery to add each agent in the list, or to repair it if it exists already.
+
+The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` lead to the same services as in your browser, and the SSH URL Forgejo shows works for agents too (with their own keys).
+
+## Addresses
+
+| | Address | Login |
+|---|---|---|
+| Home | `http://northworld.internal` | none |
+| Multica | `http://multica.northworld.internal` | signed in; else your email, and the code: `just show` |
+| Forgejo | `http://git.northworld.internal`; SSH: `ssh://git@git.northworld.internal:2222/…` | signed in; else you; SSH: your key |
+| Rookery | `http://rookery.northworld.internal` | signed in; else the Rookery token (`just show`) |
+| MLflow | `http://mlflow.northworld.internal` | signed in; else you |
+
+"Signed in" means a browser that has signed in once on the home page. The web and git SSH ports can be changed: see [Ports](install.md#ports).
+
+The home page also shows a **heartbeat**: a dot per service and per agent, plus the capacity in use, refreshing every 30 s. It comes from the Rookery (it has the Docker socket), so a missing Rookery is itself shown as a red line.
+
+## Sign in once
+
+Open the sign-in link `just show` prints (`http://northworld.internal/sign-in?key=…`; the wizard opens it for you), or press **Sign in** on the home page and give your username and password. Either way the front door gives this browser a cookie, `northworld_you`, and from then on it signs you in to Forgejo, Multica, the Rookery and MLflow on each request: no login pages, no codes. It lasts a year, per browser. **Sign out** on the home page removes it (Forgejo and Multica keep their own session for a while; sign out there too if you need to).
+
+How the front door does it, for requests that carry the cookie only:
+
+- **Forgejo:** names you in `X-WEBAUTH-USER` (Forgejo's reverse-proxy sign-in, for its web pages; the API still needs a token). For every other request both doors remove that header, so nobody else can name a user.
+- **Multica:** sends your browser's own Multica token, which `multica-init` mints next to the Rookery's one and only the front door reads.
+- **The Rookery:** sends its token (the Rookery's UI accepts the API's bearer token).
+- **MLflow:** skips the password prompt.
+
+Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and its subdomains.
+
+## Day to day
+
+| just | docker compose | |
+|---|---|---|
+| `just install` | `./install.sh` | the wizard: check, settings, names, start, Multica sign-in, agents. Again to change a setting |
+| `just up` | `docker compose up -d` | start, or apply changes to `.env` (new agents included; listed agents are repaired) |
+| `just bootstrap` | `logs`, `run --rm --no-deps setup signin-code <code>` | hand multica-init the newest sign-in code (the wizard does this for you) |
+| `just show` | `setup show`; `logs -t multica-api \| grep Verification` | addresses, your login and sign-in link, and the newest Multica code with its time |
+| `just ps` | `docker compose ps -a` | what's running |
+| `just logs rookery` | `docker compose logs -f rookery` | a service's logs (an agent's: `docker logs agenthost-richard`) |
+| `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | everything at its latest version |
+| `just down` | `docker compose down` | stop the services. Agents keep running; stop them in the Rookery |
+| `just destroy` | | delete everything: repositories, issues, agents, secrets |
+
+- **Agents you remove** from `NORTHWORLD_AGENTS` aren't deleted. Delete them in the Rookery, and archive them in Multica.
+- **Changing `NORTHWORLD_DOMAIN`, `NORTHWORLD_PORT`, your user or the organisation after the first start** isn't handled for you. Forgejo has already written addresses into clone URLs, and the accounts already exist. Settle them before the first `just up`.
+- **Changing `NORTHWORLD_SSH_PORT`** is fine: `just up` (or `./install.sh`) applies it, Forgejo shows the new port in its SSH URLs, and agents need nothing. Point your own SSH clones at the new port: `git remote set-url origin ssh://git@git.northworld.internal:<port>/<owner>/<repo>.git` (Forgejo shows the exact URL). The first fetch asks you to trust the host key on the new port; it is the same Forgejo key. If your `~/.ssh/config` sets a `Port` for `git.northworld.internal`, change it too.
+- **Setup runs on every start** and changes nothing that already exists. If a step fails, `just ps` shows which one, `just logs <it>` shows why, and `just up` tries again.
+
+## Updating
+
+```sh
+git pull && just update    # or ./install.sh, which checks the ports first
+```
