@@ -507,7 +507,9 @@ services:
 
 networks:
   # Created here so wuji and the agents' door can join it; the Rookery attaches
-  # every agent to it. `docker compose down` leaves it while agents are on it.
+  # every agent to it. `just stop` keeps it. `docker compose down` leaves it
+  # while agents run on it, and removes it once none does: the Rookery then
+  # recreates the agents it starts on the new one, their homes kept.
   agents:
     name: northworld-agents
   control:

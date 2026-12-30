@@ -18,8 +18,9 @@ button. It does every step:
      container registers, with its harness and model.
 
 For an agent that already exists this asks the Rookery to Repair it, which
-redoes any step that is missing. Then it waits until each agent is set up,
-saying how each step went.
+redoes any step that is missing (and leaves an agent you stopped in the
+Rookery stopped). Then it waits until each agent is set up, saying how each
+step went.
 
 The first agent also gets the starter task when this adds it: an issue to fix
 the typo in ORG/starter's README (forgejo-init creates that repository).
@@ -161,7 +162,10 @@ def settle(names):
                 if seen.get((name, s["step"])) != line:
                     seen[(name, s["step"])] = line
                     log(f"{name}: {STEPS.get(s['step'], s['step'])}: {line}")
-            if setup["complete"]:
+            if agent.get("stopped"):  # Repair checked it and left it stopped: nothing more happens until a Start
+                log(f"{name}: stopped in the Rookery, so left stopped. Start it there to put it back to work")
+                pending.remove(name)
+            elif setup["complete"]:
                 ready[name] = agent
                 log(f"{name}: ready. Assign {agent.get('multica_agent') or name} an issue in Multica")
                 pending.remove(name)

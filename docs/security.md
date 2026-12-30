@@ -49,6 +49,6 @@ The three rules, and what enforces each:
 - The Claude login is shared by every agent.
 - Agents can reach the internet, by design, and nothing outside the agents' network is blocked. Anything an agent holds, or can read, can leave that way. It holds its own revocable tokens (Forgejo, wuji, and its own Multica runtime account's — a plain member of this workspace, workspace-bound and expiring) and the Claude login.
 - Branch protection is on `starter` only. An agent can push straight to `main` of any other repository in the organisation.
-- `just down` stops the services, not the agents.
+- Only `just stop` stops the agents. `docker compose stop` or `down`, typed by hand, stops the services and leaves the agents running.
 
 The [field guide](field-guide.pdf) covers these, and how to choose a setup around them.

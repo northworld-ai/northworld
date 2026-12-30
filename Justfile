@@ -1,6 +1,6 @@
 # Northworld. `just` lists the recipes. `install`, `check` and `hosts` run the
-# wizard (install.sh); the rest are plain docker compose commands, so you can
-# also run them by hand.
+# wizard (install.sh); the rest are plain docker (mostly docker compose)
+# commands, so you can also run them by hand.
 
 set dotenv-load := false
 
@@ -27,7 +27,7 @@ env:
 hosts:
     ./install.sh hosts
 
-# Start Northworld, or apply changes to .env
+# Start Northworld, with every agent that was running, or apply changes to .env
 up:
     docker compose up -d
 
@@ -96,9 +96,33 @@ update:
     docker compose build --pull
     docker compose up -d
 
-# Stop the services (agents keep running; stop them in the Rookery)
-down:
-    docker compose down
+# Stop Northworld: the Rookery, then every agent, then the other services.
+# Nothing is deleted. `just up` starts the agents that were running; one you
+# stopped in the Rookery stays stopped until you start it there.
+stop:
+    #!/bin/sh
+    set -eu
+    # First the Rookery, so nothing starts an agent again meanwhile.
+    docker compose stop rookery
+    # Northworld's agents: the Rookery's containers on Northworld's agents'
+    # network (another Rookery on this Docker has its own). Stopped with
+    # `docker stop`, they stay stopped across a reboot, too.
+    agents() { docker ps --filter label=agenthost.managed=true --filter network=northworld-agents --format '{{{{.Names}}'; }
+    running=$(agents)
+    if [ -n "$running" ]; then
+        echo "Stopping the agents:" $running
+        docker stop $running > /dev/null  # one name per word
+    fi
+    docker compose stop
+    running=$(agents)
+    if [ -n "$running" ]; then
+        echo "These agents still run; stop them with docker stop:" $running >&2
+        exit 1
+    fi
+    echo "Northworld is stopped; no agent runs. Start it again with: just up"
+
+# The same as stop (it used to be `docker compose down`, which left the agents running)
+down: stop
 
 # Delete everything: every repository, issue, agent home and secret
 [confirm("This deletes all Northworld data, and every Rookery agent (agenthost-*) on this Docker. Continue?")]

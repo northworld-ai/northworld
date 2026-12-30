@@ -302,7 +302,7 @@ git push origin agent-branch   <span class="c"># your GitHub</span></pre>
         <tr><td>System installs (<code>sudo apt</code>)</td><td>kept</td><td>lost</td><td>removed</td></tr>
         <tr><td>Forgejo user and its history</td><td>kept</td><td>kept</td><td>kept</td></tr>
       </table>
-      <p class="src">Defined in: rookery <code>agenthost/app.py</code> (<code>run()</code>: restart policy <code>always</code>, one home volume per agent, the container recreated when its config changes; delete removes the volume).</p>
+      <p class="src">Defined in: rookery <code>agenthost/app.py</code> (<code>run()</code>: restart policy <code>unless-stopped</code>, one home volume per agent, the container recreated when its config changes; delete removes the volume).</p>
     </div>
     <div class="card"><h3>Why you want it</h3><p>An agent keeps its checkouts, installed packages, build output and notes between tasks. Long-running work stays cheap: no re-reading the world, no loops holding it in context.</p>
     <h3 style="margin-top:14px">Why it bites</h3><p>Anything one task installs or changes is still there for the next. A poisoned dependency doesn't go away at the end of the task.</p></div>
@@ -401,31 +401,32 @@ git push origin agent-branch   <span class="c"># your GitHub</span></pre>
 
 <!-- 18 -->
 <section class="slide">
-  <div class="kicker">Stopping · known limitation</div>
-  <h1><code style="font-size:34px">just down</code> stops the services, not the agents</h1>
+  <div class="kicker">Stopping</div>
+  <h1><code style="font-size:34px">just stop</code> stops every agent, and your stops are kept</h1>
   <div class="body cols c2">
     <div>
       <ul>
-        <li><code>just down</code> is <code>docker compose down</code>: it stops the services.</li>
-        <li>Agents are created by the Rookery, outside compose, with restart policy <code>always</code>. They keep running.</li>
-        <li>On its own startup the Rookery starts every saved agent.</li>
-        <li>So <code>just down</code> is not an emergency stop for workers that have internet access.</li>
+        <li><code>just stop</code> stops the Rookery, then every agent on Northworld's network, then the services. No agent keeps running.</li>
+        <li>Agents use restart policy <code>unless-stopped</code>: a stopped one doesn't come back on its own, not even after a reboot.</li>
+        <li><code>just up</code>: the Rookery starts the agents that were running. One you stopped in the Rookery stays stopped until you start it there.</li>
+        <li>Nothing is deleted: containers, homes and what agents installed are kept.</li>
       </ul>
-      <p class="src">Defined in: <code>Justfile</code> (<code>down</code>), rookery <code>agenthost/app.py</code> (<code>run()</code>). <code>docs/using.md</code> says the same.</p>
+      <p class="src">Defined in: <code>Justfile</code> (<code>stop</code>), rookery <code>agenthost/app.py</code> (<code>run()</code>, <code>stop_agent()</code>, <code>boot_agents()</code>). <code>docs/using.md</code> says the same.</p>
     </div>
     <div>
-<pre><span class="c"># emergency stop: every agent container</span>
-docker ps -q --filter label=agenthost.managed=true \
-  | xargs -r docker stop
+<pre><span class="c"># stop Northworld, and see that nothing runs</span>
+just stop
+docker ps --filter label=agenthost.managed=true
 
-<span class="c"># stays stopped until Docker or the Rookery</span>
-<span class="c"># restarts; delete in the Rookery to be sure.</span>
+<span class="c"># park one agent: Stop on its Rookery page.</span>
+<span class="c"># It stays stopped through just stop, just up</span>
+<span class="c"># and reboots, until you press Start.</span>
 <span class="c"># Delete = container + home + local tokens.</span>
 <span class="c"># Git, board and traces stay. `just destroy`</span>
 <span class="c"># removes all of it.</span></pre>
     </div>
   </div>
-  <div class="note"><b>↳ Known limitation:</b> a single command that stops every agent and keeps them stopped is not built yet. <b>Until it is:</b> use the command above, or stop agents one by one in the Rookery, then check <code>docker ps</code> for anything labelled <code>agenthost</code>.</div>
+  <div class="note"><b>↳ Know:</b> only <code>just stop</code> (or <code>just down</code>, the same) stops the agents. <code>docker compose stop</code> or <code>down</code>, typed by hand, stops the services and leaves the agents running.</div>
 </section>
 
 <!-- 19 -->
@@ -437,7 +438,7 @@ docker ps -q --filter label=agenthost.managed=true \
     <tr><td>1</td><td>Agents can send anything they can read to the internet</td><td>By design</td><td>Public-only material, or firewall outside</td></tr>
     <tr><td>2</td><td>The Claude login, when set, is given to every agent</td><td>By design</td><td>Dedicated subscription, or the key route</td></tr>
     <tr><td>3</td><td><code>main</code> is protected on <code>starter</code>, not elsewhere</td><td>Yours to set</td><td>Protect per repo</td></tr>
-    <tr><td>4</td><td><code>just down</code> leaves agents running</td><td>Known limitation</td><td>Stop containers by label</td></tr>
+    <tr><td>4</td><td>Only <code>just stop</code> stops the agents, not <code>docker compose</code> by hand</td><td>By design</td><td>Stop with <code>just stop</code></td></tr>
     <tr><td>5</td><td>Agents persist; one task can affect the next</td><td>By design</td><td>One agent per trust domain</td></tr>
     <tr><td>6</td><td>Northworld adds no outbound rules, so private routes depend on the host</td><td>By design</td><td>Test from inside; dedicated host</td></tr>
     <tr><td>7</td><td>Rookery has the Docker socket; <code>docker</code> access reads all secrets</td><td>By design</td><td>Dedicated daemon or rootless</td></tr>

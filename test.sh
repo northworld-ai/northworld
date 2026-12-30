@@ -369,6 +369,94 @@ grep -q "No model key" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL:
 kill "$ssh_pid" 2>/dev/null || true
 echo "ok: the install wizard checks both ports, writes .env and the hosts file, hands over the sign-in code, re-runs without changes, and refuses bad settings and missing files"
 
+# Stopping Northworld: `just stop` against a stand-in for Docker with two agents
+# running. It stops the Rookery first (so nothing starts an agent meanwhile),
+# then Northworld's agents (found on the agents' network compose.yaml names),
+# then the rest, and says so only when no agent runs. `just down` does the same.
+python3 - "$tmp/config.json" <<'EOF'
+import json, re, sys
+net = json.load(open(sys.argv[1]))["networks"]["agents"]["name"]
+just = open("Justfile").read()
+assert f"--filter network={net} " in just and "--filter label=agenthost.managed=true" in just, net
+assert re.search(r"^down: stop$", just, re.M), "just down must stop the agents too"
+EOF
+if command -v just >/dev/null; then
+  mkdir -p "$tmp/stop/bin"
+  cp Justfile "$tmp/stop/"
+  cat > "$tmp/stop/bin/docker" <<'EOF'
+#!/bin/sh
+echo "$*" >> calls
+case "$*" in
+  "compose stop rookery" | "compose stop") ;;
+  "ps --filter label=agenthost.managed=true --filter network=northworld-agents --format {{.Names}}") cat running 2>/dev/null || true ;;
+  "stop "*) shift; for n in "$@"; do grep -vx "$n" running > running.new || true; mv running.new running; echo "$n"; done ;;
+  *) echo "fake docker: unexpected: $*" >&2; exit 1 ;;
+esac
+EOF
+  chmod +x "$tmp/stop/bin/docker"
+  for recipe in stop down; do
+    printf 'agenthost-richard\nagenthost-gilfoyle\n' > "$tmp/stop/running"
+    : > "$tmp/stop/calls"
+    (cd "$tmp/stop" && PATH="$tmp/stop/bin:$PATH" just "$recipe") > "$tmp/stop.out" 2>&1 ||
+      { cat "$tmp/stop.out"; echo "FAIL: just $recipe"; exit 1; }
+    [ ! -s "$tmp/stop/running" ] || { echo "FAIL: just $recipe left agents running: $(cat "$tmp/stop/running")"; exit 1; }
+    expected='compose stop rookery
+ps --filter label=agenthost.managed=true --filter network=northworld-agents --format {{.Names}}
+stop agenthost-richard agenthost-gilfoyle
+compose stop
+ps --filter label=agenthost.managed=true --filter network=northworld-agents --format {{.Names}}'
+    [ "$(cat "$tmp/stop/calls")" = "$expected" ] || { cat "$tmp/stop/calls"; echo "FAIL: just $recipe, in that order"; exit 1; }
+    grep -q "no agent runs" "$tmp/stop.out"
+  done
+  # An agent that won't stop is reported, and `just stop` fails.
+  printf 'agenthost-stuck\n' > "$tmp/stop/running"
+  sed -i.bak 's/^  "stop "\*).*/  "stop "*) ;;/' "$tmp/stop/bin/docker"
+  if (cd "$tmp/stop" && PATH="$tmp/stop/bin:$PATH" just stop) > "$tmp/stop.out" 2>&1; then
+    echo "FAIL: just stop said Northworld is stopped with an agent running"; exit 1
+  fi
+  grep -q "still run.*agenthost-stuck" "$tmp/stop.out" || { cat "$tmp/stop.out"; echo "FAIL: no word on the agent left running"; exit 1; }
+  echo "ok: just stop (and just down) stops the Rookery, then every agent, then the services, and fails if an agent still runs"
+else
+  echo "ok: just stop finds Northworld's agents on its agents' network (just not on PATH: the recipe not run)"
+fi
+
+# Bringing it back: agents-init repairs every listed agent, and doesn't wait on
+# one stopped in the Rookery (Repair leaves it stopped, so it never finishes).
+mkdir -p "$tmp/ai/agents-init"
+echo "AGENTHOST_TOKEN='t0ken'" > "$tmp/ai/agents-init/rookery.env"
+python3 -I - "$tmp/ai" <<'EOF' &
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+done = {"complete": True, "failed": False, "steps": [{"step": "rookery", "state": "done", "detail": "container"}]}
+waits = {"complete": False, "failed": False, "steps": [
+    {"step": "multica_agent", "state": "waiting", "detail": "waits for the agent to start: it is stopped (Start it)"}]}
+agents = {"richard": {"name": "richard", "stopped": False, "setup": done, "multica_agent": "Richard"},
+          "gilfoyle": {"name": "gilfoyle", "stopped": True, "setup": waits}}
+class Rookery(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.headers["Authorization"] == "Bearer t0ken"
+        body = list(agents.values()) if self.path == "/agents" else agents[self.path.rsplit("/", 1)[1]]
+        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(body).encode())
+    def do_POST(self):
+        assert self.path.endswith("/repair"), self.path
+        self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+    def log_message(self, *a): pass
+s = HTTPServer(("127.0.0.1", 0), Rookery)
+open(sys.argv[1] + "/port", "w").write(str(s.server_port))
+s.serve_forever()
+EOF
+rookery_pid=$!
+# shellcheck disable=SC2064
+trap "kill $rookery_pid 2>/dev/null || true; rm -rf '$tmp'" EXIT
+i=0; until [ -s "$tmp/ai/port" ] || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
+out=$(NW_ORG=northworld NW_AGENTS='richard,gilfoyle' NW_RUN_DIR="$tmp/ai" NW_AGENTS_WAIT=5 \
+  NW_ROOKERY_URL="http://127.0.0.1:$(cat "$tmp/ai/port")" timeout 20 python3 -I bootstrap/agents-init.py) ||
+  { echo "$out"; echo "FAIL: agents-init with an agent stopped in the Rookery"; exit 1; }
+kill "$rookery_pid" 2>/dev/null || true
+case $out in *"gilfoyle: stopped in the Rookery, so left stopped"*) ;; *) echo "$out"; echo "FAIL: agents-init, stopped agent"; exit 1 ;; esac
+case $out in *"richard: ready"*) ;; *) echo "$out"; echo "FAIL: agents-init, running agent"; exit 1 ;; esac
+echo "ok: agents-init brings back the agents and leaves one stopped in the Rookery stopped, without waiting on it"
+
 # Signing you in, for real: both doors run on spare ports in front of stand-ins
 # that echo the headers they get. Only a browser with the northworld_you
 # cookie is signed in, the cookie is handed out only for the key or your
