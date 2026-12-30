@@ -10,6 +10,8 @@
    ```
    Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
 
+   `main` is protected on `starter` only. In any other repository an agent can push straight to `main` until you protect it, so protect `main` in each repository whose history you care about (see [Security](security.md#the-three-rules-and-what-enforces-each)).
+
    **Over SSH** instead: add your public key in Forgejo (**Settings → SSH / GPG keys**), then copy a repository's SSH URL and use it as it is:
    ```sh
    git clone ssh://git@git.northworld.internal:2222/northworld/myrepo.git

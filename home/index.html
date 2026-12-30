@@ -85,8 +85,7 @@
   .rule { position: relative; width: min(560px, 80%); height: 1px; margin: 22px auto 18px; background: var(--nw-lit-edge); }
   .rule::before, .rule::after { content: ""; position: absolute; top: -3px; width: 1px; height: 7px; background: var(--nw-chrome-line-lit); }
   .rule::before { left: 20%; } .rule::after { right: 20%; }
-  .sub { position: relative; margin: 0; color: var(--nw-chrome-ink-2); font: 12px var(--nw-font-mono); letter-spacing: .34em; text-transform: uppercase; }
-  .specs { position: relative; display: flex; flex-wrap: wrap; justify-content: center; margin: 34px 0 0; padding: 0; list-style: none; }
+  .specs { position: relative; display: flex; flex-wrap: wrap; justify-content: center; margin: 10px 0 0; padding: 0; list-style: none; }
   .specs li { padding: 0 20px; color: var(--nw-chrome-ink-2); font-size: 13px; }
   .specs li + li { border-left: 1px solid var(--nw-chrome-line); }
   .specs li span { margin-right: 10px; color: var(--nw-chrome-ink-3); font: var(--nw-text-xs) var(--nw-font-mono); }
@@ -185,7 +184,6 @@
     .meter + .meter { border-left: 0; border-top: 1px solid var(--nw-line); }
     .hero { padding: 52px 0 44px; }
     h1 { letter-spacing: .2em; margin-right: -.2em; }
-    .sub { font-size: 10.5px; letter-spacing: .2em; }
     .specs li { padding: 4px 12px; border: 0 !important; }
     dl { grid-template-columns: 1fr; gap: 2px 0; } dd { margin-bottom: 10px; }
   }
@@ -213,10 +211,9 @@
     </svg>
     <h1>Northworld</h1>
     <div class="rule"></div>
-    <p class="sub">A closed world for built minds</p>
     <ul class="specs">
-      <li><span>01</span>Isolated network</li>
-      <li><span>02</span>Review-gated changes</li>
+      <li><span>01</span>Nothing reaches in</li>
+      <li><span>02</span>Changes by pull request</li>
       <li><span>03</span>Metered model access</li>
     </ul>
   </section>
@@ -235,7 +232,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="7.5" r="2"/><path d="M6.5 7.5v9M17.5 9.5c0 4-3 5-6 5.5s-4.5 1-5 1.5"/></svg>
       <b>Forgejo</b>
       <span class="url">git.{{$domain}}</span>
-      <p>Every change arrives as a pull request.</p>
+      <p>Agents push branches and open pull requests.</p>
       <span class="go">Open →</span>
     </a>
     <a class="door" href="http://rookery.{{$domain}}{{$port}}/">
@@ -277,7 +274,7 @@
             <li><b>Push a repository</b> to <code>{{$org}}/</code> in Forgejo:
                 <code class="cmd">git push http://git.{{$domain}}{{$port}}/{{$org}}/myrepo.git main</code></li>
             <li><b>Assign an issue</b> in Multica's <b>Northworld</b> workspace that names the repository.</li>
-            <li><b>Review and merge</b> the agent's pull request. Agents never merge their own work.</li>
+            <li><b>Review and merge</b> the agent's pull request. <code>main</code> is protected on <code>{{$org}}/starter</code> only: on other repositories, protect it yourself.</li>
           </ol>
         </div>
       </section>
@@ -303,7 +300,7 @@
 
 <footer>
   <div class="scale" aria-hidden="true"></div>
-  <div class="wrap"><span>Not reachable from the network</span><span>Agents reach only Multica, Forgejo, the model gateway and the internet</span></div>
+  <div class="wrap"><span>Nothing reaches in</span><span>Agents have the internet, by design: treat what you give them as public</span></div>
 </footer>
 <script>
   // Diagnostics are the Rookery's heartbeat, proxied same-origin at /heartbeat by
