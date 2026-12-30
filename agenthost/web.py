@@ -36,7 +36,8 @@ MARK = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="
 KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
 ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent, "repair": ah.repair_agent}
 OK = {"created": "Agent added. Its setup steps below finish on their own; this page refreshes every 10 s.",
-      "start": "Agent started.", "stop": "Agent stopped.", "restart": "Agent restarted.",
+      "start": "Agent started.", "restart": "Agent restarted.",
+      "stop": "Agent stopped. It stays stopped, also when AgentHost or Docker restarts, until you start it.",
       "repair": "Setup checked again; anything missing is being redone below.",
       "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
 STEP_TITLES = {"rookery": "Container and credentials", "forgejo_team": "Forgejo team", "multica_agent": "Multica agent"}

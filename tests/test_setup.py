@@ -264,7 +264,13 @@ def serve(handler):
 
 
 class Container:
+    """An agent's container in FakeDocker (or, made with no arguments, one that just has `status`)."""
     status = "running"
+
+    def __init__(self, n=None, docker=None):
+        self.n, self.docker = n, docker
+        if docker is not None:
+            self.status = "running" if n in docker.running else "exited"
 
     def stats(self, stream=False):
         return {}
@@ -274,6 +280,33 @@ class Container:
 
     def restart(self, timeout=None):
         pass
+
+    def stop(self, timeout=None):
+        if self.docker is not None:
+            self.docker.running.discard(self.n)
+            self.docker.stopped.add(self.n)
+
+
+class FakeDocker:
+    """The container side, stubbed: which agents' containers run, and which exist but are stopped.
+    run() and container() stand in for AgentHost's own."""
+    def __init__(self):
+        self.running, self.stopped = set(), set()
+
+    def run(self, n, start=True):
+        if start:
+            self.running.add(n)
+            self.stopped.discard(n)
+        elif n not in self.running:
+            self.stopped.add(n)
+
+    def container(self, n):
+        return Container(n, self) if n in self.running | self.stopped else None
+
+    def stop_all(self):
+        """`docker stop` on every agent, behind AgentHost's back: what stopping the stack does."""
+        self.stopped |= self.running
+        self.running.clear()
 
 
 def homes(tmp_path):
@@ -300,7 +333,7 @@ def world(monkeypatch, tmp_path):
     FakeMultica.revoked, FakeMultica.requested, FakeMultica.fail_mint = set(), "", False
     FakeMultica.shared = {}
     fj, mu = serve(FakeForgejo), serve(FakeMultica)
-    running = set()
+    docker_ = FakeDocker()
     saved = dict(ah.state)
     ah.state.clear()
     for k, v in dict(STATE=tmp_path / "agents.json", FORGEJO_URL=f"http://127.0.0.1:{fj.server_port}",
@@ -310,14 +343,15 @@ def world(monkeypatch, tmp_path):
                      MULTICA_WORKSPACE="northworld", MULTICA_POLL=0.05, MULTICA_RUNTIME_WAIT=10.0,
                      MULTICA_CODE_WAIT=0.5,
                      WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin", CLAUDE_CODE_OAUTH_TOKEN="sk-ant-login",
-                     run=lambda n: running.add(n), container=lambda n: Container() if n in running else None,
+                     run=docker_.run, container=docker_.container,
                      wuji_token=lambda n: {"id": f"w-{n}", "token": f"wuji-{n}"}, wuji_revoke=lambda n, a: None,
                      home_pubkey=homes(tmp_path),
                      ).items():
         monkeypatch.setattr(ah, k, v)
     monkeypatch.setattr(ah, "multica_code_container", lambda: FakeCodeSource())
     ah.workers.clear()
-    yield {"forgejo": FakeForgejo, "multica": FakeMultica, "running": running, "client": TestClient(ah.app),
+    yield {"forgejo": FakeForgejo, "multica": FakeMultica, "running": docker_.running, "docker": docker_,
+           "client": TestClient(ah.app),
            "homes": tmp_path / "homes"}
     for t in list(ah.workers.values()):
         ah.state.clear()  # stops the step-3 threads at their next look
@@ -413,6 +447,95 @@ def test_repair_redoes_what_went_missing(world):
     time.sleep(0.2)
     assert [a["name"] for a in mu.agents] == ["Nw2"]
     assert c.post("/agents/nope/repair", headers=H).status_code == 404
+
+
+def test_stopping_the_stack_brings_back_what_ran_and_keeps_stops(world):
+    """The stack stops every agent (`docker stop`, behind AgentHost's back) and starts again: the
+    agents that ran come back, and one stopped here stays stopped, also on Repair, until Start."""
+    c, mu, d = world["client"], world["multica"], world["docker"]
+    for n in ("nw30", "nw31"):
+        mu.runtimes.append((f"agenthost-{n}", "claude"))
+        assert c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+        wait_step(n, "multica_agent", "done")
+    r = c.post("/agents/nw31/stop", headers=H)
+    assert r.status_code == 200 and r.json()["status"] == "exited" and r.json()["stopped"] is True
+    assert json.loads(ah.STATE.read_text())["nw31"]["stopped"] is True  # kept across AgentHost restarts
+    assert c.get("/agents/nw30", headers=H).json()["stopped"] is False
+    d.stop_all()  # the stack stops: no agent runs
+    assert d.running == set()
+    ah.boot_agents()  # the stack starts again, and AgentHost with it
+    assert d.running == {"nw30"} and d.stopped == {"nw31"}
+    body = c.get("/agents/nw31", headers=H).json()
+    assert body["status"] == "exited" and body["stopped"] is True and body["setup"]["complete"] is True
+    assert c.post("/agents/nw31/repair", headers=H).status_code == 200 and d.running == {"nw30"}
+    # Started here, it runs again, and comes back with the stack from now on.
+    r = c.post("/agents/nw31/start", headers=H)
+    assert r.json()["status"] == "running" and r.json()["stopped"] is False
+    assert "stopped" not in json.loads(ah.STATE.read_text())["nw31"]
+    d.stop_all()
+    ah.boot_agents()
+    assert d.running == {"nw30", "nw31"}
+    # Restart starts a stopped agent too.
+    c.post("/agents/nw30/stop", headers=H)
+    assert c.post("/agents/nw30/restart", headers=H).json()["stopped"] is False and "nw30" in d.running
+
+
+def test_stopped_agent_waits_to_finish_its_multica_agent(world):
+    """Step 3 needs the container's daemon: an agent stopped before it finished says it waits for a start."""
+    c, mu, d = world["client"], world["multica"], world["docker"]
+    assert c.post("/agents", json={"name": "nw32", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    c.post("/agents/nw32/stop", headers=H)
+    ah.state.pop("nw32")  # the step-3 thread stops at its next look, as if AgentHost restarted
+    ah.workers["nw32"].join(5)
+    ah.state["nw32"] = json.loads(ah.STATE.read_text())["nw32"]
+    ah.boot_agents()
+    assert "nw32" not in d.running
+    s = ah.state["nw32"]["setup"]["multica_agent"]
+    assert s["state"] == "waiting" and "stopped (Start it)" in s["detail"]
+    mu.runtimes.append(("agenthost-nw32", "claude"))
+    c.post("/agents/nw32/start", headers=H)
+    wait_step("nw32", "multica_agent", "done")
+
+
+def test_run_keeps_stops_and_starts_on_the_current_network(monkeypatch):
+    """The real run(), on a stubbed Docker: a stopped agent's container is left stopped; containers an
+    older AgentHost made with restart policy "always" (which brings a stopped one back with the Docker
+    daemon) get "unless-stopped"; one on an agents' network that was removed and made again (`docker
+    compose down`) is recreated, its home kept."""
+    dk = mock.MagicMock()
+    dk.networks.get.return_value.id = "net-1"
+    monkeypatch.setattr(ah, "dk", dk)
+    monkeypatch.setattr(ah, "build", lambda: mock.Mock(id="img-1"))
+    monkeypatch.setattr(ah, "container_env", lambda n: {"AGENTHOST_NAME": n})
+    monkeypatch.setitem(ah.state, "nwr", {"spec": {"cpus": 0.5, "memory_mb": 256}})
+    old = None
+    monkeypatch.setattr(ah, "container", lambda n: old)
+
+    ah.run("nwr", start=False)  # a stopped agent with no container: made, not started
+    (args, kw), = dk.containers.create.call_args_list
+    assert kw["restart_policy"] == {"Name": "unless-stopped"} and kw["volumes"] == {
+        "ahtest-nwr-home": {"bind": "/home/node", "mode": "rw"}}
+    dk.containers.create.return_value.start.assert_not_called()
+    config = kw["labels"]["ahtest.config"]
+
+    old = mock.Mock(status="exited", labels={"ahtest.config": config},
+                    attrs={"HostConfig": {"RestartPolicy": {"Name": "always"}},
+                           "NetworkSettings": {"Networks": {ah.NETWORK: {"NetworkID": "net-1"}}}})
+    ah.run("nwr", start=False)
+    old.update.assert_called_once_with(restart_policy={"Name": "unless-stopped"})
+    old.start.assert_not_called()
+    old.remove.assert_not_called()
+    ah.run("nwr")  # Start: the same container, started
+    old.start.assert_called_once_with()
+    old.remove.assert_not_called()
+    assert dk.containers.create.call_count == 1
+
+    dk.networks.get.return_value.id = "net-2"  # `docker compose down`, then up: a new agents' network
+    ah.run("nwr")
+    old.remove.assert_called_once_with(force=True)
+    assert dk.containers.create.call_count == 2
+    dk.containers.create.return_value.start.assert_called_once_with()
+    dk.volumes.get.assert_not_called()  # the home volume is kept (create is a no-op when it exists)
 
 
 def test_existing_multica_agent_is_kept(world):
@@ -707,7 +830,7 @@ def test_delete_keeps_the_agent_until_every_credential_is_revoked(world, monkeyp
 
 
 def test_container_failure_holds_the_later_steps(world, monkeypatch):
-    def broken(n):
+    def broken(n, start=True):
         raise ValueError("image build failed")
     monkeypatch.setattr(ah, "run", broken)
     r = world["client"].post("/agents", json={"name": "nw6", "cpus": 0.5, "memory_mb": 256}, headers=H)
