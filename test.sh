@@ -39,6 +39,7 @@ sources = {"setup.sh": "bootstrap/setup.sh", "forgejo-init.sh": "bootstrap/forge
            "index.html": "home/index.html", "northworld-tokens.css": "theme/northworld-tokens.css",
            "forgejo-theme.css": "theme/forgejo-theme.css", "forgejo-logo.svg": "theme/forgejo-logo.svg",
            "forgejo-favicon.svg": "theme/forgejo-favicon.svg",
+           "forgejo-extra-links.tmpl": "theme/forgejo-extra-links.tmpl",
            **{f: f"theme/fonts/{f}" for f in ("ibm-plex-sans.woff2", "ibm-plex-mono-400.woff2",
                                               "ibm-plex-mono-500.woff2", "ibm-plex-mono-600.woff2")}}
 fonts = [n for n in sources if n.endswith(".woff2")]
@@ -121,6 +122,7 @@ assert ui["FORGEJO__ui__DEFAULT_THEME"] == "northworld" and ui["FORGEJO__ui__THE
 forgejo_files = {f["target"]: f["source"] for f in svc["forgejo"]["configs"]}
 assert forgejo_files == {f"{css}/css/theme-northworld.css": "forgejo-theme.css", f"{css}/css/northworld-tokens.css": "northworld-tokens.css",
                          f"{css}/img/logo.svg": "forgejo-logo.svg", f"{css}/img/favicon.svg": "forgejo-favicon.svg",
+                         "/var/lib/gitea/custom/templates/custom/extra_links.tmpl": "forgejo-extra-links.tmpl",
                          **{f"{css}/css/fonts/{f}": f for f in fonts}}, forgejo_files
 door_files = {f["target"]: f["source"] for f in svc["front-door"]["configs"]}
 assert door_files["/srv/northworld/northworld-tokens.css"] == "northworld-tokens.css"
@@ -131,6 +133,13 @@ for f in fonts:
     assert door_files[f"/srv/northworld/fonts/{f}"] == f, door_files
     assert open(sources[f], "rb").read(4) == b"wOF2", f
 assert "fonts.googleapis" not in tokens + home + theme and "@import url(" not in tokens + home + theme
+# Forgejo and the Rookery link back to the home page, which is the bare domain:
+# Forgejo's link drops "git." from its ROOT_URL; the Rookery is told the address.
+home_url = "http://northworld.internal/"
+assert ui["FORGEJO__server__ROOT_URL"] == "http://git.northworld.internal/", ui["FORGEJO__server__ROOT_URL"]
+links = open(sources["forgejo-extra-links.tmpl"]).read()
+assert 'StringUtils.Cut AppUrl "://git."' in links and 'id="navbar-home"' in links and "#navbar-home" in theme
+assert svc["rookery"]["environment"]["AGENTHOST_HOME_URL"] == home_url, svc["rookery"]["environment"]
 # Those theme files make Docker create custom/ as root on a new volume, so
 # forgejo-volume makes it Forgejo's first: same image, the volume and nothing else.
 prep = svc["forgejo-volume"]

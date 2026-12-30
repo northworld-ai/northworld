@@ -42,7 +42,8 @@
 #   home/        index.html, the home page the front door serves
 #   theme/       the Northworld look ("Cradle"): northworld-tokens.css (the design
 #                tokens, shared by the home page and Forgejo's theme), its fonts
-#                (fonts/, served next to it), the Forgejo theme and logo
+#                (fonts/, served next to it), the Forgejo theme and logo, and
+#                the link from Forgejo's top bar back to the home page
 #
 # How it keeps the guide's rules (README.md, "How it stays safe"):
 #   * Nothing is reachable from any network: both ports are on 127.0.0.1.
@@ -244,6 +245,9 @@ services:
         target: /var/lib/gitea/custom/public/assets/img/logo.svg
       - source: forgejo-favicon.svg
         target: /var/lib/gitea/custom/public/assets/img/favicon.svg
+      # Its top bar's link back to the home page (a navbar extension point).
+      - source: forgejo-extra-links.tmpl
+        target: /var/lib/gitea/custom/templates/custom/extra_links.tmpl
     ports:
       # Git over SSH, for you. Forgejo checks the key; no door is in between.
       - "${NORTHWORLD_BIND:-127.0.0.1}:${NORTHWORLD_SSH_PORT:-2222}:2222"
@@ -447,6 +451,8 @@ services:
       WUJI_URL: http://wuji:8080
       # Whose containers the heartbeat reports on the home page: this compose project.
       AGENTHOST_HEARTBEAT_STACK: northworld
+      # Its top bar links back to the home page.
+      AGENTHOST_HOME_URL: http://${NORTHWORLD_DOMAIN:-northworld.internal}${NORTHWORLD_PORT:+:${NORTHWORLD_PORT}}/
       AGENTHOST_NETWORK: northworld-agents
       AGENTHOST_MAX_AGENTS: ${AGENTHOST_MAX_AGENTS:-10}
       AGENTHOST_MAX_CPUS: ${AGENTHOST_MAX_CPUS:-4}
@@ -546,3 +552,5 @@ configs:
     file: ./theme/forgejo-logo.svg
   forgejo-favicon.svg:
     file: ./theme/forgejo-favicon.svg
+  forgejo-extra-links.tmpl:
+    file: ./theme/forgejo-extra-links.tmpl

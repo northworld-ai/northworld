@@ -205,6 +205,7 @@ What each part can reach:
 | `theme/northworld-tokens.css` | `front-door`, `forgejo` | the look as design tokens (CSS variables): the home page links it and Forgejo's theme imports it |
 | `theme/fonts/` | `front-door`, `forgejo` | IBM Plex Sans and Mono (SIL Open Font License, `OFL.txt`), served next to the tokens |
 | `theme/forgejo-theme.css`, `forgejo-logo.svg`, `forgejo-favicon.svg` | `forgejo` | the **northworld** theme (Forgejo's dark theme on Northworld's tokens), logo and icon, installed as Forgejo custom assets |
+| `theme/forgejo-extra-links.tmpl` | `forgejo` | the link from Forgejo's top bar back to the home page |
 
 To run a bootstrap step by hand, set the variables its service sets in `compose.yaml`. The paths and addresses a script uses are at its top, each with a variable that changes it (`NW_SECRETS_DIR` for `setup.sh`, `NW_RUN_DIR` for `forgejo-init.sh` and `agents-init.py`, the `NW_*_FILE` variables for `multica-init.py`, and the service addresses), so you can point it at a scratch directory or at stand-ins. `agents-init.py` shows an example in its header.
 
@@ -230,6 +231,8 @@ Each service has an adapter that maps its own variables onto the roles:
 - **Home page** (`home/index.html`): reads the tokens directly.
 - **Forgejo** (`theme/forgejo-theme.css`): Forgejo's own dark theme with its `--steel-*`, `--color-*` and `--fonts-*` variables mapped onto the tokens. Code, diffs and every widget keep working, and it uses no template overrides, so a Forgejo upgrade can at worst change a detail of the look.
 - **The Rookery**: its `agenthost/ui/style.css` starts with a verbatim copy of the tokens file (it runs on its own, so it can't link this one). Replace that copy when the tokens change.
+
+Both services lead back home: their top bars start **Northworld / Forgejo** and **Northworld / AgentHost**, and *Northworld* opens the home page. Forgejo's link is `theme/forgejo-extra-links.tmpl`, installed as Forgejo's `extra_links` template (an extension point, so Forgejo's own templates stay as shipped). It drops `git.` from Forgejo's address to find the home page. The Rookery is given the address in `AGENTHOST_HOME_URL`.
 
 The fonts are served from next to the tokens, so the look loads nothing from outside the closed network. Forgejo's default theme is **northworld**, and its other themes stay in **Settings → Appearance**. An account keeps the theme it picked: to switch, choose **northworld** there. Browsers cache a theme for a few hours, so after a change a hard refresh shows it at once.
 

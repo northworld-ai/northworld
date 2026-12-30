@@ -284,22 +284,67 @@ body {
 #navbar .item svg {
   color: var(--nw-chrome-ink-2);
 }
-/* The wordmark beside the reticle. */
+/* The wordmark beside the reticle. With the home link (forgejo-extra-links.tmpl)
+   the bar starts "NORTHWORLD / FORGEJO": Northworld goes home, Forgejo to its
+   own front page. Without it, the logo carries the wordmark alone. */
 #navbar-logo img {
   width: 24px;
   height: 24px;
 }
+#navbar-home svg {
+  flex: none;
+}
 @media (min-width: 768px) {
-  #navbar-logo::after {
-    content: "Northworld";
-    margin-left: 12px;
+  #navbar-logo::after,
+  #navbar > .navbar-left > #navbar-home {
     color: var(--nw-chrome-ink);
     font: 300 13px var(--nw-font-sans);
     letter-spacing: var(--nw-chrome-tracking);
     text-transform: uppercase;
   }
-  #navbar-logo:hover {
+  #navbar-logo::after {
+    content: "Northworld";
+    margin-left: 12px;
+  }
+  #navbar-logo:hover,
+  #navbar > .navbar-left > #navbar-home:hover {
     background: transparent;
+  }
+  #navbar-home {
+    order: -2;
+    gap: 12px;
+  }
+  #navbar-home:hover svg {
+    color: var(--nw-accent);
+  }
+  #navbar:has(#navbar-home) #navbar-logo {
+    order: -1;
+    margin-right: 12px;
+    padding-left: 0;
+  }
+  #navbar:has(#navbar-home) #navbar-logo img {
+    display: none;
+  }
+  #navbar:has(#navbar-home) #navbar-logo::before {
+    /* Fomantic draws menu dividers with .item::before and hides them in a
+       secondary menu with !important; this one is text, and shown. */
+    position: static;
+    display: inline !important;
+    width: auto;
+    height: auto;
+    background: none;
+    content: "/";
+    margin-right: 14px;
+    color: var(--nw-chrome-ink-3);
+    font: 300 13px var(--nw-font-sans);
+  }
+  #navbar:has(#navbar-home) #navbar-logo::after {
+    content: "Forgejo";
+    margin-left: 0;
+    color: var(--nw-chrome-ink-2);
+  }
+  #navbar:has(#navbar-home) #navbar-logo:hover::after {
+    color: var(--nw-chrome-ink);
   }
 }
 /* Counters in the bar (notifications) are teal: they are data. */
