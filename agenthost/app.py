@@ -28,9 +28,11 @@ Everything an auditor needs is in this file, images/ and .env:
     login from .env for Claude Code. Neither admin token enters an agent container.
   * Adding an agent is one operation with three steps (see "Setup" below): its
     container and credentials, its Forgejo user in a team (FORGEJO_TEAM), and a
-    Multica agent on the runtime its container registers (MULTICA_WORKSPACE).
-    Each step is checked and redone on every start, on `POST /agents/{name}/repair`
-    and when AgentHost starts, so a partial setup repairs itself.
+    Multica agent on the runtime its container registers (MULTICA_WORKSPACE),
+    created with the agent's own runtime-account token, since that account owns
+    the runtime and keeps it private. Each step is checked and redone on every
+    start, on `POST /agents/{name}/repair` and when AgentHost starts, so a partial
+    setup repairs itself.
 """
 import base64
 import hashlib
@@ -107,7 +109,8 @@ FORGEJO_TEAM = E.get("FORGEJO_TEAM", "").strip("/")
 FORGEJO_TEAM_TOKEN = E.get("FORGEJO_TEAM_TOKEN", "") or FORGEJO_ADMIN_TOKEN
 # Optional: the slug of a Multica workspace. Adding an agent also registers it in Multica there: it
 # creates the assignable Multica agent (named like the agent, capitalised) on the runtime its container
-# registers, with the agent's harness and model. It uses MULTICA_TOKEN, at MULTICA_API_URL (default:
+# registers, with the agent's harness and model. It uses the agent's own runtime account's token (the
+# runtime is that account's, and private), never MULTICA_TOKEN, at MULTICA_API_URL (default:
 # MULTICA_SERVER_URL).
 MULTICA_WORKSPACE = E.get("MULTICA_WORKSPACE", "")
 MULTICA_API_URL = (E.get("MULTICA_API_URL", "") or MULTICA_SERVER_URL).rstrip("/")
@@ -725,7 +728,7 @@ def provision(n: str, action: str):
         if not a.get("wuji"):  # wuji is the only way agents reach a model; wuji_token says if it isn't set up
             a["wuji"] = wuji_token(n)
             save()  # wuji shows the token once: keep it even if starting the container fails
-        if multica_configured() and not a.get("multica"):
+        if multica_configured() and not (a.get("multica") or {}).get("token"):
             a["multica"] = multica_account(n)
             save()  # Multica shows the token once, like wuji
         run(n)
@@ -813,12 +816,12 @@ def join_team(n: str):
           else a["setup"]["forgejo_team"]["detail"])
 
 
-def multica(method: str, path: str, body=None):
-    """Call Multica's API in MULTICA_WORKSPACE. Errors become ValueError("multica: ...")."""
+def multica(method: str, path: str, body=None, *, token: str):
+    """Call Multica's API in MULTICA_WORKSPACE as `token`'s user. Errors become ValueError("multica: ...")."""
     req = urllib.request.Request(
         f"{MULTICA_API_URL}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
         headers={"Accept": "application/json", "Content-Type": "application/json",
-                 "Authorization": f"Bearer {MULTICA_TOKEN}", "X-Workspace-Slug": MULTICA_WORKSPACE})
+                 "Authorization": f"Bearer {token}", "X-Workspace-Slug": MULTICA_WORKSPACE})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.loads(r.read() or b"null")
@@ -839,21 +842,59 @@ def multica_name(n: str) -> str:
 def multica_agent(n: str) -> str:
     """Step 3, one look: find the agent's Multica agent, or create it on its container's runtime, with the
     agent's harness and model. Raises NotYet while that runtime hasn't registered, ValueError when
-    Multica refuses. One that exists already is kept as it is (you may have changed it in Multica)."""
+    Multica refuses. One that exists already is kept as it is (you may have changed it in Multica), as
+    long as it runs on one of its container's runtimes.
+
+    Every call is made as the agent's own runtime account, with the token its container's daemon
+    registered with: that account owns the runtimes, which stay private, so only it may put an agent on
+    them (Multica refuses MULTICA_TOKEN's user, 403). There is no fallback to MULTICA_TOKEN. The agent
+    it creates is owned by the runtime account and public to the workspace, so the operator sees it and
+    can assign it issues, and Multica runs them as that agent on that runtime."""
+    account = f"runtime-{n}"
+    token = (state[n].get("multica") or {}).get("token")
+    if not token:
+        raise ValueError(f"AgentHost has no token of {account}, the Multica account its Multica agent is "
+                         "created with: Repair makes one")
     spec = state[n]["spec"]
     provider, model = HARNESSES[spec["harness"]]["provider"], spec["model"]
-    for x in listed(multica("GET", "/api/agents"), "agents"):
+
+    def call(method, path, body=None):
+        try:
+            return multica(method, path, body, token=token)
+        except ValueError as e:
+            if str(e).startswith("multica: 401"):
+                raise ValueError(f"Multica rejected {account}'s token ({e}): its container's daemon can't use "
+                                 "it either. Delete the agent and add it again for a new one") from None
+            raise
+
+    daemon = f"agenthost-{n}"  # entrypoint.sh starts the daemon with this ID
+    # owner=me: only runtimes the runtime account owns, i.e. those its container's daemon registered.
+    mine = [r for r in listed(call("GET", "/api/runtimes?owner=me"), "runtimes") if r.get("daemon_id") == daemon]
+    for x in listed(call("GET", "/api/agents"), "agents"):
         if (x.get("name") or "").lower() == n:
             if x.get("archived_at"):
                 raise ValueError(f"the Multica agent {x['name']} is archived: restore it in Multica, then Repair")
+            if not mine:
+                raise NotYet(f"{x['name']} is in Multica: waiting for its container to register its runtimes, "
+                             "to check it runs on one of them")
+            if x.get("runtime_id") not in {r.get("id") for r in mine}:
+                raise ValueError(f"the Multica agent {x['name']} is on runtime {x.get('runtime_id')}, not on one "
+                                 f"its container ({daemon}) registered: move it to one of those in Multica, or "
+                                 "archive it, then Repair")
             other = x.get("model") not in (None, model)
             return f"{x['name']} in Multica" + (f" (kept, with its own model {x['model']})" if other else "")
-    daemon = f"agenthost-{n}"  # entrypoint.sh starts the daemon with this ID
-    rt = next((r for r in listed(multica("GET", "/api/runtimes"), "runtimes")
-               if r.get("daemon_id") == daemon and r.get("provider") == provider), None)
+    rt = next((r for r in mine if r.get("provider") == provider), None)
     if rt is None:
         raise NotYet(f"waiting for its container to register its {provider} runtime in Multica")
-    multica("POST", "/api/agents", {"name": multica_name(n), "runtime_id": rt["id"], "model": model})
+    try:
+        # public_to with no targets is public to the workspace (Multica's default for that mode).
+        call("POST", "/api/agents", {"name": multica_name(n), "runtime_id": rt["id"], "model": model,
+                                     "permission_mode": "public_to"})
+    except ValueError as e:
+        if str(e).startswith("multica: 409"):  # a private agent of someone else's has the name
+            raise ValueError(f"Multica already has an agent named {multica_name(n)} that {account} can't see "
+                             f"({e}): archive or rename it in Multica, then Repair") from None
+        raise
     audit("multica-agent", n)
     return f"{multica_name(n)} in Multica (created: {provider}, {model})"
 

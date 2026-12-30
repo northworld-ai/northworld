@@ -169,7 +169,8 @@ def setup_plan() -> str:
     mul = ("It is registered in Multica: an agent of the same name in the workspace "
            f"<code>{escape(ah.MULTICA_WORKSPACE)}</code>, on its own runtime, with the harness and model you "
            "choose below, ready to be assigned issues. Its daemon signs in with its own runtime account "
-           "(a plain member of that workspace), not with AgentHost's token. This finishes a minute or two "
+           "(a plain member of that workspace), not with AgentHost's token, and that account creates the "
+           "agent: the runtime is its own and stays private. This finishes a minute or two "
            "after the container starts." if ah.multica_configured() else
            "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). No agent gets a Multica daemon: "
            "AgentHost's own token never enters an agent container.")
