@@ -158,7 +158,8 @@ def setup_plan() -> str:
            "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). No agent gets a Multica daemon: "
            "AgentHost's own token never enters an agent container.")
     return ('<p class="muted">Adding an agent does every step for you, and the agent page shows each one:</p><ol>'
-            "<li>Its container, its own Forgejo user, its wuji token and its Multica runtime account.</li>"
+            "<li>Its container, its own Forgejo user with its SSH key (the key pair is made in its home; AgentHost "
+            "registers the public key), its wuji token and its Multica runtime account.</li>"
             f"<li>{team}</li><li>{mul}</li></ol>"
             '<p class="muted">If a step fails, fix the cause and press Repair on the agent page: it redoes '
             "whatever is missing.</p>")
@@ -349,12 +350,13 @@ async def confirm(req: Request, name: str, action: str):
         return page("Not found", "", req, "No such agent or action.", status=404)
     n = escape(name)
     if action == "repair":
-        extra = ("<p>Checks each setup step again (container and credentials, Forgejo team, Multica agent) and "
-                 "redoes any that is missing. Nothing that exists is changed.</p>")
+        extra = ("<p>Checks each setup step again (container and credentials, including its SSH key on Forgejo, "
+                 "Forgejo team, Multica agent) and redoes any that is missing. Nothing that exists is changed: "
+                 "its SSH key is kept and registered once.</p>")
     else:
         extra = ('<p>This removes the container <b>and its home volume</b> (SSH key, Multica login, anything not '
-                 'pushed). Its wuji and Multica tokens are revoked; the Forgejo user and the Multica account '
-                 'are kept, and so is its Multica agent.</p>'
+                 'pushed). Its SSH key is taken off its Forgejo user, and its wuji and Multica tokens are revoked; '
+                 'the Forgejo user and the Multica account are kept, and so is its Multica agent.</p>'
                  '<label>Type the agent name to confirm '
                  f'<input name="confirm" required autocomplete="off" pattern="{n}"></label>'
                  if action == "delete" else "")

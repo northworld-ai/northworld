@@ -9,6 +9,10 @@ Everything an auditor needs is in this file, images/ and .env:
   * Secrets are stored in the state file (mode 0600) and never returned or logged.
   * Each agent gets its own Forgejo user (`agenthost-<name>`), created here with
     the admin token. The admin token never enters an agent container.
+  * Each agent's SSH key pair is made in its home volume (by a one-shot container,
+    so the private key never leaves the volume), and only its public half is
+    registered here, with the admin token, on the Forgejo user in AgentHost's own
+    record. The agent cannot name the account its key goes to.
   * Each agent's Multica daemon registers with a token of the agent's own Multica
     account (`runtime-<name>`, a plain member of MULTICA_WORKSPACE), created here:
     workspace-bound and expiring, so a leaked copy is only that account's member
@@ -147,6 +151,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 dk = docker.from_env()
 lock = threading.RLock()  # serialises every mutation of state and containers
 # name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None,
+#          "ssh_key": {"user", "key", "id"} | None,  (the public key registered on that Forgejo user)
 #          "wuji": {"id", "token"} | None, "multica": {"email", "token", "token_id"} | None,
 #          "last_error": str | None,
 #          "setup": {"forgejo_team": {"state", "detail"}, "multica_agent": {"state", "detail"}}}
@@ -286,6 +291,117 @@ def forgejo_account(n: str) -> dict:
     token = forgejo("POST", f"/users/{user}/tokens",
                     {"name": f"agenthost-{int(time.time())}", "scopes": ["all"]}, auth=basic)["sha1"]
     return {"user": user, "email": email, "token": token}
+
+
+# --- SSH key -----------------------------------------------------------------
+# The agent's key pair lives in its home volume. This makes it there on first use and keeps it after,
+# then prints the public key derived from the private one: the key git really uses, whatever .pub says.
+SSH_KEY_SCRIPT = ('set -eu; mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; k="$HOME/.ssh/id_ed25519"; '
+                  '[ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C "$KEY_COMMENT" -f "$k"; '
+                  '[ -f "$k.pub" ] || ssh-keygen -y -P "" -f "$k" > "$k.pub"; '
+                  'ssh-keygen -y -P "" -f "$k"')
+PUBLIC_KEY = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]{16,8192}={0,3}$")
+
+
+def home_pubkey(n: str) -> str:
+    """Agent `n`'s SSH public key, from the key pair in its home volume (made there if missing).
+
+    ssh-keygen runs in a one-shot container of the agent image with only that volume mounted, no
+    network, and the agent's own uid. Only the public key comes out; the private key stays in the volume.
+    """
+    img = build()
+    dk.volumes.create(vname(n), labels={LABEL: "true"})
+    out = dk.containers.run(
+        img.id, entrypoint=["sh", "-c", SSH_KEY_SCRIPT], user="1000:1000",
+        environment={"HOME": "/home/node", "KEY_COMMENT": f"{PREFIX}-{n}"},
+        labels={LABEL: "true", f"{PREFIX}.name": n, f"{PREFIX}.job": "ssh-key"},
+        volumes={vname(n): {"bind": "/home/node", "mode": "rw"}}, network_disabled=True,
+        cap_drop=CAP_DROP, mem_limit="256m", pids_limit=64, remove=True, stdout=True, stderr=False)
+    return out.decode(errors="replace")
+
+
+def fingerprint(pub: str) -> str:
+    """OpenSSH's SHA256 fingerprint, as `ssh-keygen -l` and Forgejo show it."""
+    digest = hashlib.sha256(base64.b64decode(pub.split()[1])).digest()
+    return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+
+
+def forgejo_message(e: urllib.error.HTTPError) -> str:
+    raw = e.read()[:500].decode(errors="replace")
+    try:
+        return str(json.loads(raw).get("message") or raw)
+    except (ValueError, AttributeError):
+        return raw
+
+
+def forgejo_keys(user: str) -> list[dict]:
+    """Every public key on Forgejo user `user`, page by page."""
+    keys = []
+    for page in range(1, 21):
+        batch = forgejo("GET", f"/users/{urllib.parse.quote(user)}/keys?limit=50&page={page}") or []
+        if not batch:
+            break
+        keys += batch
+    return keys
+
+
+def ssh_key(n: str):
+    """Part of step 1: register agent `n`'s SSH public key on its own Forgejo user, with the admin API.
+
+    The account is the one in AgentHost's record (state[n]["forgejo"]), never one the agent names: the
+    container only supplies the key. A key that is already there, identical, counts as registered, so
+    starts, restarts and repairs never add a second one. Errors are ValueErrors naming this step and
+    Forgejo's HTTP status, e.g. "Forgejo SSH key registration failed (401): ...".
+    """
+    a = state[n]
+    user = a["forgejo"]["user"]
+    try:
+        raw = home_pubkey(n)
+    except DockerException as e:
+        raise ValueError(f"SSH key: could not make or read the key pair in {vname(n)}: {e}") from None
+    pub = " ".join(raw.split()[:2])
+    if not PUBLIC_KEY.match(pub):
+        raise ValueError(f"SSH key: ~/.ssh/id_ed25519 in {vname(n)} is not a usable key "
+                         "(remove it, then Repair makes a new one)")
+
+    def registered():
+        return next((k for k in forgejo_keys(user) if (k.get("key") or "").split()[:2] == pub.split()), None)
+
+    try:
+        if not (found := registered()):
+            try:
+                found = forgejo("POST", f"/admin/users/{urllib.parse.quote(user)}/keys",
+                                {"title": f"{PREFIX}-{n}", "key": pub, "read_only": False})
+                audit("forgejo-ssh-key", n)
+            except urllib.error.HTTPError as e:
+                # 422: the same key is on an account already. Ours (a race) is fine; any other is not.
+                if e.code != 422 or not (found := registered()):
+                    raise
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"Forgejo SSH key registration failed ({e.code}): {forgejo_message(e)}") from None
+    except (urllib.error.URLError, OSError) as e:
+        if (a.get("ssh_key") or {}).get("key") == pub and a["ssh_key"].get("user") == user:
+            log.warning("ssh key of %s not re-checked: cannot reach %s", n, FORGEJO_URL)
+            return  # registered on an earlier start; don't hold the container for a Forgejo restart
+        raise ValueError(f"Forgejo SSH key registration failed: cannot reach {FORGEJO_URL}: "
+                         f"{getattr(e, 'reason', e)}") from None
+    a["ssh_key"] = {"user": user, "key": pub, "id": (found or {}).get("id")}
+
+
+def ssh_key_remove(n: str, a: dict):
+    """On delete, take the key off its Forgejo user: its private half goes with the home volume.
+    Best-effort, like wuji: a failure is audited and does not stop the delete."""
+    k = a.get("ssh_key")
+    if not (k and FORGEJO_URL and FORGEJO_ADMIN_TOKEN):
+        return
+    try:
+        ids = [x["id"] for x in forgejo_keys(k["user"]) if (x.get("key") or "").split()[:2] == k["key"].split()]
+        for i in ids:
+            forgejo("DELETE", f"/admin/users/{urllib.parse.quote(k['user'])}/keys/{int(i)}")
+    except urllib.error.HTTPError as e:
+        audit("forgejo-ssh-key-remove", n, redact(f"forgejo: {e.code}: {forgejo_message(e)}", a))
+    except (urllib.error.URLError, OSError, KeyError, TypeError, ValueError) as e:
+        audit("forgejo-ssh-key-remove", n, redact(f"forgejo: {e}", a))
 
 
 # --- wuji --------------------------------------------------------------------
@@ -487,14 +603,30 @@ def container(n):
     return c
 
 
+def images_digest() -> str:
+    """A digest of images/ (Dockerfile, entrypoint.sh), kept as a label on the image built from it."""
+    h = hashlib.sha256()
+    for p in sorted(IMAGES_DIR.rglob("*")):
+        if p.is_file():
+            h.update(p.relative_to(IMAGES_DIR).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
 def build(fresh=False):
+    """The agent image. Built when missing, or when images/ changed since it was built (so a new
+    entrypoint.sh reaches agents with the AgentHost that ships it: only the layers after the change
+    are rebuilt). `fresh` rebuilds everything from upstream."""
+    digest = images_digest()
     if not fresh:
         try:
-            return dk.images.get(IMAGE)
+            img = dk.images.get(IMAGE)
+            if img.labels.get(f"{PREFIX}.images") == digest:
+                return img
+            log.info("%s was built from an older %s: rebuilding", IMAGE, IMAGES_DIR)
         except ImageNotFound:
             pass
     log.info("building %s", IMAGE)
-    return dk.images.build(path=str(IMAGES_DIR), tag=IMAGE, labels={LABEL: "true"},
+    return dk.images.build(path=str(IMAGES_DIR), tag=IMAGE, labels={LABEL: "true", f"{PREFIX}.images": digest},
                            pull=fresh, nocache=fresh, rm=True)[0]
 
 
@@ -513,7 +645,9 @@ def run(n: str):
                                        sort_keys=True).encode()).hexdigest()[:16]
     if old := container(n):
         if old.labels.get(f"{PREFIX}.config") == config:
-            if old.status != "running":
+            if old.status == "restarting":  # crash-looping: try again now, not after Docker's backoff
+                old.restart(timeout=10)
+            elif old.status != "running":
                 old.start()
             return
         old.remove(force=True)
@@ -530,13 +664,15 @@ def run(n: str):
 
 
 def provision(n: str, action: str):
-    """Every setup step (see "Setup" below): ensure the agent's Forgejo account, wuji token and
-    Multica runtime account, `run(n)`, then its team membership and its Multica agent (that one
-    finishes in the background). Raises 502 with a redacted error when the container step fails."""
+    """Every setup step (see "Setup" below): ensure the agent's Forgejo account and SSH key, wuji
+    token and Multica runtime account, `run(n)`, then its team membership and its Multica agent
+    (that one finishes in the background). Raises 502 with a redacted error when step 1 fails."""
     a = state[n]
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
             a["forgejo"] = forgejo_account(n)
+        if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and a.get("forgejo"):
+            ssh_key(n)  # before the container starts, so git over SSH works from its first task
         if not a.get("wuji"):  # wuji is the only way agents reach a model; wuji_token says if it isn't set up
             a["wuji"] = wuji_token(n)
             save()  # wuji shows the token once: keep it even if starting the container fails
@@ -552,7 +688,8 @@ def provision(n: str, action: str):
     join_team(n)
     if a["last_error"]:
         if multica_configured():
-            a["setup"]["multica_agent"] = {"state": "waiting", "detail": "waits for the container (step 1)"}
+            a["setup"]["multica_agent"] = {"state": "waiting",
+                                           "detail": "waits for step 1 (container and credentials), which failed"}
     else:
         start_multica(n)
     save()
@@ -563,8 +700,8 @@ def provision(n: str, action: str):
 
 # --- Setup: what makes an agent available for work ---------------------------
 # Adding an agent is one operation, with three steps:
-#   1. "rookery": its container, its Forgejo user, its wuji token and its Multica
-#      runtime account (provision, above);
+#   1. "rookery": its container, its Forgejo user and SSH key, its wuji token and its
+#      Multica runtime account (provision, above);
 #   2. "forgejo_team": that Forgejo user is a member of FORGEJO_TEAM;
 #   3. "multica_agent": a Multica agent in MULTICA_WORKSPACE, on the runtime its container registers.
 # Steps 2 and 3 are optional (off when not configured) and recorded in state[n]["setup"] as
@@ -677,10 +814,10 @@ def finish_multica(n: str):
         except NotYet as e:
             if time.monotonic() >= deadline:
                 set_step(n, "multica_agent", "failed",
-                         f"{e}, still not there after {MULTICA_RUNTIME_WAIT:g} s. Its logs say why; "
-                         "fix that, then Repair.")
+                         f"{e}, still not there after {MULTICA_RUNTIME_WAIT:g} s{container_trouble(n)}. "
+                         "Its logs say why; fix that, then Repair.")
                 return
-            set_step(n, "multica_agent", "working", str(e))
+            set_step(n, "multica_agent", "working", f"{e}{container_trouble(n)}")
         except Exception as e:  # noqa: BLE001 - recorded on the agent, never left at "working"
             with lock:
                 if a := state.get(n):
@@ -688,6 +825,16 @@ def finish_multica(n: str):
                     audit("multica-agent", n, detail)
             return
         time.sleep(MULTICA_POLL)
+
+
+def container_trouble(n: str) -> str:
+    """While step 3 waits: say so if the container isn't running, since then its daemon never registers."""
+    try:
+        c = container(n)
+        status = c.status if c else "missing"
+    except (HTTPException, DockerException):
+        return ""
+    return "" if status == "running" else f" (but its container is {status}: see its logs)"
 
 
 def start_multica(n: str):
@@ -711,7 +858,9 @@ def setup_view(n: str, status: str) -> dict:
         first = {"state": "failed", "detail": "its container is missing: Start or Repair recreates it"}
     else:
         fj = (a.get("forgejo") or {}).get("user")
+        key = (a.get("ssh_key") or {}).get("key")
         first = {"state": "done", "detail": f"container {cname(n)}" + (f", Forgejo user {fj}" if fj else "")
+                 + (f", SSH key {fingerprint(key)}" if key else "")
                  + (", wuji token" if a.get("wuji") else "") + (", Multica token" if a.get("multica") else "")}
     steps = [{"step": "rookery", **first}]
     for step, on in (("forgejo_team", team_configured()), ("multica_agent", multica_configured())):
@@ -871,7 +1020,8 @@ def create_agent(spec: Spec):
         harness, model = resolve_harness(spec)
         data = spec.model_dump(mode="json") | {"harness": harness, "model": model}
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
-                            "secrets": data["secrets"], "forgejo": None, "wuji": None, "multica": None,
+                            "secrets": data["secrets"], "forgejo": None, "ssh_key": None, "wuji": None,
+                                     "multica": None,
                             "last_error": None, "setup": {}}
         save()
         provision(spec.name, "create")
@@ -924,8 +1074,8 @@ def stop_agent(name: str):
 
 @app.delete("/agents/{name}", status_code=204)
 def delete_agent(name: str):
-    """Remove the container and its home volume, and revoke its wuji and Multica tokens. The
-    Forgejo user and the Multica account are kept."""
+    """Remove the container and its home volume (with its SSH key, which is taken off its Forgejo
+    user too), and revoke its wuji and Multica tokens. The Forgejo user and the Multica account are kept."""
     with lock:
         a = get(name)
         if c := container(name):
@@ -934,6 +1084,7 @@ def delete_agent(name: str):
             dk.volumes.get(vname(name)).remove()
         except NotFound:
             pass
+        ssh_key_remove(name, a)
         wuji_revoke(name, a)
         del state[name]  # a step-3 thread for it stops at its next look
         workers.pop(name, None)

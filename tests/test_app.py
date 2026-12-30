@@ -133,8 +133,9 @@ def test_delete(client):
 
 
 class FakeForgejo(BaseHTTPRequestHandler):
-    """Just enough of the Forgejo API for forgejo_account()."""
+    """Just enough of the Forgejo API for forgejo_account() and ssh_key()."""
     users: dict = {}
+    keys: list = []
     calls: list = []
 
     def _reply(self, code, body=None):
@@ -144,7 +145,10 @@ class FakeForgejo(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.calls.append(("GET", self.path, self.headers["Authorization"]))
-        u = self.users.get(self.path.rsplit("/", 1)[1])
+        path, _, query = self.path.partition("?")
+        if path.endswith("/keys"):
+            return self._reply(200, list(self.keys) if "page=1" in query else [])
+        u = self.users.get(path.rsplit("/", 1)[1])
         self._reply(200, u) if u else self._reply(404, {"message": "not found"})
 
     def do_POST(self):
@@ -153,6 +157,9 @@ class FakeForgejo(BaseHTTPRequestHandler):
         if self.path == "/api/v1/admin/users":
             self.users[body["username"]] = body
             self._reply(201, body)
+        elif self.path.endswith("/keys"):
+            self.keys.append({"id": len(self.keys) + 1, "key": body["key"]})
+            self._reply(201, self.keys[-1])
         else:
             self._reply(201, {"sha1": "fj-agent-token-xyz"})
 
@@ -160,6 +167,11 @@ class FakeForgejo(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers["Content-Length"]))
         self.calls.append(("PATCH", self.path, self.headers["Authorization"]))
         self._reply(200, {})
+
+    def do_DELETE(self):
+        self.calls.append(("DELETE", self.path, self.headers["Authorization"]))
+        self.keys[:] = [k for k in self.keys if not self.path.endswith(f"/keys/{k['id']}")]
+        self._reply(204)
 
     def log_message(self, *a):
         pass
@@ -175,8 +187,19 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         assert r.status_code == 201, r.text
         assert r.json()["forgejo_user"] == "ahtest-f1" and "fj-agent-token-xyz" not in r.text
         assert FakeForgejo.users["ahtest-f1"]["full_name"] == "AgentHost f1"
-        (_, _, a1), (_, _, a2), (_, path, a3) = FakeForgejo.calls
+        (_, _, a1), (_, _, a2), (_, path, a3), *key_calls = FakeForgejo.calls
         assert a1 == a2 == "token fj-admin-token" and path == "/api/v1/users/ahtest-f1/tokens" and a3.startswith("Basic ")
+        # The SSH key pair is made in its home volume; its public key is registered with the admin token.
+        assert [(m, p.partition("?")[0]) for m, p, _ in key_calls] == [
+            ("GET", "/api/v1/users/ahtest-f1/keys"), ("POST", "/api/v1/admin/users/ahtest-f1/keys")]
+        assert all(a == "token fj-admin-token" for _, _, a in key_calls)
+        pub = ah.dk.containers.run(ah.IMAGE, entrypoint=["cat", "/home/node/.ssh/id_ed25519.pub"],
+                                   volumes={"ahtest-f1-home": {"bind": "/home/node", "mode": "ro"}},
+                                   remove=True).decode()
+        assert [k["key"] for k in FakeForgejo.keys] == [" ".join(pub.split()[:2])]
+        assert "SSH key SHA256:" in r.json()["setup"]["steps"][0]["detail"]
+        assert client.post("/agents/f1/restart", headers=H).status_code == 200
+        assert len(FakeForgejo.keys) == 1 and len([c for c in FakeForgejo.calls if c[0] == "POST"]) == 3
         env = ah.dk.api.inspect_container("ahtest-f1")["Config"]["Env"]
         assert "FORGEJO_USER=ahtest-f1" in env and "FORGEJO_TOKEN=fj-agent-token-xyz" in env
         assert not any("fj-admin-token" in e for e in env)  # the admin token never reaches an agent
@@ -185,8 +208,10 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         assert "forgejo=[REDACTED]" in client.get("/agents/f1/logs", headers=H).text
         # Recreating reclaims the same user; a user AgentHost didn't create is refused.
         client.delete("/agents/f1", headers=H)
+        assert FakeForgejo.keys == []  # its key went with its home
         assert client.post("/agents", json=spec("f1"), headers=H).status_code == 201
-        assert FakeForgejo.calls[-2][0] == "PATCH"
+        assert ("PATCH", "/api/v1/admin/users/ahtest-f1") in [(m, p) for m, p, _ in FakeForgejo.calls]
+        assert len(FakeForgejo.keys) == 1  # a new home, a new key
         client.delete("/agents/f1", headers=H)
         FakeForgejo.users["ahtest-f2"] = {"login": "ahtest-f2", "full_name": "A Human"}
         r = client.post("/agents", json=spec("f2"), headers=H)

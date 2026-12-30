@@ -8,7 +8,7 @@ To audit it, read `agenthost/app.py` (the service), `agenthost/web.py` (the brow
 
 **Add agent** (the UI's form, or `POST /agents`) is the one operation that makes an agent available for work. It does three steps, and the agent's page (and `setup` in the API) shows each one:
 
-1. **Container and credentials.** Its container, its own Forgejo user, its wuji token, and — when `MULTICA_WORKSPACE` is set — its own Multica account (below).
+1. **Container and credentials.** Its container, its own Forgejo user and SSH key (below), its wuji token, and — when `MULTICA_WORKSPACE` is set — its own Multica account (below). If any of these fails, AgentHost does not start or recreate the container, and the step says what failed, e.g. `Forgejo SSH key registration failed (401): …`.
 2. **Forgejo team** (when `FORGEJO_TEAM` is set, e.g. `northworld/agents`). Its Forgejo user joins that team, so it can work in the team's repositories. This uses `FORGEJO_TEAM_TOKEN` (scope `write:organization`; defaults to the admin token, if that has the scope).
 3. **Multica registration** (when `MULTICA_WORKSPACE` is set). A container on its own only gives Multica a *runtime*, which can't be assigned anything. Once the container's daemon has registered its runtimes (a minute or two), AgentHost creates the assignable Multica *agent*: same name, capitalised (`richard` → `Richard`), on the runtime of the agent's harness, with the agent's model. A Multica agent that already has that name (you made it) is kept as it is. It waits `MULTICA_RUNTIME_WAIT` seconds (900) for the runtime, then fails the step with a pointer to the agent's logs.
 
@@ -38,13 +38,14 @@ One image, `agenthost/agent`, built locally from `agenthost/images/Dockerfile`:
 
 On every start, `entrypoint.sh`:
 
-1. Generates `~/.ssh/id_ed25519` (once).
-2. If Forgejo is configured: registers that key on the agent's own Forgejo user, trusts Forgejo's SSH host key, sets git `user.name`/`user.email` to that user, and rewrites `FORGEJO_URL` (e.g. `https://git.example.com/…`) to SSH so clones and pushes need no password. `FORGEJO_TOKEN` is in the environment for API calls (opening PRs).
-3. If Multica is configured: `multica login --token` with the agent's own account's token, then runs `multica daemon start --foreground` as the container's main process with daemon ID `agenthost-<name>`, so restarts reattach to the same runtime. The daemon detects `claude`, `codex` and `opencode` and registers them. If login fails, the container exits and the error is in its logs.
+1. If Forgejo is configured: trusts Forgejo's SSH host key, sets git `user.name`/`user.email` to the agent's own Forgejo user, and rewrites `FORGEJO_URL` (e.g. `https://git.example.com/…`) to SSH so clones and pushes need no password. The SSH key is already there and registered (see **SSH keys** below); the entrypoint makes no Forgejo API call. `FORGEJO_TOKEN` is in the environment for API calls (opening PRs).
+2. If Multica is configured: `multica login --token` with the agent's own account's token, then runs `multica daemon start --foreground` as the container's main process with daemon ID `agenthost-<name>`, so restarts reattach to the same runtime. The daemon detects `claude`, `codex` and `opencode` and registers them. If login fails, the container exits and the error is in its logs.
 
 Without a Multica account (`MULTICA_SERVER_URL` or `MULTICA_WORKSPACE` unset, or its step failed) the container just idles, so you can `docker exec` in. The account's token is only ever sent to `MULTICA_SERVER_URL`, never to the CLI's built-in default server.
 
 **Forgejo users.** On create, AgentHost uses `FORGEJO_ADMIN_TOKEN` to create user `agenthost-<name>` (full name `AgentHost <name>`) and mints it an access token (scope `all`, bounded by what that user may do). The admin token never enters a container. The agent's token is stored like any other secret. Give the agent access by adding its user as a collaborator, or to a team. Deleting an agent keeps its Forgejo user (and its history); recreating an agent with the same name reuses the user. AgentHost refuses to touch an existing Forgejo user it didn't create.
+
+**SSH keys.** Part of step 1, before the container starts. AgentHost makes the agent's key pair, `~/.ssh/id_ed25519`, in its home volume: `ssh-keygen` runs in a one-shot container of the agent image with only that volume mounted and no network, so the private key never leaves the volume. Only the public key (derived from the private key, so it is the one git uses) comes back, and AgentHost registers it with `FORGEJO_ADMIN_TOKEN` through Forgejo's admin API (`POST /api/v1/admin/users/{user}/keys`) on the Forgejo user in its own record of the agent: the container supplies a key, never the account it goes on. Start, restart and Repair reuse the key pair, and a key that is already on the user counts as registered, so no duplicates are made. A key on another account is refused (Forgejo's `422`). If Forgejo can't be reached, a key registered on an earlier start doesn't hold the container. Deleting the agent removes the key from the Forgejo user, since its private half goes with the home volume. (The container can't register its own key: Forgejo refuses key changes made with an access token, `401`.)
 
 **Model calls.** Every agent's model calls go through wuji to MLflow; there is no provider choice. See [wuji](#wuji-model-calls-through-mlflow). An agent's `env`/`secrets` are for anything else it needs (e.g. `OPENAI_API_KEY` for Codex, which does not go through wuji yet).
 
@@ -69,7 +70,7 @@ Which model an agent uses is otherwise chosen in Multica.
 - **Fixed container template:** uid 1000 with sudo *inside* the container, Docker's default capabilities minus `NET_RAW`, `MKNOD` and `AUDIT_WRITE`, default seccomp/AppArmor profiles, pids limit, CPU and memory limits (swap equal to memory). Exactly one mount: a named volume `agenthost-<name>-home` at `/home/node`. No bind mounts, no devices, no privileged mode, no host network/PID/IPC, no Docker socket. Containers join the dedicated `agenthost` bridge network.
 - **The agent owns its container, not the host.** Root inside the container is what agents need to install things. Run Docker rootless (or with `userns-remap`) so container root maps to an unprivileged host user.
 - **Ownership:** the service only touches containers named `agenthost-*` that carry the `agenthost.managed=true` label. A name that collides with an unmanaged container returns `409`.
-- **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage.
+- **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage. When `agenthost/images/` changes (a new `entrypoint.sh` with a new AgentHost), the image is rebuilt on the next start, reusing cached layers, and each agent moves to it then.
 - **Secrets** (yours, each agent's Forgejo, wuji and Multica tokens, `MULTICA_TOKEN`, the Forgejo team token, the Claude login) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
 - **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off. One exception: `GET /heartbeat` answers without the token, for the Northworld home page (the front door proxies it). It reports states only — compose services (name, state, health; set `AGENTHOST_HEARTBEAT_STACK` to name the stack, else it is detected), agent names, statuses and capacity in use — never env, secrets, error texts or logs.
@@ -113,7 +114,7 @@ Responses include `forgejo_user` (the agent's Forgejo login) but never its token
 
 ```json
 {"complete": false, "failed": false, "steps": [
-  {"step": "rookery", "state": "done", "detail": "container agenthost-richard, Forgejo user agenthost-richard, wuji token, Multica token"},
+  {"step": "rookery", "state": "done", "detail": "container agenthost-richard, Forgejo user agenthost-richard, SSH key SHA256:…, wuji token, Multica token"},
   {"step": "forgejo_team", "state": "done", "detail": "agenthost-richard is in northworld/agents"},
   {"step": "multica_agent", "state": "working", "detail": "waiting for its container to register its claude runtime in Multica"}]}
 ```
@@ -153,6 +154,8 @@ Integration tests against the local Docker daemon, with a stand-in image and a s
 ```sh
 uv venv && uv pip install -r requirements.txt pytest httpx && PYTHONPATH=. .venv/bin/pytest -q tests
 ```
+
+`tests/test_forgejo_ssh.py` registers an agent's SSH key on a real Forgejo and pushes a branch of a private repository over SSH with it, and checks the message when Forgejo refuses the key. With Docker it runs `codeberg.org/forgejo/forgejo:15-rootless` (`FORGEJO_IMAGE`), makes the key pair in a real home volume and pushes from a container on the agents' network. Without Docker, point `FORGEJO_BIN` at a Forgejo 15 binary. With neither, it is skipped.
 
 ## License
 

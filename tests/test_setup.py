@@ -6,11 +6,14 @@ small fakes. (test_app.py covers the container side against a real daemon.)
 """
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -60,10 +63,29 @@ class Fake(BaseHTTPRequestHandler):
 
 
 class FakeForgejo(Fake):
-    """Users, tokens, and the org's teams with their members."""
+    """Users, tokens, SSH keys, and the org's teams with their members. Like Forgejo, a key's
+    content can be on one account only (422), and `fail_keys` makes adding keys fail with that status."""
+    keys: dict = {}  # user -> [{"id", "key", "title"}]
+    fail_keys = None
+
     def answer(self):
         method, path, _, body = self.calls[-1]
+        page = int(parse_qs(urlsplit(path).query).get("page", ["1"])[0])
         path = urlsplit(path).path.removeprefix("/api/v1")
+        parts = path.strip("/").split("/")
+        if method == "GET" and parts[0] == "users" and parts[2:] == ["keys"]:
+            return (200, list(self.keys.get(parts[1], [])) if page == 1 else [])
+        if method == "POST" and parts[:2] == ["admin", "users"] and parts[3:] == ["keys"]:
+            if self.fail_keys:
+                return (self.fail_keys, {"message": f"auth method not allowed {ah.FORGEJO_ADMIN_TOKEN}"})
+            if any(k["key"] == body["key"] for ks in self.keys.values() for k in ks):
+                return (422, {"message": "Key content has been used as non-deploy key"})
+            key = {"id": 1 + sum(map(len, self.keys.values())), "key": body["key"], "title": body["title"]}
+            self.keys.setdefault(parts[2], []).append(key)
+            return (201, key)
+        if method == "DELETE" and parts[:2] == ["admin", "users"] and parts[3:4] == ["keys"]:
+            self.keys[parts[2]] = [k for k in self.keys.get(parts[2], []) if str(k["id"]) != parts[4]]
+            return (204, None)
         if method == "GET" and path.startswith("/users/"):
             return (404, {"message": "not found"})
         if method == "POST" and path == "/admin/users":
@@ -156,11 +178,28 @@ class Container:
     def remove(self, force=False):
         pass
 
+    def restart(self, timeout=None):
+        pass
+
+
+def homes(tmp_path):
+    """home_pubkey without Docker: the same key script, with a directory per agent as its home."""
+    if not shutil.which("ssh-keygen"):
+        pytest.skip("ssh-keygen not installed")
+
+    def home_pubkey(n):
+        home = tmp_path / "homes" / n
+        home.mkdir(parents=True, exist_ok=True)
+        return subprocess.run(["sh", "-c", ah.SSH_KEY_SCRIPT], env={"HOME": str(home), "KEY_COMMENT": f"ahtest-{n}",
+                                                                    "PATH": "/usr/bin:/bin"},
+                              capture_output=True, text=True, check=True).stdout
+    return home_pubkey
+
 
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     """A configured AgentHost with every step on: fake Forgejo and Multica, stubbed container side."""
-    FakeForgejo.calls, FakeForgejo.members = [], set()
+    FakeForgejo.calls, FakeForgejo.members, FakeForgejo.keys, FakeForgejo.fail_keys = [], set(), {}, None
     FakeMultica.calls, FakeMultica.agents, FakeMultica.runtimes, FakeMultica.fail = [], [], [], False
     FakeMultica.members, FakeMultica.pending, FakeMultica.pats = set(), [], []
     FakeMultica.revoked, FakeMultica.requested, FakeMultica.fail_mint = set(), "", False
@@ -177,11 +216,13 @@ def world(monkeypatch, tmp_path):
                      WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin", CLAUDE_CODE_OAUTH_TOKEN="sk-ant-login",
                      run=lambda n: running.add(n), container=lambda n: Container() if n in running else None,
                      wuji_token=lambda n: {"id": f"w-{n}", "token": f"wuji-{n}"}, wuji_revoke=lambda n, a: None,
+                     home_pubkey=homes(tmp_path),
                      ).items():
         monkeypatch.setattr(ah, k, v)
     monkeypatch.setattr(ah, "multica_code_container", lambda: FakeCodeSource())
     ah.workers.clear()
-    yield {"forgejo": FakeForgejo, "multica": FakeMultica, "running": running, "client": TestClient(ah.app)}
+    yield {"forgejo": FakeForgejo, "multica": FakeMultica, "running": running, "client": TestClient(ah.app),
+           "homes": tmp_path / "homes"}
     for t in list(ah.workers.values()):
         ah.state.clear()  # stops the step-3 threads at their next look
         t.join(5)
@@ -464,3 +505,194 @@ def test_credentials_only_go_to_configured_addresses(world, monkeypatch):
     monkeypatch.setattr(ah, "FORGEJO_URL", "")
     env = ah.container_env("nw16")
     assert not {"MULTICA_SERVER_URL", "MULTICA_TOKEN", "FORGEJO_URL", "FORGEJO_TOKEN"} & set(env), env
+
+
+# --- SSH key: part of step 1, registered by AgentHost with Forgejo's admin API (PRAX-62) -----------
+def home_key(world, n) -> str:
+    return " ".join((world["homes"] / n / ".ssh" / "id_ed25519.pub").read_text().split()[:2])
+
+
+def key_posts(fj) -> list:
+    return [x for x in fj.calls if x[0] == "POST" and x[1].endswith("/keys")]
+
+
+def test_ssh_key_registered_with_the_admin_api(world):
+    c, fj = world["client"], world["forgejo"]
+    r = c.post("/agents", json={"name": "nw20", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 201, r.text
+    pub = home_key(world, "nw20")
+    (method, path, headers, body), = key_posts(fj)
+    # On the account in AgentHost's record, with the admin token; only the public key is sent.
+    assert path == "/api/v1/admin/users/ahtest-nw20/keys" and headers["Authorization"] == "token fj-admin-token"
+    assert body == {"title": "ahtest-nw20", "key": pub, "read_only": False}
+    assert not [x for x in fj.calls if x[1].startswith("/api/v1/user/keys")]  # never the agent's own token
+    first = next(s for s in r.json()["setup"]["steps"] if s["step"] == "rookery")
+    assert first["state"] == "done" and f"SSH key {ah.fingerprint(pub)}" in first["detail"]
+    fp = subprocess.run(["ssh-keygen", "-lf", world["homes"] / "nw20" / ".ssh" / "id_ed25519.pub"],
+                        capture_output=True, text=True, check=True).stdout.split()[1]
+    assert ah.fingerprint(pub) == fp
+    private = (world["homes"] / "nw20" / ".ssh" / "id_ed25519").read_bytes()
+    # Start, restart and repair reuse the key: nothing new is made or registered.
+    for action in ("start", "restart", "repair"):
+        world["running"].add("nw20")
+        assert c.post(f"/agents/nw20/{action}", headers=H).status_code == 200, action
+    assert (world["homes"] / "nw20" / ".ssh" / "id_ed25519").read_bytes() == private
+    assert len(key_posts(fj)) == 1 and [k["key"] for k in fj.keys["ahtest-nw20"]] == [pub]
+    assert ah.state["nw20"]["ssh_key"] == {"user": "ahtest-nw20", "key": pub, "id": 1}
+    # Delete takes the key off the Forgejo user: its private half went with the home volume.
+    assert c.delete("/agents/nw20", headers=H).status_code == 204
+    assert fj.keys["ahtest-nw20"] == []
+
+
+def test_already_registered_identical_key_counts(world):
+    """A key that is on its user already (an earlier AgentHost, or by hand) is success, not a duplicate."""
+    c, fj = world["client"], world["forgejo"]
+    pub = " ".join(ah.home_pubkey("nw21").split()[:2])  # the key pair is in its home already
+    fj.keys["ahtest-nw21"] = [{"id": 9, "key": pub + " made by hand", "title": "mine"}]
+    r = c.post("/agents", json={"name": "nw21", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 201, r.text
+    assert not key_posts(fj) and len(fj.keys["ahtest-nw21"]) == 1 and ah.state["nw21"]["ssh_key"]["id"] == 9
+
+
+def test_ssh_key_refused_shows_the_step(world):
+    """Forgejo refuses the key: step 1 says so, with the HTTP status and no credential, instead of
+    step 3 waiting for a runtime that never comes; the container is not started. Repair recovers."""
+    c, fj = world["client"], world["forgejo"]
+    fj.fail_keys = 401
+    r = c.post("/agents", json={"name": "nw22", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 502
+    assert "Forgejo SSH key registration failed (401)" in r.text and "fj-admin-token" not in r.text
+    assert "nw22" not in world["running"]
+    body = c.get("/agents/nw22", headers=H).json()
+    first, team, mul = body["setup"]["steps"]
+    assert first["step"] == "rookery" and first["state"] == "failed"
+    assert first["detail"] == "Forgejo SSH key registration failed (401): auth method not allowed [REDACTED]"
+    assert mul["state"] == "waiting" and "step 1" in mul["detail"] and "register" not in mul["detail"]
+    assert "fj-admin-token" not in json.dumps(body) and "fj-agent-token" not in json.dumps(body)
+    ui = TestClient(ah.app, base_url="https://testserver")
+    ui.post("/ui/login", data={"token": "t" * 32})
+    page = ui.get("/ui/agents/nw22").text
+    assert "Forgejo SSH key registration failed (401)" in page and "fj-admin-token" not in page
+    assert "waiting for its container to register" not in page
+    # Fixed in Forgejo: Repair registers the key and starts the container.
+    fj.fail_keys = None
+    r = c.post("/agents/nw22/repair", headers=H)
+    assert r.status_code == 200 and steps(r.json())["rookery"] == "done" and "nw22" in world["running"]
+    assert [k["key"] for k in fj.keys["ahtest-nw22"]] == [home_key(world, "nw22")]
+
+
+def test_key_on_another_account_is_refused(world):
+    c, fj = world["client"], world["forgejo"]
+    pub = " ".join(ah.home_pubkey("nw23").split()[:2])
+    fj.keys["someone-else"] = [{"id": 5, "key": pub, "title": "theirs"}]
+    r = c.post("/agents", json={"name": "nw23", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 502 and "Forgejo SSH key registration failed (422)" in r.text
+    assert fj.keys["someone-else"][0]["id"] == 5 and "ahtest-nw23" not in fj.keys
+
+
+def test_agent_cannot_choose_the_account(world, monkeypatch):
+    """The container supplies only the key, and only a key is accepted from it; the account is
+    AgentHost's record of the agent's own Forgejo user, whatever the key file says."""
+    c, fj = world["client"], world["forgejo"]
+    real = ah.home_pubkey
+    monkeypatch.setattr(ah, "home_pubkey", lambda n: real(n).strip() + ' {"user": "root"}\nadmin\n')
+    assert c.post("/agents", json={"name": "nw24", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    (_, path, _, body), = key_posts(fj)
+    assert path == "/api/v1/admin/users/ahtest-nw24/keys" and body["key"] == home_key(world, "nw24")
+    monkeypatch.setattr(ah, "home_pubkey", lambda n: '{"key": "x", "user": "root"}')
+    r = c.post("/agents/nw24/repair", headers=H)
+    assert r.status_code == 502 and "not a usable key" in r.text and len(key_posts(fj)) == 1
+    r = c.post("/agents", json={"name": "nw25", "env": {"FORGEJO_USER": "root"}, "cpus": 0.25, "memory_mb": 256},
+               headers=H)
+    assert r.status_code == 422
+
+
+def test_unreachable_forgejo_keeps_a_registered_key(world, monkeypatch):
+    """Forgejo restarting while AgentHost starts its agents: a key registered on an earlier start
+    doesn't hold the container. A key never registered does."""
+    c = world["client"]
+    assert c.post("/agents", json={"name": "nw26", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    monkeypatch.setattr(ah, "FORGEJO_URL", "http://127.0.0.1:9")
+    world["running"].discard("nw26")
+    r = c.post("/agents/nw26/start", headers=H)
+    assert r.status_code == 200 and steps(r.json())["rookery"] == "done" and "nw26" in world["running"]
+    ah.state["nw26"]["ssh_key"] = None
+    r = c.post("/agents/nw26/repair", headers=H)
+    assert r.status_code == 502 and "Forgejo SSH key registration failed: cannot reach" in r.text
+
+
+def test_multica_wait_says_when_the_container_is_not_running(world, monkeypatch):
+    """The reported symptom: a container in a restart loop looked like a slow Multica registration."""
+    class Looping(Container):
+        status = "restarting"
+    c = world["client"]
+    assert c.post("/agents", json={"name": "nw27", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    monkeypatch.setattr(ah, "container", lambda n: Looping())
+    s = wait_step("nw27", "multica_agent", "working", saying="its container is restarting")
+    assert "register its claude runtime" in s["detail"]
+
+
+def test_image_rebuilt_when_images_dir_changes(monkeypatch, tmp_path):
+    """A new entrypoint.sh reaches agents with the AgentHost that ships it, not only after Rebuild image."""
+    (tmp_path / "Dockerfile").write_text("FROM scratch\n")
+    monkeypatch.setattr(ah, "IMAGES_DIR", tmp_path)
+    built = []
+
+    class Img:
+        def __init__(self, labels):
+            self.labels = labels
+
+    class Images:
+        current = None
+
+        def get(self, tag):
+            if self.current is None:
+                raise ah.ImageNotFound("no")
+            return self.current
+
+        def build(self, **kw):
+            built.append(kw)
+            self.current = Img(kw["labels"])
+            return self.current, []
+    monkeypatch.setattr(ah, "dk", mock.MagicMock(images=Images()))
+    ah.build()
+    ah.build()
+    assert len(built) == 1 and built[0]["labels"][f"{ah.PREFIX}.images"] == ah.images_digest()
+    assert not built[0]["nocache"] and not built[0]["pull"]
+    (tmp_path / "entrypoint.sh").write_text("#!/bin/sh\n")
+    ah.build()
+    assert len(built) == 2
+
+
+def test_entrypoint_starts_the_daemon_without_touching_forgejos_api(tmp_path):
+    """The restart loop: entrypoint.sh POSTed the key with the agent's token, Forgejo answered 401,
+    and `curl -f` under `set -e` exited before the Multica daemon. Now it reaches the daemon."""
+    if not shutil.which("ssh-keygen") or not shutil.which("git"):
+        pytest.skip("ssh-keygen or git not installed")
+    home, stub = tmp_path / "home", tmp_path / "bin"
+    home.mkdir()
+    stub.mkdir()
+    for tool, script in {"curl": 'echo "$@" >> "$HOME/../curl-args"; exit 22',  # Forgejo saying 401
+                         "multica": 'echo "$@" >> "$HOME/../multica-args"',
+                         "ssh-keyscan": "exit 1", "sleep": "exit 0"}.items():
+        (stub / tool).write_text(f"#!/bin/sh\n{script}\n")
+        (stub / tool).chmod(0o755)
+    entrypoint = Path(ah.__file__).parent / "images" / "entrypoint.sh"
+    env = {"HOME": str(home), "PATH": f"{stub}:/usr/bin:/bin", "AGENTHOST_NAME": "richard",
+           "FORGEJO_URL": "http://forgejo:3000", "FORGEJO_USER": "agenthost-richard", "FORGEJO_TOKEN": "fj-agent",
+           "FORGEJO_SSH_PORT": "2222", "GIT_EMAIL": "agenthost-richard@noreply.forgejo",
+           "MULTICA_SERVER_URL": "http://multica", "MULTICA_TOKEN": "mul_runtime_1"}
+    subprocess.run(["sh", "-c", ah.SSH_KEY_SCRIPT], check=True, capture_output=True,
+                   env={"HOME": str(home), "KEY_COMMENT": "x", "PATH": "/usr/bin:/bin"})  # the key pair AgentHost made before the container started
+    r = subprocess.run(["bash", str(entrypoint)], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "starting multica daemon" in r.stdout
+    calls = (tmp_path / "multica-args").read_text().splitlines()
+    assert calls[0] == "login --token mul_runtime_1" and calls[-1].startswith("daemon start --foreground")
+    assert not (tmp_path / "curl-args").exists()  # no Forgejo API call from the container
+    gitcfg = (home / ".gitconfig").read_text()
+    assert 'insteadOf = http://forgejo:3000/' in gitcfg and "ssh://git@forgejo:2222/" in gitcfg
+    # Without a key (the home was lost), it still starts, and says how to get one.
+    (home / ".ssh" / "id_ed25519").unlink()
+    r = subprocess.run(["bash", str(entrypoint)], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "no SSH key" in r.stdout and "Repair" in r.stdout

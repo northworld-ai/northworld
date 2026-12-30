@@ -6,7 +6,8 @@
 # Inputs (set by AgentHost, see run() in app.py):
 #   AGENTHOST_NAME                       this agent's name
 #   FORGEJO_URL FORGEJO_USER FORGEJO_TOKEN FORGEJO_SSH_PORT GIT_EMAIL
-#                                        this agent's own Forgejo account (optional)
+#                                        this agent's own Forgejo account (optional); its SSH
+#                                        key pair is already in ~/.ssh and registered on it
 #   MULTICA_SERVER_URL MULTICA_TOKEN     this agent's own Multica account (runtime-<name>):
 #                                        where its daemon registers (optional, AgentHost sets it)
 #   OLLAMA_API_KEY ANTHROPIC_MODEL       from the agent's own env/secrets: Ollama Cloud for Codex (optional)
@@ -15,20 +16,15 @@ set -euo pipefail
 log() { echo "[agenthost] $*"; }
 name=${AGENTHOST_NAME:?}
 
-# 1. SSH key (generated once, kept in the home volume).
-mkdir -p ~/.ssh && chmod 700 ~/.ssh
-[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -C "agenthost-$name" -f ~/.ssh/id_ed25519
-
-# 2. Forgejo: register the key on this agent's account, route git over SSH.
-if [ -n "${FORGEJO_TOKEN:-}" ]; then
+# 1. Forgejo: route git over SSH. AgentHost made the SSH key pair in this home volume and
+#    registered its public key on this agent's Forgejo user (with the admin API) before this
+#    container started, so nothing here talks to Forgejo's API: Forgejo refuses key changes
+#    made with a plain access token, and a failure here would only restart the container.
+if [ -n "${FORGEJO_URL:-}" ]; then
+  mkdir -p ~/.ssh && chmod 700 ~/.ssh
+  [ -f ~/.ssh/id_ed25519 ] \
+    || log "WARNING: no SSH key in ~/.ssh; git over SSH fails until Repair in AgentHost makes and registers one"
   host=${FORGEJO_URL#*://}; host=${host%%/*}; host=${host%%:*}; port=${FORGEJO_SSH_PORT:-22}
-  api() { curl -fsS -H "Authorization: token $FORGEJO_TOKEN" -H 'Content-Type: application/json' "$@"; }
-  pub=$(cut -d' ' -f1,2 ~/.ssh/id_ed25519.pub)
-  if ! api "$FORGEJO_URL/api/v1/user/keys?limit=50" | jq -e --arg k "$pub" 'any(.[]; .key | startswith($k))' >/dev/null; then
-    api -X POST "$FORGEJO_URL/api/v1/user/keys" \
-      -d "$(jq -n --arg t "agenthost-$name" --arg k "$pub" '{title: $t, key: $k}')" >/dev/null
-    log "registered SSH key with $FORGEJO_URL as $FORGEJO_USER"
-  fi
   known=$([ "$port" = 22 ] && echo "$host" || echo "[$host]:$port")
   ssh-keygen -F "$known" >/dev/null 2>&1 \
     || ssh-keyscan -T 10 -p "$port" "$host" 2>/dev/null >> ~/.ssh/known_hosts \
@@ -38,7 +34,7 @@ if [ -n "${FORGEJO_TOKEN:-}" ]; then
   git config --global url."ssh://git@$host:$port/".insteadOf "${FORGEJO_URL%/}/"
 fi
 
-# 3. Ollama Cloud (the UI's "Ollama Cloud" provider sets OLLAMA_API_KEY). Claude Code and OpenCode
+# 2. Ollama Cloud (the UI's "Ollama Cloud" provider sets OLLAMA_API_KEY). Claude Code and OpenCode
 #    need only env (ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN, and OpenCode's built-in `ollama-cloud`
 #    provider reads OLLAMA_API_KEY). Codex needs a provider in ~/.codex/config.toml, which Multica
 #    copies into each task. We own that file only while it carries our marker line, so a config
@@ -66,7 +62,7 @@ elif [ -e "$codex_cfg" ] && [ "$(head -n1 "$codex_cfg")" = "$marker" ]; then
   rm "$codex_cfg"
 fi
 
-# 4. wuji (agents created with `wuji`). Claude Code needs only env, which AgentHost sets. OpenCode
+# 3. wuji (agents created with `wuji`). Claude Code needs only env, which AgentHost sets. OpenCode
 #    needs a provider, and the Multica daemon sets OPENCODE_CONFIG_CONTENT itself, so it goes in
 #    OpenCode's global config, which OpenCode merges with the daemon's. The file holds no secret: it
 #    reads WUJI_URL and WUJI_TOKEN from the environment. Same ownership rule as the Codex file above.
@@ -104,7 +100,7 @@ elif [ -e "$oc_cfg" ] && [ "$(head -n1 "$oc_cfg")" = "$oc_marker" ]; then
   rm "$oc_cfg"
 fi
 
-# 5. Multica: log in (every boot, so a rotated token in .env takes effect), then
+# 4. Multica: log in (every boot, so a rotated token in .env takes effect), then
 #    the daemon is the container's main process. A fixed daemon ID means
 #    restarts and recreations reattach to the same runtime.
 if [ -n "${MULTICA_TOKEN:-}" ] && [ -n "${MULTICA_SERVER_URL:-}" ]; then

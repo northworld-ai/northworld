@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The agent's SSH key against a real Forgejo: AgentHost registers it, and the agent pushes over SSH.
+
+Forgejo is, in this order:
+  * FORGEJO_BIN: a forgejo binary (15.x, like the image Northworld ships), run in a temporary
+    directory. The key script then runs on this machine with a temporary home, and so does git.
+  * Docker: the image FORGEJO_IMAGE (default codeberg.org/forgejo/forgejo:15-rootless) on the agents'
+    network. The key pair is made by AgentHost's own one-shot container in a real home volume, and
+    git runs in a container of the stand-in agent image (tests/image) with that volume.
+Without either, these tests are skipped.
+"""
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+for k, v in dict(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
+                 AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
+                 AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024").items():
+    os.environ.setdefault(k, v)
+docker = pytest.importorskip("docker")
+from fastapi.testclient import TestClient  # noqa: E402
+
+try:
+    from agenthost import app as ah
+except docker.errors.DockerException:  # no Docker daemon: only the FORGEJO_BIN mode can run
+    with mock.patch.object(docker, "from_env", lambda: mock.MagicMock()):
+        from agenthost import app as ah
+
+H = {"Authorization": "Bearer " + "t" * 32}
+FORGEJO_IMAGE = os.environ.get("FORGEJO_IMAGE", "codeberg.org/forgejo/forgejo:15-rootless")
+ROOT_PASSWORD = "Root-" + secrets.token_hex(8)
+
+
+def docker_ok() -> bool:
+    try:
+        return bool(docker.from_env().ping())
+    except Exception:  # noqa: BLE001 - no daemon, no socket, no permission
+        return False
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def api(base, method, path, token, body=None):
+    req = urllib.request.Request(f"{base}/api/v1{path}", method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": f"token {token}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read() or b"null")
+
+
+def wait_up(url, seconds=180):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"{url}/api/v1/version", timeout=5) as r:
+                return json.loads(r.read())["version"]
+        except (OSError, ValueError):
+            time.sleep(1)
+    raise RuntimeError(f"Forgejo at {url} did not come up")
+
+
+class BinaryForgejo:
+    """forgejo web from FORGEJO_BIN, its key script and git on this machine."""
+    def __init__(self, binary, tmp: Path):
+        self.tmp, self.http, self.ssh = tmp, free_port(), free_port()
+        work = tmp / "forgejo"
+        (work / "custom" / "conf").mkdir(parents=True)
+        self.ini = work / "custom" / "conf" / "app.ini"
+        self.ini.write_text(f"""RUN_MODE = prod
+WORK_PATH = {work}
+[server]
+HTTP_ADDR = 127.0.0.1
+HTTP_PORT = {self.http}
+ROOT_URL = http://127.0.0.1:{self.http}/
+START_SSH_SERVER = true
+SSH_LISTEN_HOST = 127.0.0.1
+SSH_PORT = {self.ssh}
+SSH_LISTEN_PORT = {self.ssh}
+SSH_DOMAIN = 127.0.0.1
+BUILTIN_SSH_SERVER_USER = git
+[database]
+DB_TYPE = sqlite3
+PATH = {work}/data/forgejo.db
+[security]
+INSTALL_LOCK = true
+[service]
+DISABLE_REGISTRATION = true
+[log]
+LEVEL = Warn
+""")
+        self.cli = [binary, "--work-path", str(work), "--config", str(self.ini)]
+        subprocess.run([*self.cli, "migrate"], check=True, capture_output=True)
+        subprocess.run([*self.cli, "admin", "user", "create", "--admin", "--username", "root", "--password",
+                        ROOT_PASSWORD, "--email", "root@example.com", "--must-change-password=false"],
+                       check=True, capture_output=True)
+        self.token = subprocess.run([*self.cli, "admin", "user", "generate-access-token", "--username", "root",
+                                     "--scopes", "all", "--raw"], check=True, capture_output=True,
+                                    text=True).stdout.strip()
+        self.proc = subprocess.Popen([*self.cli, "web"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.url = f"http://127.0.0.1:{self.http}"
+        self.version = wait_up(self.url)
+
+    def ssh_url(self, repo):
+        return f"ssh://git@127.0.0.1:{self.ssh}/{repo}.git"
+
+    def home_pubkey(self, n):
+        home = self.home(n)
+        return subprocess.run(["sh", "-c", ah.SSH_KEY_SCRIPT], env={"HOME": str(home), "KEY_COMMENT": f"ahtest-{n}",
+                                                                    "PATH": "/usr/bin:/bin"},
+                              capture_output=True, text=True, check=True).stdout
+
+    def home(self, n):
+        h = self.tmp / "homes" / n
+        h.mkdir(parents=True, exist_ok=True)
+        return h
+
+    def git(self, n, script, **env):
+        """Run `script` as the agent: its home, so its own key, and nothing else."""
+        home = self.home(n)
+        return subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                              env={"HOME": str(home), "PATH": "/usr/bin:/bin", **env,
+                                   "GIT_SSH_COMMAND": f"ssh -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes "
+                                                      f"-o UserKnownHostsFile={home}/.ssh/known_hosts "
+                                                      f"-i {home}/.ssh/id_ed25519"})
+
+    def close(self):
+        self.proc.terminate()
+        self.proc.wait(10)
+
+
+class DockerForgejo:
+    """FORGEJO_IMAGE on the agents' network; keys and git in containers, as in production."""
+    name = "ahtest-it-forgejo"
+
+    def __init__(self, tmp: Path):
+        self.dk = ah.dk
+        ah.IMAGES_DIR = Path(__file__).parent / "image"  # the stand-in agent image: git, ssh, no agent CLIs
+        try:
+            self.dk.networks.get(ah.NETWORK)
+        except docker.errors.NotFound:
+            self.dk.networks.create(ah.NETWORK, driver="bridge", labels={ah.LABEL: "true"})
+        try:
+            self.dk.containers.get(self.name).remove(force=True)
+        except docker.errors.NotFound:
+            pass
+        self.c = self.dk.containers.run(
+            FORGEJO_IMAGE, name=self.name, detach=True, network=ah.NETWORK, labels={"ahtest.it": "forgejo"},
+            ports={"3000/tcp": ("127.0.0.1", None)},
+            environment={"FORGEJO__security__INSTALL_LOCK": "true", "FORGEJO__database__DB_TYPE": "sqlite3",
+                         "FORGEJO__server__SSH_DOMAIN": self.name, "FORGEJO__server__SSH_PORT": "2222",
+                         "FORGEJO__server__SSH_LISTEN_PORT": "2222",
+                         "FORGEJO__server__ROOT_URL": f"http://{self.name}:3000/",
+                         "FORGEJO__service__DISABLE_REGISTRATION": "true"})
+        self.c.reload()
+        port = self.c.attrs["NetworkSettings"]["Ports"]["3000/tcp"][0]["HostPort"]
+        self.url = f"http://127.0.0.1:{port}"
+        self.version = wait_up(self.url)
+        for _ in range(30):  # the web process migrates the database first
+            r = self.c.exec_run(["forgejo", "admin", "user", "create", "--admin", "--username", "root", "--password",
+                                 ROOT_PASSWORD, "--email", "root@example.com", "--must-change-password=false"])
+            if r.exit_code == 0:
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError(f"forgejo admin user create: {r.output.decode(errors='replace')}")
+        r = self.c.exec_run(["forgejo", "admin", "user", "generate-access-token", "--username", "root",
+                             "--scopes", "all", "--raw"])
+        assert r.exit_code == 0, r.output
+        self.token = r.output.decode().strip().splitlines()[-1]
+
+    def ssh_url(self, repo):
+        return f"ssh://git@{self.name}:2222/{repo}.git"
+
+    def home_pubkey(self, n):
+        return ah.home_pubkey(n)  # AgentHost's own: a one-shot container on the home volume
+
+    def git(self, n, script, **env):
+        try:
+            out = self.dk.containers.run(
+                ah.build().id, entrypoint=["sh", "-c", script], user="1000:1000", network=ah.NETWORK, remove=True,
+                volumes={ah.vname(n): {"bind": "/home/node", "mode": "rw"}}, stdout=True, stderr=True,
+                environment={"HOME": "/home/node", **env,
+                             "GIT_SSH_COMMAND": "ssh -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes "
+                                                "-i /home/node/.ssh/id_ed25519"})
+            return subprocess.CompletedProcess(script, 0, out.decode(errors="replace"), "")
+        except docker.errors.ContainerError as e:
+            return subprocess.CompletedProcess(script, e.exit_status, "", (e.stderr or b"").decode(errors="replace"))
+
+    def close(self):
+        self.c.remove(force=True)
+        for v in self.dk.volumes.list(filters={"label": f"{ah.LABEL}=true"}):
+            if v.name.startswith("ahtest-it"):
+                v.remove(force=True)
+
+
+@pytest.fixture(scope="module")
+def forgejo(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("forgejo")
+    if not shutil.which("git"):
+        pytest.skip("git not installed")
+    if binary := os.environ.get("FORGEJO_BIN"):
+        if not shutil.which("ssh-keygen"):
+            pytest.skip("ssh-keygen not installed")
+        fj = BinaryForgejo(binary, tmp)
+    elif docker_ok():
+        fj = DockerForgejo(tmp)
+    else:
+        pytest.skip("needs a real Forgejo: set FORGEJO_BIN, or run with a Docker daemon")
+    yield fj
+    fj.close()
+
+
+class Running:
+    """The agent's container, stubbed: what is tested here happens before it starts."""
+    status = "running"
+
+    def stats(self, stream=False):
+        return {}
+
+    def remove(self, force=False):
+        pass
+
+    def restart(self, timeout=None):
+        pass
+
+
+@pytest.fixture
+def agenthost(forgejo, monkeypatch, tmp_path):
+    """AgentHost pointed at the real Forgejo; wuji, Multica and the agent container itself stubbed."""
+    saved = dict(ah.state)
+    ah.state.clear()
+    running = set()
+    for k, v in dict(STATE=tmp_path / "agents.json", FORGEJO_URL=forgejo.url, FORGEJO_ADMIN_TOKEN=forgejo.token,
+                     FORGEJO_TEAM="", MULTICA_WORKSPACE="", WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin",
+                     home_pubkey=forgejo.home_pubkey, wuji_token=lambda n: {"id": n, "token": f"wuji-{n}"},
+                     wuji_revoke=lambda n, a: None, run=lambda n: running.add(n),
+                     container=lambda n: Running() if n in running else None).items():
+        monkeypatch.setattr(ah, k, v)
+    yield TestClient(ah.app)
+    ah.state.clear()
+    ah.state.update(saved)
+
+
+def staging_repo(fj, agent_user) -> str:
+    """A private repository, owned by root, that the agent's user may write to."""
+    name = "staging-" + secrets.token_hex(3)
+    api(fj.url, "POST", "/user/repos", fj.token, {"name": name, "private": True, "auto_init": True})
+    api(fj.url, "PUT", f"/repos/root/{name}/collaborators/{agent_user}", fj.token, {"permission": "write"})
+    return f"root/{name}"
+
+
+def test_key_registered_and_ssh_push(forgejo, agenthost):
+    c, n = agenthost, "it-richard"
+    r = c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 201, r.text
+    user = r.json()["forgejo_user"]
+    assert user == f"ahtest-{n}"
+    keys = api(forgejo.url, "GET", f"/users/{user}/keys", forgejo.token)
+    assert len(keys) == 1 and keys[0]["key"].split()[:2] == ah.state[n]["ssh_key"]["key"].split()
+    assert f"SSH key {keys[0]['fingerprint']}" in r.json()["setup"]["steps"][0]["detail"]
+    # Restart and Repair reuse the key; a record lost while the key is on Forgejo is not a duplicate.
+    for action in ("restart", "repair"):
+        assert c.post(f"/agents/{n}/{action}", headers=H).status_code == 200
+    ah.state[n]["ssh_key"] = None
+    assert c.post(f"/agents/{n}/repair", headers=H).status_code == 200
+    assert [k["id"] for k in api(forgejo.url, "GET", f"/users/{user}/keys", forgejo.token)] == [keys[0]["id"]]
+    # The agent clones a private repository and pushes a branch, over SSH, with its own key.
+    repo = staging_repo(forgejo, user)
+    g = forgejo.git(n, 'set -eu; cd "$(mktemp -d)"; git clone -q "$REPO" wc; cd wc; git checkout -qb prax-62-ssh; '
+                       'echo ok > pushed.txt; git add pushed.txt; '
+                       'git -c user.name=agent -c user.email=agent@example.com commit -qm "over ssh"; '
+                       'git push -q origin prax-62-ssh', REPO=forgejo.ssh_url(repo))
+    assert g.returncode == 0, g.stdout + g.stderr
+    branch = api(forgejo.url, "GET", f"/repos/{repo}/branches/prax-62-ssh", forgejo.token)
+    assert branch["commit"]["message"].strip() == "over ssh"
+    # Delete takes the key off the user.
+    assert c.delete(f"/agents/{n}", headers=H).status_code == 204
+    assert api(forgejo.url, "GET", f"/users/{user}/keys", forgejo.token) == []
+
+
+def test_refused_registration_shows_the_step(forgejo, agenthost, monkeypatch):
+    """Forgejo refuses the key: step 1 fails naming the registration and Forgejo's status, without
+    a credential, and the container is not started. Repair registers it once Forgejo accepts."""
+    c, n = agenthost, "it-refused"
+    ah.state[n] = {"spec": {**ah.Spec(name=n, cpus=0.5, memory_mb=256).model_dump(), "harness": "opencode",
+                            "model": "wuji/glm-5.3"},
+                   "secrets": {}, "forgejo": ah.forgejo_account(n), "ssh_key": None, "wuji": None, "multica": None,
+                   "last_error": None, "setup": {}}
+    agent_token = ah.state[n]["forgejo"]["token"]
+    # Why the entrypoint had to stop: the agent's own token may not add keys (Forgejo 15: 401).
+    pub = forgejo.home_pubkey(n).split()[:2]
+    with pytest.raises(urllib.error.HTTPError) as e:
+        api(forgejo.url, "POST", "/user/keys", agent_token, {"title": "x", "key": " ".join(pub)})
+    assert e.value.code == 401
+    # A Forgejo admin token that is not an admin's: the admin API refuses.
+    monkeypatch.setattr(ah, "FORGEJO_ADMIN_TOKEN", agent_token)
+    r = c.post(f"/agents/{n}/repair", headers=H)
+    assert r.status_code == 502 and "Forgejo SSH key registration failed (403)" in r.text
+    first = c.get(f"/agents/{n}", headers=H).json()["setup"]["steps"][0]
+    assert first["state"] == "failed" and first["detail"].startswith("Forgejo SSH key registration failed (403)")
+    assert agent_token not in r.text and agent_token not in first["detail"]
+    assert api(forgejo.url, "GET", f"/users/ahtest-{n}/keys", forgejo.token) == []
+    monkeypatch.setattr(ah, "FORGEJO_ADMIN_TOKEN", forgejo.token)
+    r = c.post(f"/agents/{n}/repair", headers=H)
+    assert r.status_code == 200 and r.json()["setup"]["steps"][0]["state"] == "done"
+    assert len(api(forgejo.url, "GET", f"/users/ahtest-{n}/keys", forgejo.token)) == 1
