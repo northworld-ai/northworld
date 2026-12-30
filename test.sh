@@ -255,6 +255,11 @@ assert cc["rookery"]["environment"]["FORGEJO_SSH_PORT"] == "2222", "agents' http
 print("ok: the web port and the SSH port on 127.0.0.1; agents see only their door and wuji; the socket, names and MLflow are where the design says")
 EOF
 
+# The provider table (providers/providers.toml) is valid, and its validator holds.
+python3 -I providers/providers.py check
+python3 -I providers/test_providers.py
+echo "ok: the provider table validates, and so does its validator"
+
 PYTHONPYCACHEPREFIX=$tmp/pycache python3 -m py_compile bootstrap/multica-init.py bootstrap/agents-init.py
 if command -v shellcheck >/dev/null; then
   shellcheck -s sh bootstrap/setup.sh

@@ -12,6 +12,7 @@ This repository is a `compose.yaml` that wires the services together, the script
 | `bootstrap/forgejo-init.sh` | `forgejo-init` | your Forgejo account, the agents' organisation and team, the starter repository, a copy of each repository in `NORTHWORLD_REPOS`, and the Rookery's tokens |
 | `bootstrap/multica-init.py` | `multica-init` | signs in to Multica, creates the workspace, mints the Rookery's and your browser's tokens, and sets the workspace's issue prefix and repository list |
 | `bootstrap/agents-init.py` | `agents-init` | creates the agents in `NORTHWORLD_AGENTS` in the Rookery, Forgejo and Multica |
+| `providers/providers.toml` | read by `providers/providers.py` | the provider table: every way of getting a model, and where its secret lives (see [providers.md](providers.md)) |
 | `doors/front-door.Caddyfile` | `front-door` | your door: every web name, and signing you in |
 | `doors/agent-door.Caddyfile` | `agent-door` | the agents' door: Multica and Forgejo only (web and git over SSH), and never signed in |
 | `home/index.html` | `front-door` | the home page, a Caddy template the front door fills in with your domain, port, organisation and logins |
