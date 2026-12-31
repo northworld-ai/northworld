@@ -1,0 +1,96 @@
+[
+ {
+  "args": [
+   "ahtest-golden1-dreams"
+  ],
+  "call": "volumes.create",
+  "kwargs": {
+   "labels": {
+    "ahtest.managed": "true"
+   }
+  }
+ },
+ {
+  "args": [
+   "sha256:agent-image"
+  ],
+  "call": "containers.create",
+  "kwargs": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "entrypoint": [
+    "sh",
+    "-c",
+    "set -eu; cd \"$DREAMS\"; tar -x --no-same-owner -f \"$TARBALL\"; tar -t -f \"$TARBALL\" | sed \"s#/*\\$##\" | sort -u > \"$TARBALL.keep\"; find . -mindepth 1 | sed \"s#^\\./##\" | sort > \"$TARBALL.have\"; comm -23 \"$TARBALL.have\" \"$TARBALL.keep\" | while IFS= read -r p; do rm -rf -- \"$p\"; done; rm -f \"$TARBALL.keep\" \"$TARBALL.have\""
+   ],
+   "environment": {
+    "DREAMS": "/dreams",
+    "TARBALL": "/tmp/dreams.tar"
+   },
+   "labels": {
+    "ahtest.job": "dreams",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   },
+   "mem_limit": "256m",
+   "network_disabled": true,
+   "pids_limit": 64,
+   "user": "0:0",
+   "volumes": {
+    "ahtest-golden1-dreams": {
+     "bind": "/dreams",
+     "mode": "rw"
+    }
+   }
+  }
+ },
+ {
+  "args": [
+   "/tmp",
+   [
+    {
+     "gid": 0,
+     "members": [
+      {
+       "gid": 0,
+       "mode": "0o644",
+       "mtime": 0,
+       "name": "README.md",
+       "size": 20,
+       "type": "0",
+       "uid": 0
+      }
+     ],
+     "mode": "0o600",
+     "mtime": 0,
+     "name": "dreams.tar",
+     "size": 10240,
+     "type": "0",
+     "uid": 0
+    }
+   ]
+  ],
+  "call": "container(dreams).put_archive",
+  "kwargs": {}
+ },
+ {
+  "args": [],
+  "call": "container(dreams).start",
+  "kwargs": {}
+ },
+ {
+  "args": [],
+  "call": "container(dreams).wait",
+  "kwargs": {
+   "timeout": 300
+  }
+ },
+ {
+  "args": [],
+  "call": "container(dreams).remove",
+  "kwargs": {
+   "force": true
+  }
+ }
+]

@@ -1,0 +1,39 @@
+{
+ "agents": [
+  {
+   "error": false,
+   "name": "golden1",
+   "status": "exited"
+  },
+  {
+   "error": false,
+   "name": "golden2",
+   "status": "running"
+  }
+ ],
+ "capacity": {
+  "agents": 2,
+  "cpus": 1.0,
+  "max_agents": 3,
+  "max_cpus": 1.2,
+  "max_memory_mb": 1024,
+  "memory_mb": 512
+ },
+ "services": [
+  {
+   "health": "healthy",
+   "name": "forgejo",
+   "state": "running"
+  },
+  {
+   "health": null,
+   "name": "mlflow",
+   "state": "restarting"
+  },
+  {
+   "health": null,
+   "name": "wuji",
+   "state": "running"
+  }
+ ]
+}

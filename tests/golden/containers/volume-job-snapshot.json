@@ -1,0 +1,128 @@
+[
+ {
+  "args": [
+   "ahtest-golden1-snapshot"
+  ],
+  "call": "volumes.get",
+  "kwargs": {}
+ },
+ {
+  "args": [],
+  "call": "volume(ahtest-golden1-snapshot).remove",
+  "kwargs": {
+   "force": true
+  }
+ },
+ {
+  "args": [
+   "ahtest-golden1-snapshot"
+  ],
+  "call": "volumes.create",
+  "kwargs": {
+   "labels": {
+    "ahtest.managed": "true"
+   }
+  }
+ },
+ {
+  "args": [
+   "sha256:agent-image"
+  ],
+  "call": "containers.create",
+  "kwargs": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "entrypoint": [
+    "sh",
+    "-c",
+    "set -eu; tar -x --no-same-owner -f \"$TARBALL\" -C \"$SNAPSHOT\""
+   ],
+   "environment": {
+    "SNAPSHOT": "/snapshot",
+    "TARBALL": "/tmp/snapshot.tar"
+   },
+   "labels": {
+    "ahtest.job": "snapshot",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   },
+   "mem_limit": "256m",
+   "network_disabled": true,
+   "pids_limit": 64,
+   "user": "0:0",
+   "volumes": {
+    "ahtest-golden1-snapshot": {
+     "bind": "/snapshot",
+     "mode": "rw"
+    }
+   }
+  }
+ },
+ {
+  "args": [
+   "/tmp",
+   [
+    {
+     "gid": 0,
+     "members": [
+      {
+       "gid": 0,
+       "mode": "0o644",
+       "mtime": 0,
+       "name": "bedtime.md",
+       "size": 9,
+       "type": "0",
+       "uid": 0
+      },
+      {
+       "gid": 0,
+       "mode": "0o755",
+       "mtime": 0,
+       "name": "mlflow",
+       "size": 0,
+       "type": "5",
+       "uid": 0
+      },
+      {
+       "gid": 0,
+       "mode": "0o644",
+       "mtime": 0,
+       "name": "mlflow/traces.jsonl",
+       "size": 9,
+       "type": "0",
+       "uid": 0
+      }
+     ],
+     "mode": "0o600",
+     "mtime": 0,
+     "name": "snapshot.tar",
+     "size": 10240,
+     "type": "0",
+     "uid": 0
+    }
+   ]
+  ],
+  "call": "container(snapshot).put_archive",
+  "kwargs": {}
+ },
+ {
+  "args": [],
+  "call": "container(snapshot).start",
+  "kwargs": {}
+ },
+ {
+  "args": [],
+  "call": "container(snapshot).wait",
+  "kwargs": {
+   "timeout": 300
+  }
+ },
+ {
+  "args": [],
+  "call": "container(snapshot).remove",
+  "kwargs": {
+   "force": true
+  }
+ }
+]
