@@ -7,6 +7,10 @@
 #     can write to every repository in it, and nothing else,
 #   * the Rookery has an admin token (to create one Forgejo user per agent),
 #   * the Rookery has a second token, to add those users to the team,
+#   * a user of its own ($NW_DREAMS_USER) owns the private organisation
+#     $NW_DREAMS_ORG and nothing else, with no teams and no agent in it, and
+#     the Rookery has a token of that user's: each agent's dreams repository
+#     lives there, and only the Rookery can write to it,
 #   * each repository in NORTHWORLD_REPOS has a copy in the organisation.
 set -euo pipefail
 run=${NW_RUN_DIR:-/run/northworld}
@@ -14,6 +18,8 @@ run=${NW_RUN_DIR:-/run/northworld}
 . "$run/forgejo/admin.env"  # NW_ADMIN_PASSWORD, NW_PASSWORD_FROM_ENV
 user=$NW_USER
 org=$NW_ORG
+dreams_user=${NW_DREAMS_USER:-rookery-dreams}
+dreams_org=${NW_DREAMS_ORG:-dreams}
 api=${NW_FORGEJO_API:-http://forgejo:3000/api/v1}
 log() { echo "forgejo-init: $*"; }
 
@@ -67,17 +73,19 @@ if ! curl -fsS -o /dev/null "${as_you[@]}" "$api/repos/$org/starter" 2>/dev/null
 fi
 
 # --- tokens -----------------------------------------------------------------------
-# mint FILE VAR SCOPES: keep a token that still works, else issue a new one.
+# mint FILE VAR SCOPES [USER]: keep a token of USER (default: you) that still works,
+# else issue a new one.
 mint() {
-  local out=$1 var=$2 scopes=$3 token
+  local out=$1 var=$2 scopes=$3 owner=${4:-$user} token me
   if [ -s "$out" ]; then
     # shellcheck source=/dev/null
     . "$out"
-    if curl -fsS -o /dev/null -H "Authorization: token ${!var}" "$api/user" 2>/dev/null; then
+    if me=$(curl -fsS -H "Authorization: token ${!var}" "$api/user" 2>/dev/null) &&
+       [[ $me == *"\"login\":\"$owner\""* ]]; then
       return 0
     fi
   fi
-  token=$(forgejo admin user generate-access-token --username "$user" \
+  token=$(forgejo admin user generate-access-token --username "$owner" \
     --token-name "$var-$(date +%s)" --scopes "$scopes" --raw | tail -n 1)
   [[ $token =~ ^[0-9a-f]{40}$ ]] || { echo "forgejo-init: unexpected token output" >&2; exit 1; }
   printf "%s='%s'\n" "$var" "$token" > "$out.tmp"
@@ -88,6 +96,34 @@ mint() {
 mint "$run/forgejo-token/forgejo.env" FORGEJO_ADMIN_TOKEN write:admin,read:user
 # The Rookery: add agent users to the agents team (Add agent, step 2).
 mint "$run/forgejo-team/forgejo.env" FORGEJO_TEAM_TOKEN write:organization,read:user
+
+# --- the dreams organisation --------------------------------------------------------
+# Not under an agent's own user (its token has every scope) and not in $org (the
+# agents team writes to every repository there): an organisation of its own, owned by
+# a user that is nothing else. Private, with no teams and no members but that user, so
+# no agent can see it. The Rookery creates and writes each agent's repository in it
+# (write:organization, write:repository) with that user's token, never the admin one.
+users=$(forgejo admin user list | awk 'NR > 1 { print $2 }')
+if ! grep -qx "$dreams_user" <<< "$users"; then
+  forgejo admin user create --username "$dreams_user" --email "$dreams_user@noreply.${NW_EMAIL#*@}" \
+    --random-password --must-change-password=false >/dev/null
+  log "created $dreams_user, which owns the dreams organisation"
+fi
+mint "$run/forgejo-dreams/forgejo.env" FORGEJO_DREAMS_TOKEN write:organization,write:repository,read:user \
+  "$dreams_user"
+# shellcheck source=/dev/null
+. "$run/forgejo-dreams/forgejo.env"
+as_dreams=(-H "Authorization: token $FORGEJO_DREAMS_TOKEN" -H 'Content-Type: application/json')
+if ! curl -fsS -o /dev/null "${as_dreams[@]}" "$api/orgs/$dreams_org" 2>/dev/null; then
+  # A name someone else already has is reported, not fatal: the agents' dreams step
+  # then fails and says so, and the rest of Northworld runs.
+  if curl -fsS -o /dev/null "${as_dreams[@]}" -d "{\"username\": \"$dreams_org\", \"visibility\": \"private\"}" \
+       "$api/orgs"; then
+    log "created organisation $dreams_org, owned by $dreams_user"
+  else
+    log "couldn't create organisation $dreams_org for $dreams_user (is the name taken?): agents get no dreams repository"
+  fi
+fi
 
 # --- repositories from elsewhere (NORTHWORLD_REPOS) ----------------------------------
 # Each git URL listed is copied into the organisation once, under its own name (the
