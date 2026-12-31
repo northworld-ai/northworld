@@ -72,6 +72,8 @@ assert env["MULTICA_API_URL"] == "http://multica-api:8080" and env["MULTICA_WORK
 assert "multica" in nets["rookery"], "the Rookery reaches Multica's API directly, for the runtime accounts"
 assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
+assert any("/heartbeat" in t for t in svc["rookery"]["healthcheck"]["test"]), \
+    "the rookery gets a healthcheck, on its tokenless /heartbeat"
 # The Rookery's Multica token is its own: only it and the bootstrap jobs see it, and no
 # agent container is built by this file at all. The sign-in codes it reads to create the
 # runtime accounts are in multica-api's logs, which only the host (the Docker socket)
