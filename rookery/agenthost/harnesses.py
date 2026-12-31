@@ -10,47 +10,40 @@ Northworld's one loader (providers/table.py, see shared.py) in its lenient mode,
 checks what this needs and nothing else.
 
 `load(path)` returns {name: {"title", "provider", "model", "needs"}}, in the order the
-providers enable them. With no path it returns the built-in harnesses (Northworld
-always gives one). A path that doesn't exist logs a warning and also gives the
-built-ins; a file that exists but is not a usable table raises `TableError`, so a
-wrong table stops AgentHost instead of silently changing what it offers.
+providers enable them. The table is required (Northworld always gives it): no path, a
+path with no file, or a file that is not a usable table raises `TableError`, which
+stops AgentHost at start and says why (config.py), instead of it guessing what to offer.
 
 What each harness needs on the agent's side (files, environment) is code in gateway.py
 and the image, by harness name. A new harness is written there once; a new provider
 for an existing harness is a table entry only.
 """
-import logging
 from pathlib import Path
 
 from agenthost.shared import table
 
-log = logging.getLogger("agenthost")
-
-BUILTIN = {
-    "claude": {"title": "Claude Code", "provider": "claude", "model": "claude-sonnet-5-5",
-               "needs": "a Claude login: CLAUDE_CODE_OAUTH_TOKEN in AgentHost's .env"},
-    "opencode": {"title": "OpenCode", "provider": "opencode", "model": "wuji/glm-5.3", "needs": ""},
-}
-
 TableError = table.TableError
 
 
-def load(path: str = "") -> dict:
+def read(path: str) -> dict:
+    """The provider table at `path`, as the lenient loader reads it; TableError, naming the problem, when
+    there is none to read."""
     if not path:
-        return {k: dict(v) for k, v in BUILTIN.items()}
+        raise TableError("AGENTHOST_PROVIDERS_FILE is not set: it names Northworld's provider table "
+                         "(providers/providers.toml), which Northworld's compose.yaml mounts and sets")
     if not Path(path).is_file():
-        log.warning("provider table %s not found; using the built-in harnesses", path)
-        return {k: dict(v) for k, v in BUILTIN.items()}
-    return parse(table.read(path), path)
+        raise TableError(f"the provider table {path} (AGENTHOST_PROVIDERS_FILE) is missing: there is no file there")
+    return table.read(path)
 
 
-def load_providers(path: str = "") -> list:
+def load(path: str) -> dict:
+    return parse(read(path), path)
+
+
+def load_providers(path: str) -> list:
     """The table's providers as [{"name", "title", "held_by"}], in its order, for the heartbeat's
-    view of which credentials are switched on. Public text only: never a secret's value. Empty when
-    there is no table (nothing to show)."""
-    if not path or not Path(path).is_file():
-        return []
-    t = table.read(path)
+    view of which credentials are switched on. Public text only: never a secret's value."""
+    t = read(path)
     table.usable(t, path)  # the same checks as the harness list
     return table.public(t, path)
 

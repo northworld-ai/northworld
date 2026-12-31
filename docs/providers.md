@@ -2,7 +2,7 @@
 
 `providers/providers.toml` lists every way Northworld can get a model, once. A provider is one way of getting one: Claude Code's subscription login, an Ollama Cloud key, and so on. The aim is that switching one on is one secret in `.env` plus, when you want an agent on it, a harness in `NORTHWORLD_AGENTS`; no other file changes.
 
-Today the table is read by its validator, its tests, the install wizard (`install.sh`: prompts, validation, the harness an agent gets when added by name alone, and the `.env` it writes) `setup` (which gives each secret to its holder) and the Rookery (its list of harnesses; set `AGENTHOST_PROVIDERS_FILE`, as `compose.yaml` does, to use it; its built-in list is used when unset). Wuji, the security page and the home page are moving onto it one at a time, and until each has moved it still carries its own copy of what the table says.
+Today the table is read by its validator, its tests, the install wizard (`install.sh`: prompts, validation, the harness an agent gets when added by name alone, and the `.env` it writes) `setup` (which gives each secret to its holder) and the Rookery (its list of harnesses, from `AGENTHOST_PROVIDERS_FILE`, which `compose.yaml` sets; the Rookery won't start without it). Wuji, the security page and the home page are moving onto it one at a time, and until each has moved it still carries its own copy of what the table says.
 
 ## Fields
 

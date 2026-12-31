@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The harness list: from Northworld's provider table, or built in. No Docker needed."""
+"""The harness list: from Northworld's provider table, which is required. No Docker needed."""
 import os
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -32,13 +33,13 @@ def write(tmp_path, text):
     return str(f)
 
 
-def test_unset_gives_the_builtin_harnesses():
-    h = hz.load("")
-    assert list(h) == ["claude", "opencode"]
-    assert h["claude"]["model"] == "claude-sonnet-5-5" and h["opencode"]["model"] == "wuji/glm-5.3"
-    assert "CLAUDE_CODE_OAUTH_TOKEN" in h["claude"]["needs"]
-    h["claude"]["model"] = "changed"
-    assert hz.load("")["claude"]["model"] == "claude-sonnet-5-5", "callers get copies"
+def test_there_is_no_built_in_list():
+    """Every harness comes from the table: without one there is nothing to fall back on."""
+    assert not hasattr(hz, "BUILTIN")
+    with pytest.raises(hz.TableError, match="AGENTHOST_PROVIDERS_FILE is not set"):
+        hz.load("")
+    with pytest.raises(hz.TableError, match="AGENTHOST_PROVIDERS_FILE is not set"):
+        hz.load_providers("")
 
 
 def test_table_gives_its_harnesses_in_provider_order(tmp_path):
@@ -50,11 +51,12 @@ def test_table_gives_its_harnesses_in_provider_order(tmp_path):
     assert h["codex"]["needs"] == "a provider that enables it"
 
 
-def test_missing_file_falls_back_and_says_so(tmp_path, caplog):
-    with caplog.at_level("WARNING", logger="agenthost"):
-        h = hz.load(str(tmp_path / "nope.toml"))
-    assert list(h) == ["claude", "opencode"]
-    assert "not found" in caplog.text
+def test_a_missing_file_fails_loudly(tmp_path):
+    for f in (tmp_path / "nope.toml", tmp_path):  # no file there, or a directory
+        with pytest.raises(hz.TableError, match=f"{re.escape(str(f))} .*is missing"):
+            hz.load(str(f))
+        with pytest.raises(hz.TableError, match="is missing"):
+            hz.load_providers(str(f))
 
 
 @pytest.mark.parametrize("text, why", [
@@ -73,7 +75,6 @@ def test_an_unusable_table_fails_loudly(tmp_path, text, why):
 
 
 def test_providers_for_the_heartbeat(tmp_path):
-    assert hz.load_providers("") == [] and hz.load_providers(str(tmp_path / "nope.toml")) == []
     assert hz.load_providers(write(tmp_path, only("ollama-key", "claude-login"))) == [
         {"name": k, "title": REAL["provider"][k]["title"], "held_by": REAL["provider"][k]["held_by"]}
         for k in ("ollama-key", "claude-login")]
@@ -90,3 +91,24 @@ def test_the_rookery_reads_leniently(tmp_path):
     assert text != TABLE
     assert hz.load(write(tmp_path, text))["opencode"]["title"] == "OpenCode"
     assert [p["name"] for p in hz.load_providers(write(tmp_path, text))] == list(REAL["provider"])
+
+
+ROOKERY = Path(__file__).resolve().parent.parent
+
+
+@pytest.mark.parametrize("table, why", [
+    (None, "AGENTHOST_PROVIDERS_FILE is not set"),
+    ("nope.toml", "nope.toml (AGENTHOST_PROVIDERS_FILE) is missing"),
+    ("schema = 1\n", "no [harness.NAME] sections"),
+    (TABLE.replace('held_by = "agent"', 'held_by = "everyone"'), "held_by is gateway or agent"),
+])
+def test_agenthost_refuses_to_start_without_a_usable_table(tmp_path, table, why):
+    """AgentHost itself, started without a usable table: it stops at once and says why (no traceback)."""
+    env = {k: v for k, v in os.environ.items() if k != "AGENTHOST_PROVIDERS_FILE"}
+    if table is not None:
+        env["AGENTHOST_PROVIDERS_FILE"] = str(tmp_path / "nope.toml") if table == "nope.toml" else write(tmp_path, table)
+    r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                        "import agenthost.config", str(ROOKERY)], env=env, capture_output=True, text=True, cwd=ROOKERY)
+    assert r.returncode == 1, r.stderr
+    assert r.stderr.startswith("AgentHost needs a usable provider table: ") and why in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr

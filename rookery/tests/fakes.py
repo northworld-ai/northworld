@@ -50,7 +50,9 @@ from wuji.proxy import create_app as wuji_app  # noqa: E402
 # Forced, not defaults: a shell that exports AGENTHOST_PREFIX=agenthost (say) must not make the tests act on the
 # real agents' containers and image (test_app.py removes the image), nor use their token or quotas, nor reach the
 # real services. Every service setting is required, so each has a stand-in here; the fixtures point them at the fakes.
-os.environ.update(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
+# The provider table is required too: the tests use the one Northworld ships, as the Rookery always gets it.
+os.environ.update(AGENTHOST_PROVIDERS_FILE=str(Path(__file__).resolve().parents[2] / "providers" / "providers.toml"),
+                  AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
                   AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
                   AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024",
                   FORGEJO_URL="http://forgejo.invalid", FORGEJO_ADMIN_TOKEN="fj-admin-token",

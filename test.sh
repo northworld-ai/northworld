@@ -1168,7 +1168,8 @@ echo "ok: backup.sh backs up .env and Northworld's volumes at rest, and recovers
 # Each is a folder with a compose.yaml in the subset the Rookery accepts (it refuses
 # anything else, and reads the file itself): the Rookery's own parser, in rookery/,
 # reads them, in the development environment (.venv, which `just test` makes). The Rookery
-# starts only with every service's settings, so each gets a stand-in nothing answers at.
+# starts only with every service's settings, so each gets a stand-in nothing answers at,
+# and only with the provider table, which is the real one.
 if [ ! -x .venv/bin/python ]; then
   echo "FAIL: no .venv here: run uv sync (just test does) for the Rookery's Dreamer parser"; exit 1
 fi
@@ -1176,7 +1177,7 @@ AGENTHOST_TOKEN=$(printf 't%.0s' $(seq 32)) AGENTHOST_DREAMERS_DIR="$PWD/dreamer
   WUJI_URL=http://wuji.invalid WUJI_ADMIN_TOKEN=unused AGENTHOST_STATE="$tmp/rookery/agents.json" \
   FORGEJO_URL=http://forgejo.invalid FORGEJO_ADMIN_TOKEN=unused FORGEJO_TEAM=northworld/agents \
   FORGEJO_DREAMS_TOKEN=unused MULTICA_SERVER_URL=http://multica.invalid MULTICA_TOKEN=unused \
-  MULTICA_WORKSPACE=northworld .venv/bin/python -c '
+  MULTICA_WORKSPACE=northworld AGENTHOST_PROVIDERS_FILE="$PWD/providers/providers.toml" .venv/bin/python -c '
 from unittest import mock
 import docker
 with mock.patch.object(docker, "from_env", lambda: mock.MagicMock()):
