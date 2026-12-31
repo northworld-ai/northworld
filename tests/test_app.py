@@ -69,10 +69,40 @@ def test_create_and_sandbox(client):
     assert hc["NetworkMode"] == "ahtest" and hc["RestartPolicy"]["Name"] == "unless-stopped"
     assert not hc["Devices"] and hc["PidMode"] == "" and hc["IpcMode"] == "private"
     mounts = ah.dk.api.inspect_container("ahtest-a1")["Mounts"]
-    assert [(m["Type"], m["Name"], m["Destination"]) for m in mounts] == [("volume", "ahtest-a1-home", "/home/node")]
+    assert sorted((m["Type"], m["Name"], m["Destination"], m["RW"]) for m in mounts) == [
+        ("volume", "ahtest-a1-dreams", "/dreams", False), ("volume", "ahtest-a1-home", "/home/node", True)]
     env = ah.dk.api.inspect_container("ahtest-a1")["Config"]["Env"]
     assert "FOO=bar" in env and "AGENTHOST_NAME=a1" in env
     assert stat.S_IMODE(ah.STATE.stat().st_mode) == 0o600
+
+
+def test_dreams_copy_is_read_only_even_for_root(client):
+    """AgentHost's one-shot container fills the dreams volume; in the agent's container /dreams shows it, and
+    root there (what sudo gives the agent) can neither write to it nor remount it writable."""
+    import io
+    import tarfile
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as t:
+        for name, data in (("README.md", b"data about the past\n"), ("2026-12-31T041200Z/bedtime.md", b"dream\n")):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o644
+            t.addfile(info, io.BytesIO(data))
+    ah.dreams_copy("a1", out.getvalue())
+    c = ah.dk.containers.get("ahtest-a1")
+    r = c.exec_run(["cat", "/dreams/README.md", "/dreams/2026-12-31T041200Z/bedtime.md"])
+    assert r.exit_code == 0 and r.output == b"data about the past\ndream\n", r.output
+    for cmd in (["touch", "/dreams/x"], ["rm", "/dreams/README.md"], ["mount", "-o", "remount,rw", "/dreams"]):
+        r = c.exec_run(cmd, user="0")
+        assert r.exit_code != 0, (cmd, r.output)
+    assert c.exec_run(["cat", "/dreams/README.md"]).output == b"data about the past\n"
+    # A second copy replaces the contents: what the tar doesn't have goes.
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as t:
+        info = tarfile.TarInfo("README.md")
+        info.size = 3
+        t.addfile(info, io.BytesIO(b"new"))
+    ah.dreams_copy("a1", out.getvalue())
+    assert c.exec_run(["find", "/dreams", "-mindepth", "1"]).output.split() == [b"/dreams/README.md"]
 
 
 def test_logs_redacted(client):
@@ -144,6 +174,7 @@ def test_delete(client):
     assert client.delete("/agents/a1", headers=H).status_code == 204
     assert client.get("/agents/a1", headers=H).status_code == 404
     assert not ah.dk.volumes.list(filters={"name": "ahtest-a1-home"})
+    assert not ah.dk.volumes.list(filters={"name": "ahtest-a1-dreams"})
 
 
 class FakeForgejo(BaseHTTPRequestHandler):
