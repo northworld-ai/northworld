@@ -1,0 +1,23 @@
+# The summary Dreamer: a short, plain-language account of what the agent worked on in a dream's window,
+# and what went wrong, written by a cheap model through wuji. It reads the snapshot (mlflow/traces.jsonl,
+# and the other sources when there are any) and writes one file. `model: true`: the Rookery gives its
+# `dreamer` service a wuji token of its own (dreamer:summary), WUJI_URL, and the agents' network; its
+# calls are its own in MLflow, never the agent's.
+# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
+x-dreamer:
+  title: Summary
+  about: What the agent worked on, and what went wrong, in plain language (written by a model)
+  timeout: 10m
+  model: true
+services:
+  dreamer:
+    build: .
+    command: ["python", "-I", "/app/summary.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # A cheap model wuji serves with a gateway-held key (Ollama Cloud, or OpenAI e.g. gpt-5-mini). Not a
+      # Claude model: those need the Claude login, which only agent containers hold. A model wuji doesn't
+      # serve fails the Dreamer, and the Rookery's log lists the ones it does.
+      SUMMARY_MODEL: "gpt-oss:20b"
+      # The most of the snapshot the model is shown, in KB (about a quarter of that in tokens).
+      SUMMARY_INPUT_KB: "48"

@@ -36,6 +36,7 @@ The three rules, and what enforces each:
   | Forgejo team token (`write:organization`, `read:user`) | Rookery, to add agents to the team |
   | Forgejo dreams token (`rookery-dreams`'s: `write:organization`, `write:repository`, `read:user`) | Rookery, to write each agent's dreams repository; never an agent container |
   | Rookery's Multica token | Rookery (it also creates the Multica agents and the runtime accounts) and agents-init (never an agent container) |
+  | Each model Dreamer's wuji token (`dreamer:<name>`, e.g. `summary`'s) | the Rookery, which issues it when the Dreamer is first turned on and revokes it once the Dreamer is gone from the dreamers folder; that Dreamer's own `dreamer` container, while it runs. Never an agent container |
   | Each agent's Multica token (`runtime-<name>`, workspace-bound, expiring) | its own agent's daemon, in its home volume; the Rookery, which mints it and revokes it on delete |
   | Your browser's Multica token | multica-init, which mints it, and the front door |
   | Multica keys, database password | Multica (Postgres has only its password) |

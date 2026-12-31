@@ -46,7 +46,7 @@
 #                (fonts/, served next to it), the Forgejo theme and logo, the
 #                link from Forgejo's top bar back to the home page, the MLflow
 #                theme, and the Multica theme (multica/, imported in Multica)
-#   dreamers/    the Dreamers a dream can run (activity), one folder each with
+#   dreamers/    the Dreamers a dream can run (activity, summary), one folder each with
 #                a compose.yaml the Rookery reads itself; mounted read-only into
 #                the Rookery, or your own folder (NORTHWORLD_DREAMERS_DIR)
 #
@@ -528,7 +528,7 @@ services:
       # The Rookery is the only container that gets the Docker socket.
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       - rookery-data:/data
-      # The Dreamers: dreamers/ here (activity), or your own folder of them
+      # The Dreamers: dreamers/ here (activity, summary), or your own folder of them
       # (NORTHWORLD_DREAMERS_DIR in .env). Read-only: the Rookery only reads it.
       - {type: bind, source: "${NORTHWORLD_DREAMERS_DIR:-./dreamers}", target: /dreamers, read_only: true}
       - {type: volume, source: secrets, target: /run/northworld/rookery, read_only: true, volume: {subpath: rookery}}
