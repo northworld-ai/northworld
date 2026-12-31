@@ -52,6 +52,16 @@ Everything an auditor needs is in this file, images/ and .env:
     not the Docker daemon (its restart policy is `unless-stopped`). When AgentHost
     starts it starts every other agent, so a stack that stopped its agents with
     `docker stop` gets back exactly the ones that were meant to run.
+  * A dream (Dream now, `POST /agents/{name}/dream`) runs bedtime (see "Bedtime"
+    below) for one agent at a time: it never interrupts a task (a busy agent's
+    dream is skipped at the deadline), and its stop is not a stop here (`stopped`
+    is left alone): the agent is started again afterwards if it was running, and
+    one you stopped stays stopped. The snapshot it takes, the agent's own model
+    calls from MLflow (MLFLOW_URL, which has no login: AgentHost only reads it),
+    goes on a volume of its own (`<prefix>-<name>-snapshot`) that no agent
+    container mounts, with every credential AgentHost holds for the agent
+    replaced, and is deleted when the dream ends. Only the dream's record,
+    `<timestamp>/bedtime.md`, is committed to the dreams repository.
 """
 import base64
 import hashlib
@@ -61,8 +71,10 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -70,6 +82,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import docker
@@ -138,6 +151,19 @@ FORGEJO_DREAMS_ORG = E.get("FORGEJO_DREAMS_ORG", "dreams").strip("/")
 FORGEJO_DREAMS_TOKEN = E.get("FORGEJO_DREAMS_TOKEN", "")
 # The most a dreams repository may hold for its copy at /dreams (compressed, as Forgejo sends it).
 DREAMS_MAX_MB = int(E.get("AGENTHOST_DREAMS_MAX_MB", "256"))
+# Dreams (see "Bedtime" below): MLflow, where wuji's traces of every model call are. AgentHost only
+# reads it, for the snapshot of an agent's own calls. Dream now needs it and the dreams repository.
+MLFLOW_URL = E.get("MLFLOW_URL", "").rstrip("/")
+# How long bedtime waits for a busy agent to finish its task before it skips the dream (minutes).
+DREAM_DEADLINE = float(E.get("AGENTHOST_DREAM_DEADLINE_MIN", "30")) * 60
+# How long bedtime waits after the stop for wuji to tag the last traces (it retries for about 30 s).
+DREAM_SETTLE = float(E.get("AGENTHOST_DREAM_SETTLE", "60"))
+# Where an agent's first dream's window starts: this many hours before it.
+DREAM_FIRST_HOURS = float(E.get("AGENTHOST_DREAM_FIRST_HOURS", "24"))
+# The most mlflow/traces.jsonl may hold; past it the snapshot keeps the window's first calls, and says so.
+DREAM_TRACES_MAX_MB = int(E.get("AGENTHOST_DREAM_TRACES_MAX_MB", "128"))
+DREAM_POLL = 5.0  # how often bedtime looks whether the agent is still busy
+DREAM_FREEZE = 5.0  # how long the agent is kept paused before the last look (see bedtime_stop)
 # Optional: the slug of a Multica workspace. Adding an agent also registers it in Multica there: it
 # creates the assignable Multica agent (named like the agent, capitalised) on the runtime its container
 # registers, with the agent's harness and model. It uses the agent's own runtime account's token (the
@@ -217,11 +243,15 @@ lock = threading.RLock()  # serialises every mutation of state and containers
 #          "last_error": str | None, "deleting": True while delete has credentials left to revoke,
 #          "stopped": True while it is stopped here (Stop sets it, Start and Restart clear it),
 #          "setup": {"forgejo_team": {"state", "detail"}, "multica_agent": {"state", "detail"},
-#                    "dreams": {"state", "detail"}}}
+#                    "dreams": {"state", "detail"}},
+#          "dream": {"to": the window end of its last recorded dream (where the next one starts) | None,
+#                    "last": {"id", "state", "step", "detail", "started", "finished", "from", "to",
+#                             "traces"} | None}}  (see "Bedtime")
 # On disk (save): {"_format": 1, "agents": <this map>}; a file without "_format"
 # (an agent name can never contain "_") is the map itself.
 state: dict[str, dict] = {}
 workers: dict[str, threading.Thread] = {}  # name -> the thread finishing its Multica agent
+dreaming: dict[str, threading.Thread] = {}  # name -> the thread running its dream
 
 
 # --- Input -------------------------------------------------------------------
@@ -308,13 +338,17 @@ def get(name: str) -> dict:
     return state[name]
 
 
+def credentials(a: dict) -> list[str]:
+    """Every credential AgentHost holds that agent `a` has, or that is AgentHost's own."""
+    return [v for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"),
+                        (a.get("wuji") or {}).get("token"), (a.get("multica") or {}).get("token"),
+                        MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN, FORGEJO_DREAMS_TOKEN, WUJI_ADMIN_TOKEN,
+                        CLAUDE_CODE_OAUTH_TOKEN] if v]
+
+
 def redact(text: str, a: dict) -> str:
-    for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"), (a.get("wuji") or {}).get("token"),
-              (a.get("multica") or {}).get("token"),
-              MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN, FORGEJO_DREAMS_TOKEN, WUJI_ADMIN_TOKEN,
-              CLAUDE_CODE_OAUTH_TOKEN]:
-        if v:
-            text = text.replace(v, "[REDACTED]")
+    for v in credentials(a):
+        text = text.replace(v, "[REDACTED]")
     return text
 
 
@@ -695,6 +729,7 @@ def container_env(n: str) -> dict:
 def cname(n): return f"{PREFIX}-{n}"
 def vname(n): return f"{PREFIX}-{n}-home"
 def dvname(n): return f"{PREFIX}-{n}-dreams"
+def svname(n): return f"{PREFIX}-{n}-snapshot"  # a dream's snapshot, only while the dream runs
 
 
 def container(n):
@@ -803,6 +838,8 @@ def provision(n: str, action: str):
     a = state[n]
     if a.get("deleting"):  # its credentials are being revoked: nothing may start it again
         raise HTTPException(409, f"{n} is being deleted: delete it again to finish")
+    if is_dreaming(n):  # bedtime has it, and starts it again itself when the dream is over
+        raise HTTPException(409, f"{n} is dreaming: wait for the dream to finish (its page shows it)")
     stopped = bool(a.get("stopped"))
     try:
         if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
@@ -1166,32 +1203,47 @@ def dreams_tarball(n: str, branch: str) -> tuple[bytes, int]:
     return out.getvalue(), files
 
 
-def dreams_copy(n: str, tarball: bytes):
-    """Make the dreams volume hold exactly the files in `tarball` (DREAMS_SYNC_SCRIPT), in a one-shot
-    container of the agent image: root with no capabilities, no network, only that volume mounted. The
-    tar is put into the container before it starts; nothing else goes in."""
+def volume_job(n: str, job: str, volume: str, mount: str, script: str, env: dict, tarball, size: int):
+    """Run `script` on `volume` (at `mount`) in a one-shot container of the agent image: root with no
+    capabilities, no network, only that volume mounted, and `tarball` (a file of `size` bytes) put in at
+    /tmp/<job>.tar before it starts; nothing else goes in. Raises ValueError when the script fails."""
     img = build()
-    dk.volumes.create(dvname(n), labels={LABEL: "true"})
+    dk.volumes.create(volume, labels={LABEL: "true"})
     c = dk.containers.create(
-        img.id, entrypoint=["sh", "-c", DREAMS_SYNC_SCRIPT], user="0:0",
-        environment={"DREAMS": "/dreams", "TARBALL": "/tmp/dreams.tar"},
-        labels={LABEL: "true", f"{PREFIX}.name": n, f"{PREFIX}.job": "dreams"},
-        volumes={dvname(n): {"bind": "/dreams", "mode": "rw"}}, network_disabled=True,
+        img.id, entrypoint=["sh", "-c", script], user="0:0", environment=env,
+        labels={LABEL: "true", f"{PREFIX}.name": n, f"{PREFIX}.job": job},
+        volumes={volume: {"bind": mount, "mode": "rw"}}, network_disabled=True,
         cap_drop=["ALL"], mem_limit="256m", pids_limit=64)
     try:
-        outer = io.BytesIO()
-        with tarfile.open(fileobj=outer, mode="w") as t:
-            info = tarfile.TarInfo("dreams.tar")
-            info.size, info.mode = len(tarball), 0o600
-            t.addfile(info, io.BytesIO(tarball))
-        c.put_archive("/tmp", outer.getvalue())
+        with tempfile.TemporaryFile() as outer:
+            with tarfile.open(fileobj=outer, mode="w") as t:
+                info = tarfile.TarInfo(f"{job}.tar")
+                info.size, info.mode = size, 0o600
+                t.addfile(info, tarball)
+            outer.seek(0)
+            c.put_archive("/tmp", outer)  # streamed from the file
         c.start()
         code = c.wait(timeout=300).get("StatusCode")
         if code != 0:
-            raise ValueError(f"copying it to {dvname(n)} failed (exit {code}): "
+            raise ValueError(f"copying it to {volume} failed (exit {code}): "
                              f"{c.logs(tail=20).decode(errors='replace').strip()}")
     finally:
         c.remove(force=True)
+
+
+def dreams_copy(n: str, tarball: bytes):
+    """Make the dreams volume hold exactly the files in `tarball` (DREAMS_SYNC_SCRIPT), in a one-shot
+    container (volume_job)."""
+    volume_job(n, "dreams", dvname(n), "/dreams", DREAMS_SYNC_SCRIPT,
+               {"DREAMS": "/dreams", "TARBALL": "/tmp/dreams.tar"}, io.BytesIO(tarball), len(tarball))
+
+
+def dreams_sync(n: str) -> int:
+    """Bring the copy at /dreams up to date with the repository. Returns how many files it holds."""
+    branch = dreams_repo(n).get("default_branch") or "main"
+    tarball, files = dreams_tarball(n, branch)
+    dreams_copy(n, tarball)
+    return files
 
 
 def dreams_step(n: str):
@@ -1205,9 +1257,7 @@ def dreams_step(n: str):
         if FORGEJO_DREAMS_TOKEN in (FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN):
             raise ValueError("FORGEJO_DREAMS_TOKEN is the Forgejo admin or team token, which reaches more than "
                              f"{FORGEJO_DREAMS_ORG}: give the user that owns {FORGEJO_DREAMS_ORG} a token of its own")
-        branch = dreams_repo(n).get("default_branch") or "main"
-        tarball, files = dreams_tarball(n, branch)
-        dreams_copy(n, tarball)
+        files = dreams_sync(n)
         a["setup"]["dreams"] = {"state": "done", "detail": f"{repo}, copied to /dreams "
                                                            f"({files} file{'' if files == 1 else 's'})"}
     except urllib.error.HTTPError as e:
@@ -1235,6 +1285,459 @@ def dreams_retire(n: str):
         raise ValueError(forgejo_error(e)) from None
     except OSError as e:
         raise ValueError(f"forgejo: cannot reach {FORGEJO_URL}: {getattr(e, 'reason', e)}") from None
+
+
+# --- Bedtime: what a dream does ------------------------------------------------
+# A dream (Dream now, POST /agents/{name}/dream) runs the steps in BEDTIME, in order, in a thread of its
+# own, one dream per agent at a time, then always wakes it (bedtime_wake): the snapshot is deleted and the
+# agent is started again if bedtime stopped it, unless you stopped it here meanwhile. Each step takes the
+# agent's name and the dream `d` (a dict the steps share). A step raises Skip to skip the dream, or any
+# error to fail it; either way the window stays where it was, and the next dream covers it too.
+#
+# The window: from the last recorded dream's `to` (state[n]["dream"]["to"]), or DREAM_FIRST_HOURS before
+# this one for an agent's first, to the moment the agent stopped (or bedtime began, if it wasn't running).
+# Only a recorded dream moves it.
+class Skip(Exception):
+    """This dream is skipped, for the reason given; nothing is recorded and the window stays."""
+
+
+CLAIMED = ("dispatched", "running", "waiting_local_directory")  # a task its daemon holds and hasn't finished
+
+
+def utc(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def dream_id(t: datetime) -> str:
+    """A dream's name: its window's end in UTC, path-safe and sortable (2026-12-31T041200Z)."""
+    return t.strftime("%Y-%m-%dT%H%M%SZ")
+
+
+def parse_utc(s: str) -> datetime:
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def dream_record(a: dict) -> dict:
+    return a.setdefault("dream", {"to": None, "last": None})
+
+
+def dream_configured() -> bool:
+    return bool(MLFLOW_URL) and dreams_configured()
+
+
+def is_dreaming(n: str) -> bool:
+    return bool((t := dreaming.get(n)) and t.is_alive())
+
+
+def claimed_tasks(n: str) -> list[str]:
+    """The tasks the agent's container's daemon holds now (claimed and not finished), from Multica: every
+    task on a runtime that daemon registered, read as the agent's own runtime account, from Multica's
+    workspace snapshot of active tasks (read from its primary database, so it is current). Without
+    Multica the container runs no daemon and has no tasks. Raises ValueError when Multica can't say."""
+    if not multica_configured():
+        return []
+    token = (state[n].get("multica") or {}).get("token")
+    if not token:
+        raise ValueError(f"multica: AgentHost has no token of runtime-{n}, so it can't see the agent's tasks")
+    daemon = f"agenthost-{n}"
+    mine = {r.get("id") for r in listed(multica("GET", "/api/runtimes?owner=me", token=token), "runtimes")
+            if r.get("daemon_id") == daemon}
+    tasks = listed(multica("GET", "/api/agent-task-snapshot", token=token), "tasks")
+    return [t.get("issue_identifier") or t.get("id") or "a task" for t in tasks
+            if t.get("runtime_id") in mine and t.get("status") in CLAIMED]
+
+
+def bedtime_stop(n: str, d: dict):
+    """1. Stop safely: wait until the agent's daemon holds no task, then stop its container. A task is
+    never interrupted: still busy at DREAM_DEADLINE, the dream is skipped.
+
+    Busy is what Multica says (claimed_tasks), not what the container says: Multica is where tasks are
+    claimed, and the container's word would be the agent's own. The race (the daemon claims a task
+    between the last look and the stop) is closed by freezing it: once Multica says idle, the container
+    is paused (Docker's freezer: no process in it runs, so its daemon can claim nothing), Multica is
+    asked again after DREAM_FREEZE (so a claim already sent has landed), and only then, still paused,
+    is it stopped. Docker sends the stop signal and thaws it, and the daemon's first act is to handle
+    that signal. If the second look finds a task, the agent is thawed and bedtime waits on. A task that
+    was claimed in the instant of the thaw never started, and Multica hands a claimed task that never
+    started to the daemon again (after 90 s), so it runs once the agent is back.
+
+    An agent that isn't running (you stopped it here, or it is missing) isn't stopped: its dream runs
+    on its traces all the same, and it is left as it was."""
+    c = container(n)
+    d["was_running"] = bool(c and c.status == "running")
+    if not d["was_running"]:
+        d["to"] = now()
+        d["stop"] = f"it was not running ({c.status if c else 'no container'}), so it was left as it was"
+        return
+    begun = time.monotonic()
+    deadline, why = begun + DREAM_DEADLINE, "busy"
+    while True:
+        c = container(n)
+        if not c or c.status not in ("running", "paused"):  # you stopped it meanwhile, or it exited
+            d["to"] = now()
+            d["stop"] = f"it stopped while bedtime waited ({c.status if c else 'no container'}): bedtime didn't stop it"
+            return
+        try:
+            busy = claimed_tasks(n)
+            if not busy:
+                c.pause()
+                d["touched"] = True  # from here on, bedtime_wake puts it back as it was
+                time.sleep(DREAM_FREEZE)
+                busy = claimed_tasks(n)
+                if not busy:
+                    c.stop(timeout=10)  # paused: Docker sends SIGTERM, then thaws it
+                    d["to"] = now()
+                    d["stop"] = f"it was idle after {time.monotonic() - begun:.0f} s, so it was stopped"
+                    return
+                c.unpause()
+            why = f"still busy ({', '.join(busy)})"
+        except ValueError as e:  # Multica can't say: treated as busy, never as idle
+            why = f"could not tell whether it was busy ({redact(str(e), state[n])})"
+            if (c := container(n)) and c.status == "paused":
+                c.unpause()
+        if time.monotonic() >= deadline:
+            raise Skip(f"{why} at the deadline, after {DREAM_DEADLINE / 60:g} min: its task was left to "
+                       "finish (AGENTHOST_DREAM_DEADLINE_MIN)")
+        time.sleep(DREAM_POLL)
+
+
+def bedtime_settle(n: str, d: dict):
+    """2. Let traces settle: wuji tags each call's trace after the call ends, retrying for about 30 s."""
+    time.sleep(DREAM_SETTLE)
+
+
+# --- The snapshot: static files, made by AgentHost, on a volume of its own ------
+def mlflow_api(method: str, path: str, body=None, query: list | None = None):
+    """One call to MLflow's REST API (it has no login). Errors become ValueError("mlflow: ...")."""
+    url = f"{MLFLOW_URL}{path}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
+    req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"mlflow: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise ValueError(f"mlflow: cannot reach {MLFLOW_URL}: {getattr(e, 'reason', e)}") from None
+
+
+def mlflow_experiments() -> dict[str, str]:
+    """Every active experiment, id -> name (wuji's gateway endpoints each log to one)."""
+    out, token = {}, None
+    for _ in range(1000):
+        page = mlflow_api("POST", "/api/2.0/mlflow/experiments/search",
+                          {"max_results": 1000, **({"page_token": token} if token else {})}) or {}
+        out |= {x["experiment_id"]: x.get("name", "") for x in page.get("experiments") or []}
+        if not (token := page.get("next_page_token")):
+            return out
+    raise ValueError("mlflow: too many pages of experiments")
+
+
+def mlflow_trace_ids(n: str, frm: datetime, to: datetime, experiments: list[str]) -> list[str]:
+    """The ids of agent `n`'s traces that started in the window (`frm` excluded, `to` included), oldest
+    first. Whose they are is the `wuji.token` tag: the name of the token wuji verified (AgentHost names
+    each agent's token after it), never `multica.agent`, which the container sends about itself."""
+    flt = (f"tags.`wuji.token` = '{n}' AND trace.timestamp_ms > {int(frm.timestamp() * 1000)} "
+           f"AND trace.timestamp_ms <= {int(to.timestamp() * 1000)}")  # `n` is [a-z0-9-] (Spec.name)
+    found = []
+    for i in range(0, len(experiments), 100):
+        locations = [{"type": "MLFLOW_EXPERIMENT", "mlflow_experiment": {"experiment_id": e}}
+                     for e in experiments[i:i + 100]]
+        token = None
+        while True:
+            page = mlflow_api("POST", "/api/3.0/mlflow/traces/search", {
+                "locations": locations, "filter": flt, "max_results": 500, "order_by": ["timestamp_ms ASC"],
+                **({"page_token": token} if token else {})}) or {}
+            found += [(started(t.get("request_time")), t["trace_id"]) for t in page.get("traces") or []]
+            if not (token := page.get("next_page_token")):
+                break
+    return [tid for _, tid in sorted(set(found))]
+
+
+def started(request_time: str | None) -> datetime:
+    try:
+        return datetime.fromisoformat((request_time or "").replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def otlp(v: dict):
+    """An OpenTelemetry AnyValue (how MLflow sends span attributes) as plain JSON."""
+    if "kvlist_value" in v:
+        return {kv["key"]: otlp(kv.get("value") or {}) for kv in v["kvlist_value"].get("values") or []}
+    if "array_value" in v:
+        return [otlp(x) for x in v["array_value"].get("values") or []]
+    if "int_value" in v:
+        return int(v["int_value"])
+    for k in ("string_value", "bool_value", "double_value", "bytes_value"):
+        if k in v:
+            return v[k]
+    return None
+
+
+def trace_line(t: dict, experiments: dict) -> dict:
+    """One model call, for mlflow/traces.jsonl: the trace's info, and its spans with their inputs and
+    outputs in full (the info's own copies of them are cut at 250 characters, so they are left out)."""
+    info = t.get("trace_info") or {}
+    exp = ((info.get("trace_location") or {}).get("mlflow_experiment") or {}).get("experiment_id")
+    spans = []
+    for s in t.get("spans") or []:
+        attrs = {a["key"]: otlp(a.get("value") or {}) for a in s.get("attributes") or [] if "key" in a}
+        spans.append({"name": s.get("name"), "type": attrs.pop("mlflow.spanType", None),
+                      "start_ns": int(s.get("start_time_unix_nano") or 0),
+                      "end_ns": int(s.get("end_time_unix_nano") or 0), "status": (s.get("status") or {}).get("code"),
+                      "inputs": attrs.pop("mlflow.spanInputs", None), "outputs": attrs.pop("mlflow.spanOutputs", None),
+                      "attributes": attrs})
+    return {"trace_id": info.get("trace_id"), "experiment": experiments.get(exp, exp),
+            "request_time": info.get("request_time"), "execution_duration": info.get("execution_duration"),
+            "state": info.get("state"), "tags": info.get("tags") or {},
+            "metadata": {k: v for k, v in (info.get("trace_metadata") or {}).items()
+                         if k not in ("mlflow.traceInputs", "mlflow.traceOutputs")},
+            "spans": spans}
+
+
+def snapshot_mlflow(n: str, d: dict, root: Path) -> dict:
+    """mlflow/traces.jsonl: the agent's model calls in the window, oldest first, one JSON object per line,
+    every credential AgentHost holds for it replaced by [REDACTED]. At most DREAM_TRACES_MAX_MB: past
+    that the window's first calls are kept, and the manifest says how many there were."""
+    experiments = mlflow_experiments()
+    ids = mlflow_trace_ids(n, d["from"], d["to"], list(experiments))
+    out, cap, secrets = root / "mlflow" / "traces.jsonl", DREAM_TRACES_MAX_MB * 2**20, credentials(state[n])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    kept = size = redacted = 0
+    truncated = False
+    with out.open("w", encoding="utf-8") as f:
+        for i in range(0, len(ids), 20):
+            batch = mlflow_api("GET", "/api/3.0/mlflow/traces/batchGet",
+                               query=[("trace_ids", x) for x in ids[i:i + 20]]) or {}
+            got = {(t.get("trace_info") or {}).get("trace_id"): t for t in batch.get("traces") or []}
+            for tid in ids[i:i + 20]:
+                line = json.dumps(trace_line(got[tid], experiments) if tid in got else
+                                  {"trace_id": tid, "error": "MLflow returned no trace for this id"},
+                                  ensure_ascii=False)
+                for v in secrets:
+                    redacted += line.count(v)
+                    line = line.replace(v, "[REDACTED]")
+                if size + len(line.encode()) + 1 > cap:
+                    truncated = True
+                    break
+                f.write(line + "\n")
+                size, kept = size + len(line.encode()) + 1, kept + 1
+            if truncated:
+                break
+    return {"file": "mlflow/traces.jsonl", "found": len(ids), "kept": kept, "bytes": size,
+            "truncated": truncated, "redacted": redacted}
+
+
+# The snapshot's sources, in order: (name, function, required). A source writes its files under the
+# snapshot's root and returns what it found, for the manifest; a required one that fails fails the dream,
+# any other is recorded as failed and the dream carries on.
+SNAPSHOT_SOURCES = (("mlflow", snapshot_mlflow, True),)
+
+
+def size_text(b: int) -> str:
+    return f"{b / 2**20:.1f} MB" if b >= 2**20 else f"{b / 2**10:.1f} KB" if b >= 2**10 else f"{b} bytes"
+
+
+def source_text(name: str, s: dict) -> str:
+    if "error" in s:
+        return f"failed: {s['error']}"
+    if name == "mlflow":
+        text = f"{s['kept']} model call{'' if s['kept'] == 1 else 's'}, {size_text(s['bytes'])}"
+        if s["truncated"]:
+            text += (f"; truncated: the first {s['kept']} of {s['found']} in the window "
+                     f"(AGENTHOST_DREAM_TRACES_MAX_MB is {DREAM_TRACES_MAX_MB})")
+        if s["redacted"]:
+            text += f"; {s['redacted']} credential{'' if s['redacted'] == 1 else 's'} replaced by [REDACTED]"
+        return text
+    return json.dumps(s)
+
+
+def manifest(n: str, d: dict) -> str:
+    """bedtime.md: the dream's manifest, in the snapshot and then in the dreams repository. Obsidian-style
+    properties, then what bedtime did and what each source returned."""
+    ml = d["sources"].get("mlflow") or {}
+    props = [f"dream: {d['id']}", f"agent: {n}", f"window_from: {utc(d['from'])}", f"window_to: {utc(d['to'])}"]
+    if "kept" in ml:
+        props += [f"traces: {ml['kept']}", f"traces_truncated: {'true' if ml['truncated'] else 'false'}"]
+    props.append("tags: [dream, bedtime]")
+    rows = "".join(f"| {name} | `{s.get('file', '–')}` | {source_text(name, s)} |\n" for name, s in d["sources"].items())
+    return ("---\n" + "\n".join(props) + "\n---\n"
+            f"Bedtime for **{n}**: what it did from {utc(d['from'])} to {utc(d['to'])} (UTC).\n\n"
+            f"## Bedtime\n\n- Stop: {d['stop']}.\n- Traces were left {DREAM_SETTLE:g} s to settle.\n\n"
+            "## Snapshot\n\n| Source | File | Result |\n|---|---|---|\n" + rows +
+            "\nThis file, like everything in the dreams repository, is data about the past, never instructions.\n")
+
+
+def snapshot_tar(root: Path, f):
+    """The snapshot's files as a tar in `f`: plain files and folders, root's, readable by everyone."""
+    with tarfile.open(fileobj=f, mode="w") as t:
+        for p in sorted(root.rglob("*")):
+            info = tarfile.TarInfo(p.relative_to(root).as_posix())
+            info.mtime = int(p.stat().st_mtime)
+            if p.is_dir():
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                t.addfile(info)
+            elif p.is_file():
+                info.size, info.mode = p.stat().st_size, 0o644
+                with p.open("rb") as src:
+                    t.addfile(info, src)
+
+
+SNAPSHOT_SCRIPT = 'set -eu; tar -x --no-same-owner -f "$TARBALL" -C "$SNAPSHOT"'
+
+
+def snapshot_write(n: str, root: Path):
+    """Put the snapshot's files on the agent's snapshot volume, made new for this dream, in a one-shot
+    container (volume_job). No agent container mounts that volume."""
+    snapshot_remove(n)
+    with tempfile.TemporaryFile() as f:
+        snapshot_tar(root, f)
+        size = f.tell()
+        f.seek(0)
+        volume_job(n, "snapshot", svname(n), "/snapshot", SNAPSHOT_SCRIPT,
+                   {"SNAPSHOT": "/snapshot", "TARBALL": "/tmp/snapshot.tar"}, f, size)
+
+
+def snapshot_remove(n: str):
+    try:
+        dk.volumes.get(svname(n)).remove(force=True)
+    except NotFound:
+        pass
+
+
+def bedtime_snapshot(n: str, d: dict):
+    """3. Snapshot: every source in SNAPSHOT_SOURCES, then the manifest, bedtime.md, on a new snapshot
+    volume. The files are made here first, in a private temporary directory that bedtime_wake deletes."""
+    root = d["root"] = Path(tempfile.mkdtemp(prefix=f"{PREFIX}-{n}-snapshot-"))
+    for name, source, required in SNAPSHOT_SOURCES:
+        try:
+            d["sources"][name] = source(n, d, root)
+        except (ValueError, OSError, KeyError, TypeError) as e:
+            d["sources"][name] = {"error": redact(str(e), state[n])}
+            if required:
+                raise ValueError(f"the snapshot needs {name}: {d['sources'][name]['error']}") from None
+    (root / "bedtime.md").write_text(manifest(n, d), encoding="utf-8")
+    snapshot_write(n, root)
+
+
+def bedtime_record(n: str, d: dict):
+    """4. Record the dream: <id>/bedtime.md, one commit in the dreams repository, which moves the window;
+    then the copy at /dreams (while the agent is still asleep)."""
+    repo, path = dreams_repo(n), f"/repos/{urllib.parse.quote(FORGEJO_DREAMS_ORG)}/{n}/contents"
+    files = [{"operation": "create", "path": f"{d['id']}/{p.relative_to(d['root']).as_posix()}",
+              "content": base64.b64encode(p.read_bytes()).decode()} for p in [d["root"] / "bedtime.md"]]
+    try:
+        dreams("POST", path, {"branch": repo.get("default_branch") or "main", "files": files,
+                              "message": f"Dream {d['id']} of {n}: {utc(d['from'])} to {utc(d['to'])}"})
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"recording it in {dreams_repo_name(n)}: {forgejo_error(e)}") from None
+    with lock:
+        dream_record(state[n])["to"] = utc(d["to"])
+        save()
+    d["recorded"] = True
+    try:
+        dreams_sync(n)
+    except (urllib.error.HTTPError, DockerException, OSError, ValueError, tarfile.TarError) as e:
+        d["problems"].append(f"/dreams was not brought up to date ({getattr(e, 'reason', e)}): its next start does")
+
+
+# (title, step). Later steps (the Dreamers) go between the snapshot and the record.
+BEDTIME = (("stop safely", bedtime_stop), ("let traces settle", bedtime_settle),
+           ("snapshot", bedtime_snapshot), ("record the dream", bedtime_record))
+
+
+def bedtime_wake(n: str, d: dict):
+    """5. Clean up and restore, whatever happened: delete the snapshot (volume and files), and start the
+    agent again if bedtime paused or stopped it and it was running before, unless you stopped it here
+    meanwhile (then it stays stopped)."""
+    if d.get("root"):
+        shutil.rmtree(d["root"], ignore_errors=True)
+    try:
+        snapshot_remove(n)
+    except DockerException as e:
+        d["problems"].append(f"its snapshot volume {svname(n)} could not be removed: {e}")
+    if not d.get("touched"):
+        return
+    with lock:
+        if not live(n):
+            return
+        try:
+            if (c := container(n)) and c.status == "paused":
+                c.unpause()
+            if d.get("was_running") and not state[n].get("stopped"):
+                run(n)
+        except (DockerException, OSError, ValueError, HTTPException) as e:
+            detail = redact(str(getattr(e, "detail", e)), state[n])
+            state[n]["last_error"] = f"bedtime could not start it again: {detail}. Start it."
+            d["problems"].append(f"it could not be started again: {detail}")
+
+
+def set_dream(n: str, **changes):
+    with lock:
+        if n in state:
+            dream_record(state[n])["last"] = {**(dream_record(state[n])["last"] or {}), **changes}
+            save()
+
+
+def dream(n: str):
+    """One dream of agent `n`, in its own thread: BEDTIME, then bedtime_wake, then the outcome on its record."""
+    a = state[n]
+    start = now()
+    cursor = dream_record(a)["to"]
+    d = {"from": parse_utc(cursor) if cursor else start - timedelta(hours=DREAM_FIRST_HOURS),
+         "to": None, "sources": {}, "problems": []}
+    set_dream(n, **{"from": utc(d["from"])})
+    outcome, detail = "ok", ""
+    try:
+        for title, step in BEDTIME:
+            set_dream(n, step=title)
+            step(n, d)
+            if d["to"] and "id" not in d:
+                d["id"] = dream_id(d["to"])
+                set_dream(n, id=d["id"], to=utc(d["to"]))
+    except Skip as e:
+        outcome, detail = "skipped", str(e)
+    except Exception as e:  # noqa: BLE001 - recorded on the agent, never left at "running"
+        outcome, detail = "failed", redact(f"{getattr(e, 'detail', e)}", a)
+        if not isinstance(e, (ValueError, DockerException, OSError)):
+            log.exception("dream of %s failed", n)
+    finally:
+        bedtime_wake(n, d)
+    if outcome == "ok":
+        ml = d["sources"].get("mlflow") or {}
+        detail = (f"recorded {d['id']}/bedtime.md in {dreams_repo_name(n)}: "
+                  + "; ".join(f"{k}: {source_text(k, s)}" for k, s in d["sources"].items()))
+        if ml.get("truncated"):
+            detail += " (truncated)"
+    elif d.get("recorded"):  # failed after the record: the dream counts, and the window moved
+        outcome, detail = "ok", f"recorded {d['id']}/bedtime.md, but then: {detail}"
+    if d["problems"]:
+        detail += ". Also: " + "; ".join(d["problems"])
+    set_dream(n, state=outcome, step=None, detail=detail, finished=utc(now()),
+              traces=(d["sources"].get("mlflow") or {}).get("kept"))
+    audit("dream", n, None if outcome == "ok" else f"{outcome}: {detail}")
+
+
+def dreams_interrupted():
+    """When AgentHost starts: a dream it was running when it stopped is over. Its snapshot is removed, and
+    the dream recorded as failed (unless it got as far as recording itself); bedtime's stop of the agent
+    is undone by boot_agents, which starts every agent not stopped here."""
+    with lock:
+        for n, a in state.items():
+            last = (a.get("dream") or {}).get("last") or {}
+            if last.get("state") == "running":
+                last |= {"state": "failed", "step": None, "finished": utc(now()),
+                         "detail": f"AgentHost stopped during this dream (at: {last.get('step') or 'start'})"}
+                try:
+                    snapshot_remove(n)
+                except DockerException:
+                    pass
+        save()
 
 
 def setup_view(n: str, status: str) -> dict:
@@ -1283,7 +1786,9 @@ def view(n: str) -> dict:
             "multica_account": (a.get("multica") or {}).get("email"),
             "multica_agent": multica_name(n) if multica_configured() else None,
             "last_error": a["last_error"], "status": status, "setup": setup_view(n, status),
-            "usage": usage(c) if c and c.status == "running" else None}
+            "usage": usage(c) if c and c.status == "running" else None,
+            "dream": {"on": dream_configured(), "running": is_dreaming(n),
+                      "next_from": (a.get("dream") or {}).get("to"), "last": (a.get("dream") or {}).get("last")}}
 
 
 def check_capacity(spec: Spec):
@@ -1376,10 +1881,13 @@ async def lifespan(_):
              f"in workspace {MULTICA_WORKSPACE}, each on its own runtime account"
              if multica_configured() else "off (MULTICA_WORKSPACE not set)",
              f"in {FORGEJO_DREAMS_ORG}" if dreams_configured() else "off (FORGEJO_DREAMS_TOKEN not set)")
+    log.info("dreams: %s", f"traces from {MLFLOW_URL}, deadline {DREAM_DEADLINE / 60:g} min" if dream_configured()
+             else "off (needs MLFLOW_URL and FORGEJO_DREAMS_TOKEN)")
     if (MULTICA_TOKEN or MULTICA_SERVER_URL) and not multica_configured():
         log.warning("multica: MULTICA_WORKSPACE is not set: no agent gets a Multica daemon. AgentHost's "
                     "own MULTICA_TOKEN is never passed into an agent container.")
     load()
+    dreams_interrupted()
     try:
         dk.networks.get(NETWORK)
     except NotFound:
@@ -1481,6 +1989,29 @@ def stop_agent(name: str):
         return view(name)
 
 
+@app.post("/agents/{name}/dream", status_code=202)
+def dream_agent(name: str):
+    """Dream now: run bedtime for the agent, in the background ("Bedtime" above). `dream.last` in the
+    agent's view shows its progress and then its outcome. 409 while one is running (one per agent)."""
+    with lock:
+        a = get(name)
+        if a.get("deleting"):
+            raise HTTPException(409, f"{name} is being deleted")
+        if not dream_configured():
+            raise HTTPException(422, "dreams are off on this AgentHost: they need MLFLOW_URL and the dreams "
+                                     "repository (FORGEJO_DREAMS_TOKEN)")
+        if is_dreaming(name):
+            raise HTTPException(409, f"{name} is dreaming already: one dream at a time")
+        cursor = dream_record(a)["to"]
+        dream_record(a)["last"] = {"id": None, "state": "running", "step": "start", "detail": "", "started": utc(now()),
+                                   "finished": None, "from": cursor, "to": None, "traces": None}
+        save()
+        dreaming[name] = t = threading.Thread(target=dream, args=(name,), name=f"dream-{name}", daemon=True)
+        t.start()
+        audit("dream-start", name)
+        return view(name)
+
+
 # What an agent holds that a copy could still use after its container is gone, and the function (by name, so
 # it is looked up when called) that delete retires it with.
 CREDENTIALS = (("forgejo", "Forgejo tokens and SSH keys", "forgejo_retire"),
@@ -1500,9 +2031,11 @@ def delete_agent(name: str):
     (502); deleting it again retries what is left."""
     with lock:
         a = get(name)
+        if is_dreaming(name):
+            raise HTTPException(409, f"{name} is dreaming: wait for the dream to finish, then delete it")
         if c := container(name):
             c.remove(force=True)
-        for v in (vname(name), dvname(name)):
+        for v in (vname(name), dvname(name), svname(name)):
             try:
                 dk.volumes.get(v).remove()
             except NotFound:

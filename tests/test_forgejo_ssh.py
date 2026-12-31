@@ -416,3 +416,41 @@ def test_dreams_repo_only_rookery_can_write(forgejo, agenthost, monkeypatch, tmp
     assert repo["archived"] is False and repo["private"] is True
     assert {s["step"]: s["state"] for s in c.get(f"/agents/{n}", headers=H).json()["setup"]["steps"]}["dreams"] == "done"
     assert c.delete(f"/agents/{n}", headers=H).status_code == 204
+
+
+def test_dream_is_recorded_as_one_commit(forgejo, agenthost, monkeypatch, tmp_path):
+    """Bedtime's record (2/6) on a real Forgejo: <id>/bedtime.md in one commit, through the contents API for
+    several files (3/6 adds the Dreamers' files to the same commit), then in the copy. A dream of the same
+    name can't overwrite it."""
+    from datetime import datetime, timezone
+    c, n = agenthost, "it-sleeper"
+    token = dreams_owner(forgejo)
+    copies = tmp_path / "dreams"
+
+    def dreams_copy(name, tarball):
+        (copies / name).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "in.tar").write_bytes(tarball)
+        subprocess.run(["sh", "-c", ah.DREAMS_SYNC_SCRIPT], check=True, env={
+            "DREAMS": str(copies / name), "TARBALL": str(tmp_path / "in.tar"), "PATH": "/usr/bin:/bin"})
+    monkeypatch.setattr(ah, "FORGEJO_DREAMS_TOKEN", token)
+    monkeypatch.setattr(ah, "FORGEJO_DREAMS_ORG", "dreams")
+    monkeypatch.setattr(ah, "dreams_copy", dreams_copy)
+    assert c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    before = api(forgejo.url, "GET", f"/repos/dreams/{n}/commits?limit=50", forgejo.token)
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    (root / "bedtime.md").write_text("---\ndream: 2026-12-31T041200Z\n---\nthe manifest\n")
+    d = {"id": "2026-12-31T041200Z", "from": datetime(2026, 12, 30, 4, 12, tzinfo=timezone.utc),
+         "to": datetime(2026, 12, 31, 4, 12, tzinfo=timezone.utc), "root": root, "problems": []}
+    ah.bedtime_record(n, d)
+    assert d["recorded"] and d["problems"] == [] and ah.state[n]["dream"]["to"] == "2026-12-31T04:12:00Z"
+    after = api(forgejo.url, "GET", f"/repos/dreams/{n}/commits?limit=50", forgejo.token)
+    assert len(after) == len(before) + 1
+    assert after[0]["commit"]["message"].strip() == ("Dream 2026-12-31T041200Z of it-sleeper: 2026-12-30T04:12:00Z "
+                                                     "to 2026-12-31T04:12:00Z")
+    got = api(forgejo.url, "GET", f"/repos/dreams/{n}/contents/2026-12-31T041200Z/bedtime.md", forgejo.token)
+    assert base64.b64decode(got["content"]).decode() == (root / "bedtime.md").read_text()
+    assert (copies / n / "2026-12-31T041200Z" / "bedtime.md").read_text() == (root / "bedtime.md").read_text()
+    with pytest.raises(ValueError, match=r"recording it in dreams/it-sleeper: forgejo: 422"):
+        ah.bedtime_record(n, {**d, "problems": []})
+    assert c.delete(f"/agents/{n}", headers=H).status_code == 204

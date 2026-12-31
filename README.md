@@ -50,7 +50,7 @@ Without a Multica account (`MULTICA_SERVER_URL` or `MULTICA_WORKSPACE` unset, or
 
 ### Dreams: read-only at `/dreams`
 
-Each agent has a **dreams repository** in Forgejo, `dreams/<name>`, and a copy of it at `/dreams` in its container. The repository is the record; `/dreams` is a copy AgentHost keeps in step with it, on every start, restart and Repair and when AgentHost starts. AgentHost is the only writer of both. (What goes in comes from the bedtime routine, which is not there yet.)
+Each agent has a **dreams repository** in Forgejo, `dreams/<name>`, and a copy of it at `/dreams` in its container. The repository is the record; `/dreams` is a copy AgentHost keeps in step with it, on every start, restart and Repair and when AgentHost starts. AgentHost is the only writer of both. What goes in comes from [dreams](#dreams-bedtime-and-dream-now).
 
 - **The agent can't write to it, or even see it, in Forgejo.** It isn't under the agent's own user, whose token has every scope, nor in an organisation the agents' team writes to. The `dreams` organisation is private and owned by a Forgejo user of its own, with no teams and no agent in it. AgentHost reaches it with that user's token, `FORGEJO_DREAMS_TOKEN` (`write:organization` to create the repositories, `write:repository` to write them), never with the admin token, and that token enters no container.
 - **`/dreams` is read-only, also for root.** It is a named volume, `agenthost-<name>-dreams`, mounted `ro`. The agent runs as uid 1000 with Docker's default capabilities, without `SYS_ADMIN`, so even with sudo it can't remount it writable.
@@ -62,6 +62,25 @@ Each agent has a **dreams repository** in Forgejo, `dreams/<name>`, and a copy o
 **SSH keys.** Part of step 1, before the container starts. AgentHost makes the agent's key pair, `~/.ssh/id_ed25519`, in its home volume: `ssh-keygen` runs in a one-shot container of the agent image with only that volume mounted and no network, so the private key never leaves the volume. Only the public key (derived from the private key, so it is the one git uses) comes back, and AgentHost registers it with `FORGEJO_ADMIN_TOKEN` through Forgejo's admin API (`POST /api/v1/admin/users/{user}/keys`) on the Forgejo user in its own record of the agent: the container supplies a key, never the account it goes on. Start, restart and Repair reuse the key pair, and a key that is already on the user counts as registered, so no duplicates are made. A key on another account is refused (Forgejo's `422`). If Forgejo can't be reached, a key registered on an earlier start doesn't hold the container. Deleting the agent removes every SSH key from the Forgejo user (see [Deleting an agent](#adding-an-agent)), so a copy of the private key stops working too. (The container can't register its own key: Forgejo refuses key changes made with an access token, `401`.)
 
 **Model calls.** Every agent's model calls go through wuji to MLflow; there is no provider choice. See [wuji](#wuji-model-calls-through-mlflow). An agent's `env`/`secrets` are for anything else it needs. Codex goes through wuji too: `entrypoint.sh` writes `~/.codex/config.toml` with a custom provider (`model_provider = "wuji"`, `base_url = $WUJI_URL/gateway/openai/v1`, the Responses API, the token from `WUJI_TOKEN`, and `X-Multica-Agent` and `X-Multica-Run-Id` headers). The file holds no secret, no OpenAI credential is in the container (wuji forwards with the key MLflow holds), and a config you wrote yourself is never overwritten: ours starts with a marker line, and is removed again when the agent has no wuji token.
+
+### Dreams: bedtime and Dream now
+
+A **dream** runs **bedtime** for one agent: it stops the agent safely, takes a static **snapshot** of what the agent did since its last dream, records the dream in its dreams repository and at `/dreams`, and starts it again. **Dream now** on the agent page (or `POST /agents/{name}/dream`) starts one; it runs in the background, and the page's Dreams section shows how far it got, then its outcome. Dreams need `MLFLOW_URL` (where wuji's traces are) and the dreams repository (`FORGEJO_DREAMS_TOKEN`). The steps are one list, `BEDTIME` in `app.py`:
+
+1. **Stop safely.** Bedtime waits until the agent has no task running, then stops it. **It never interrupts a task**: if the agent is still busy after `AGENTHOST_DREAM_DEADLINE_MIN` (30), the dream is skipped, and its page says why. *Busy* is what Multica says: a task on one of the runtimes its container's daemon registered that is dispatched, running or waiting for its directory, read as the agent's own runtime account. (The container's word would be the agent's own.) If Multica can't be asked, the agent counts as busy, never as idle. The race between "idle" and "stopped", a task claimed in between, is closed by freezing the agent: once Multica says idle, the container is paused (no process in it runs, so its daemon can claim nothing), Multica is asked again 5 s later, so that a claim already sent has landed, and only then, still paused, is it stopped. If that second look finds a task, the agent is thawed and bedtime waits on. (Docker sends the stop signal and then thaws it; a task claimed in that instant never started, and Multica gives a claimed task that never started to the daemon again after 90 s.)
+2. **Let traces settle.** wuji tags each call's trace after the call ends, retrying for about 30 s, so bedtime waits `AGENTHOST_DREAM_SETTLE` (60 s).
+3. **Snapshot.** Static files, made by AgentHost, on a volume of their own, `agenthost-<name>-snapshot`, that no agent container mounts:
+   - `mlflow/traces.jsonl`: the agent's model calls in the window, oldest first, one JSON object per line: the trace's info and tags, and its spans with their inputs and outputs in full. Whose calls they are is the `wuji.token` tag, the name of the token wuji verified, never `multica.agent`, which the container sends about itself. At most `AGENTHOST_DREAM_TRACES_MAX_MB` (128): past that the window's first calls are kept and the manifest says so.
+   - `bedtime.md`: the manifest: the agent, the dream, its window, and what each source returned (counts, errors, truncation).
+   - No credentials: every one AgentHost holds for the agent, and its own, is replaced by `[REDACTED]` wherever it appears (in a tool call's output, say), and the manifest counts them.
+4. **Record the dream.** `<dream>/bedtime.md` is committed to `dreams/<name>`, one commit per dream, and `/dreams` is brought up to date while the agent is still stopped. The dream is named after its window's end, in UTC: `2026-12-31T041200Z`.
+5. **Clean up and restore**, whatever happened: the snapshot is deleted, and the agent is started again if it was running before bedtime.
+
+**The window** runs from the previous dream's end (kept in `agents.json`, `dream.to`) to the moment the agent stopped. An agent's first dream starts `AGENTHOST_DREAM_FIRST_HOURS` (24) before it. Only a recorded dream moves it: a skipped or failed one leaves it, and the next dream covers that time too.
+
+**Bedtime's stop is not a stop here.** It doesn't set `stopped`. An agent you stopped still dreams (the snapshot doesn't need it running) and stays stopped afterwards, and so does one you stop during its dream. One dream per agent at a time: while one runs, a second, and Start, Restart, Repair and Delete, are refused (`409`); Stop is not. A dream cut short by AgentHost stopping is recorded as failed when it starts again, which also starts the agent (it isn't stopped here).
+
+There are no Dreamers yet: a dream records its `bedtime.md` only.
 
 ### wuji: model calls through MLflow
 
@@ -86,6 +105,7 @@ Which model an agent uses is otherwise chosen in Multica.
 - **Ownership:** the service only touches containers named `agenthost-*` that carry the `agenthost.managed=true` label. A name that collides with an unmanaged container returns `409`.
 - **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage. When `agenthost/images/` changes (a new `entrypoint.sh` with a new AgentHost), the image is rebuilt on the next start, reusing cached layers, and each agent moves to it then.
 - **Secrets** (yours, each agent's Forgejo, wuji and Multica tokens, `MULTICA_TOKEN`, the Forgejo team and dreams tokens, the Claude login) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
+- **Dreams:** bedtime never interrupts a task, and its stop is not a stop here (see [Dreams](#dreams-bedtime-and-dream-now)). Its snapshot is made by AgentHost alone: it reads MLflow (which has no login) for the agent's own calls only, by the token wuji verified, replaces every credential it holds wherever one appears, and puts the files on a volume of their own that no agent container mounts and that is deleted when the dream ends. Only `bedtime.md` is committed.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
 - **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off. One exception: `GET /heartbeat` answers without the token, for the Northworld home page (the front door proxies it). It reports states only — compose services (name, state, health; set `AGENTHOST_HEARTBEAT_STACK` to name the stack, else it is detected), agent names, statuses and capacity in use, and, with a provider table (`AGENTHOST_PROVIDERS_FILE`) and `AGENTHOST_PROVIDERS_ON` (the names of the providers whose secret is set, which Northworld sets), a `providers` list of each one's name, title, who holds its secret (`gateway` or `agent`) and whether it is on — never env, secrets, error texts or logs.
 - **Audit:** every mutation logs one JSON line to stdout (`docker logs agenthost`).
@@ -114,7 +134,8 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 | `POST` | `/agents/{name}/start` · `/restart` | start / restart, and keep it running from now on (if it was stopped); the container is recreated only if its config or the image changed |
 | `POST` | `/agents/{name}/repair` | check every setup step again and redo what is missing |
 | `POST` | `/agents/{name}/stop` | stop, and keep it stopped until it is started here (see [Behaviour on restart](#behaviour-on-restart)) |
-| `DELETE` | `/agents/{name}` | remove the container, its home and dreams volumes, archive its dreams repository, delete its Forgejo user's tokens and SSH keys and stop it signing in, and revoke its wuji and Multica tokens (the Forgejo user and the Multica account are kept). `502` while any of them can't be revoked, or the repository archived: the agent is kept, marked `deleting`; delete again to finish |
+| `POST` | `/agents/{name}/dream` | Dream now: run bedtime in the background (`202`); `dream.last` in the agent shows its progress and outcome (see [Dreams](#dreams-bedtime-and-dream-now)). `409` while one runs, `422` without `MLFLOW_URL` and the dreams repository |
+| `DELETE` | `/agents/{name}` | remove the container, its home, dreams and snapshot volumes, archive its dreams repository, delete its Forgejo user's tokens and SSH keys and stop it signing in, and revoke its wuji and Multica tokens (the Forgejo user and the Multica account are kept). `502` while any of them can't be revoked, or the repository archived: the agent is kept, marked `deleting`; delete again to finish |
 | `GET` | `/agents/{name}/logs?tail=200` | container logs with secrets redacted |
 | `POST` | `/images/rebuild` | rebuild the agent image with the latest upstream CLIs; each agent is recreated with it on its next start/restart |
 
@@ -133,6 +154,17 @@ Responses include `forgejo_user` (the agent's Forgejo login) but never its token
   {"step": "multica_agent", "state": "working", "detail": "waiting for its container to register its claude runtime in Multica"},
   {"step": "dreams", "state": "done", "detail": "dreams/richard, copied to /dreams (1 file)"}]}
 ```
+
+and `dream`:
+
+```json
+{"on": true, "running": false, "next_from": "2026-12-31T04:12:00Z", "last": {
+  "id": "2026-12-31T041200Z", "state": "ok", "step": null, "started": "2026-12-31T04:10:31Z",
+  "finished": "2026-12-31T04:13:12Z", "from": "2026-12-30T04:12:00Z", "to": "2026-12-31T04:12:00Z", "traces": 132,
+  "detail": "recorded 2026-12-31T041200Z/bedtime.md in dreams/richard: mlflow: 132 model calls, 12.3 MB"}}
+```
+
+`state` is `running` (with the `step` it is at), `ok`, `skipped` or `failed`, and `detail` says why.
 
 Failed provisioning returns `502` with the redacted error. The agent is kept, with that error in `last_error`. Steps 2 and 3 never fail the request: their errors are in `setup`.
 
@@ -174,7 +206,9 @@ Integration tests against the local Docker daemon, with a stand-in image and a s
 uv venv && uv pip install -r requirements.txt pytest httpx && PYTHONPATH=. .venv/bin/pytest -q tests
 ```
 
-`tests/test_forgejo_ssh.py` registers an agent's SSH key on a real Forgejo and pushes a branch of a private repository over SSH with it, and checks the message when Forgejo refuses the key. It also checks the agent's dreams repository there: AgentHost makes it with a token like Northworld's dreams user's, the agent's own token (with its user in a write-everything team) can neither see it nor push to it, a dream written to it reaches the copy, and delete archives it. With Docker it runs `codeberg.org/forgejo/forgejo:15-rootless` (`FORGEJO_IMAGE`), makes the key pair in a real home volume and pushes from a container on the agents' network. Without Docker, point `FORGEJO_BIN` at a Forgejo 15 binary. With neither, it is skipped.
+`tests/test_forgejo_ssh.py` registers an agent's SSH key on a real Forgejo and pushes a branch of a private repository over SSH with it, and checks the message when Forgejo refuses the key. It also checks the agent's dreams repository there: AgentHost makes it with a token like Northworld's dreams user's, the agent's own token (with its user in a write-everything team) can neither see it nor push to it, a dream written to it reaches the copy, and delete archives it. With Docker it runs `codeberg.org/forgejo/forgejo:15-rootless` (`FORGEJO_IMAGE`), makes the key pair in a real home volume and pushes from a container on the agents' network. Without Docker, point `FORGEJO_BIN` at a Forgejo 15 binary. With neither, it is skipped. It also records a dream there: one commit through the contents API.
+
+`tests/test_bedtime.py` covers dreams against the same stubs and a stub MLflow: the safe stop (a busy agent is never paused or stopped, a claim that lands while it is frozen is waited for, the skip at the deadline), the window, the snapshot and its cap, the record, and the restore. With `MLFLOW_PYTHON` set to a Python that has `mlflow` (3.17), it also takes a snapshot from a real MLflow server it starts (a few minutes).
 
 ## License
 

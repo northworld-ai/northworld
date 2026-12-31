@@ -105,6 +105,32 @@ def test_dreams_copy_is_read_only_even_for_root(client):
     assert c.exec_run(["find", "/dreams", "-mindepth", "1"]).output.split() == [b"/dreams/README.md"]
 
 
+def test_bedtime_freezes_stops_snapshots_and_restores(client, monkeypatch, tmp_path):
+    """On a real daemon: the safe stop pauses the idle agent and stops it while paused (Docker thaws it to
+    deliver the signal); the snapshot volume gets the files, root's and readable to uid 1000, and is gone
+    after the wake, which starts the agent again."""
+    monkeypatch.setattr(ah, "DREAM_FREEZE", 0)
+    monkeypatch.setattr(ah, "claimed_tasks", lambda n: [])  # idle, as Multica would say
+    d = {"problems": []}
+    ah.bedtime_stop("a1", d)
+    c = ah.dk.containers.get("ahtest-a1")
+    assert d["was_running"] and d["touched"] and c.status == "exited", (d, c.status)
+    (tmp_path / "mlflow").mkdir()
+    (tmp_path / "mlflow" / "traces.jsonl").write_text('{"a": 1}\n')
+    (tmp_path / "bedtime.md").write_text("manifest\n")
+    ah.snapshot_write("a1", tmp_path)
+    out = ah.dk.containers.run(ah.IMAGE, entrypoint=["sh", "-c", "cat /s/bedtime.md /s/mlflow/traces.jsonl; "
+                                                                 "stat -c '%u %a' /s/bedtime.md"],
+                               user="1000:1000", volumes={ah.svname("a1"): {"bind": "/s", "mode": "ro"}},
+                               network_disabled=True, remove=True)
+    assert out == b'manifest\n{"a": 1}\n0 644\n', out
+    ah.bedtime_wake("a1", d)
+    with pytest.raises(docker.errors.NotFound):
+        ah.dk.volumes.get(ah.svname("a1"))
+    c.reload()
+    assert c.status == "running" and not ah.state["a1"].get("stopped")
+
+
 def test_logs_redacted(client):
     import time
     time.sleep(1)
