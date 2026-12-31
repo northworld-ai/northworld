@@ -69,10 +69,124 @@ def test_create_and_sandbox(client):
     assert hc["NetworkMode"] == "ahtest" and hc["RestartPolicy"]["Name"] == "unless-stopped"
     assert not hc["Devices"] and hc["PidMode"] == "" and hc["IpcMode"] == "private"
     mounts = ah.dk.api.inspect_container("ahtest-a1")["Mounts"]
-    assert [(m["Type"], m["Name"], m["Destination"]) for m in mounts] == [("volume", "ahtest-a1-home", "/home/node")]
+    assert sorted((m["Type"], m["Name"], m["Destination"], m["RW"]) for m in mounts) == [
+        ("volume", "ahtest-a1-dreams", "/dreams", False), ("volume", "ahtest-a1-home", "/home/node", True)]
     env = ah.dk.api.inspect_container("ahtest-a1")["Config"]["Env"]
     assert "FOO=bar" in env and "AGENTHOST_NAME=a1" in env
     assert stat.S_IMODE(ah.STATE.stat().st_mode) == 0o600
+
+
+def test_dreams_copy_is_read_only_even_for_root(client):
+    """AgentHost's one-shot container fills the dreams volume; in the agent's container /dreams shows it, and
+    root there (what sudo gives the agent) can neither write to it nor remount it writable."""
+    import io
+    import tarfile
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as t:
+        for name, data in (("README.md", b"data about the past\n"), ("2026-12-31T041200Z/bedtime.md", b"dream\n")):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o644
+            t.addfile(info, io.BytesIO(data))
+    ah.dreams_copy("a1", out.getvalue())
+    c = ah.dk.containers.get("ahtest-a1")
+    r = c.exec_run(["cat", "/dreams/README.md", "/dreams/2026-12-31T041200Z/bedtime.md"])
+    assert r.exit_code == 0 and r.output == b"data about the past\ndream\n", r.output
+    for cmd in (["touch", "/dreams/x"], ["rm", "/dreams/README.md"], ["mount", "-o", "remount,rw", "/dreams"]):
+        r = c.exec_run(cmd, user="0")
+        assert r.exit_code != 0, (cmd, r.output)
+    assert c.exec_run(["cat", "/dreams/README.md"]).output == b"data about the past\n"
+    # A second copy replaces the contents: what the tar doesn't have goes.
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as t:
+        info = tarfile.TarInfo("README.md")
+        info.size = 3
+        t.addfile(info, io.BytesIO(b"new"))
+    ah.dreams_copy("a1", out.getvalue())
+    assert c.exec_run(["find", "/dreams", "-mindepth", "1"]).output.split() == [b"/dreams/README.md"]
+
+
+def test_bedtime_freezes_stops_snapshots_and_restores(client, monkeypatch, tmp_path):
+    """On a real daemon: the safe stop pauses the idle agent and stops it while paused (Docker thaws it to
+    deliver the signal); the snapshot volume gets the files, root's and readable to uid 1000, and is gone
+    after the wake, which starts the agent again."""
+    monkeypatch.setattr(ah, "DREAM_FREEZE", 0)
+    monkeypatch.setattr(ah, "claimed_tasks", lambda n: [])  # idle, as Multica would say
+    d = {"problems": []}
+    ah.bedtime_stop("a1", d)
+    c = ah.dk.containers.get("ahtest-a1")
+    assert d["was_running"] and d["touched"] and c.status == "exited", (d, c.status)
+    (tmp_path / "mlflow").mkdir()
+    (tmp_path / "mlflow" / "traces.jsonl").write_text('{"a": 1}\n')
+    (tmp_path / "bedtime.md").write_text("manifest\n")
+    ah.snapshot_write("a1", tmp_path)
+    out = ah.dk.containers.run(ah.IMAGE, entrypoint=["sh", "-c", "cat /s/bedtime.md /s/mlflow/traces.jsonl; "
+                                                                 "stat -c '%u %a' /s/bedtime.md"],
+                               user="1000:1000", volumes={ah.svname("a1"): {"bind": "/s", "mode": "ro"}},
+                               network_disabled=True, remove=True)
+    assert out == b'manifest\n{"a": 1}\n0 644\n', out
+    ah.bedtime_wake("a1", d)
+    with pytest.raises(docker.errors.NotFound):
+        ah.dk.volumes.get(ah.svname("a1"))
+    c.reload()
+    assert c.status == "running" and not ah.state["a1"].get("stopped")
+
+
+def test_home_listing_names_only_from_a_stopped_agent(client, tmp_path):
+    """On a real daemon: the snapshot's home listing (5/7) runs the agent image as uid 1000 on the home volume,
+    read-only, with no network, and lists names, sizes and times: the checkout's path, never a file's contents,
+    and caches shown but not walked."""
+    c = ah.dk.containers.get("ahtest-a1")
+    c.exec_run(["sh", "-c", "mkdir -p ~/src/repo/.git ~/node_modules/pkg && echo SECRET-CONTENT > ~/src/repo/app.py "
+                            "&& touch ~/node_modules/pkg/index.js ~/src/repo/.git/HEAD"], user="node")
+    c.stop(timeout=10)
+    try:
+        got = ah.snapshot_home("a1", {}, tmp_path)
+    finally:
+        c.start()
+    assert got["lines"] > 3 and not got["truncated"], got
+    raw = (tmp_path / "home" / "listing.txt").read_text()
+    rows = {r.split("\t")[2]: r for r in raw.splitlines() if not r.startswith("#")}
+    assert "src/repo/" in rows and rows["src/repo/app.py"].split("\t")[1] == "15", rows
+    assert rows["node_modules/"].endswith("(not listed: caches and dependencies)") and "node_modules/pkg/" not in rows
+    assert "src/repo/.git/" in rows and "src/repo/.git/HEAD" not in rows and "SECRET-CONTENT" not in raw
+
+
+DREAMER_SCRIPT = ('{ echo "uid $$(id -u)"; touch /x 2>/dev/null && echo "root writable" || echo "root read-only"; '
+                  'echo "snapshot $$(cat /snapshot/bedtime.md)"; touch /snapshot/x 2>/dev/null && echo "snapshot writable"; '
+                  'nslookup helper >/dev/null 2>&1 && echo "helper resolves"; '
+                  'wget -q -T 3 -O /dev/null http://1.1.1.1/ 2>/dev/null && echo "outside reachable" '
+                  '|| echo "outside unreachable"; echo "agent $$DREAM_AGENT"; } > /out/dream.md')
+
+
+def test_a_dreamer_runs_in_the_template(client, tmp_path):
+    """On a real daemon: a Dreamer built from its folder runs as uid 1000 on a read-only root, reads the snapshot
+    (read-only), finds its helper by name on its own network and nothing outside it; its /out/dream.md comes back,
+    and its containers, network and /out volume are gone afterwards."""
+    root = tmp_path / "dreamers" / "probe"
+    root.mkdir(parents=True)
+    (root / "Dockerfile").write_text("FROM busybox:1.36\n")
+    (root / "compose.yaml").write_text(json.dumps({  # JSON is YAML
+        "x-dreamer": {"timeout": "2m"},
+        "services": {"dreamer": {"build": ".", "command": ["sh", "-c", DREAMER_SCRIPT]},
+                     "helper": {"image": "busybox:1.36", "command": ["sleep", "120"]}}}))
+    dr = ah.parse_dreamer(root)
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "bedtime.md").write_text("manifest\n")
+    ah.snapshot_write("a1", snap)
+    from datetime import datetime, timezone
+    d = {"from": datetime(2026, 12, 30, tzinfo=timezone.utc), "to": datetime(2026, 12, 31, tzinfo=timezone.utc),
+         "outputs": {}}
+    try:
+        r = ah.dream_with("a1", d, dr)
+    finally:
+        ah.snapshot_remove("a1")
+    assert r == {"outcome": "ok", "file": "probe.md"}, r
+    assert d["outputs"]["probe"].decode().splitlines() == [
+        "uid 1000", "root read-only", "snapshot manifest", "helper resolves", "outside unreachable", "agent a1"]
+    flt = {"label": ["ahtest.job=dreamer", "ahtest.name=a1"]}
+    assert not ah.dk.containers.list(all=True, filters=flt) and not ah.dk.networks.list(filters=flt)
+    assert not ah.dk.volumes.list(filters=flt)
 
 
 def test_logs_redacted(client):
@@ -144,6 +258,7 @@ def test_delete(client):
     assert client.delete("/agents/a1", headers=H).status_code == 204
     assert client.get("/agents/a1", headers=H).status_code == 404
     assert not ah.dk.volumes.list(filters={"name": "ahtest-a1-home"})
+    assert not ah.dk.volumes.list(filters={"name": "ahtest-a1-dreams"})
 
 
 class FakeForgejo(BaseHTTPRequestHandler):
