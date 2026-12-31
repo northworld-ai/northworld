@@ -44,10 +44,11 @@ except ImportError:  # a Rookery-only one (rookery/requirements.txt) has what it
 from wuji import tokens as wuji_tokens  # noqa: E402
 from wuji.proxy import create_app as wuji_app  # noqa: E402
 
-for k, v in dict(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
-                 AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
-                 AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024").items():
-    os.environ.setdefault(k, v)
+# Forced, not defaults: a shell that exports AGENTHOST_PREFIX=agenthost (say) must not make the tests act on the
+# real agents' containers and image (test_app.py removes the image), nor use their token or quotas.
+os.environ.update(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
+                  AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
+                  AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024")
 from fastapi.testclient import TestClient  # noqa: E402,F401 (the tests take it from here)
 
 try:
