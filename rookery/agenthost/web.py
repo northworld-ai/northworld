@@ -30,7 +30,10 @@ from agenthost import app as ah
 ROOT = "/ui"
 COOKIE = "agenthost_session"
 SESSION_SECONDS = 8 * 3600
-ASSETS = Path(__file__).parent / "ui"  # style.css, favicon.svg, fonts/: Northworld's look
+ASSETS = Path(__file__).parent / "ui"  # style.css: the Rookery's own rules
+# Northworld's look: its tokens, fonts and icon, from the repository's theme/ (the image keeps that layout)
+THEME = Path(__file__).resolve().parents[2] / "theme"
+TOKENS_HERE = "/* web.py serves theme/northworld-tokens.css in place of this comment"  # in style.css
 FONTS = ("ibm-plex-sans.woff2", "ibm-plex-mono-400.woff2", "ibm-plex-mono-500.woff2", "ibm-plex-mono-600.woff2")
 PUBLIC = ("/login", "/style.css", "/favicon.svg", *(f"/fonts/{f}" for f in FONTS))  # the login page needs them, signed out
 MARK = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/>'
@@ -340,19 +343,22 @@ def parse_kv(text: str, what: str) -> dict[str, str]:
 # --- Pages -------------------------------------------------------------------
 @ui.get("/style.css")
 def style():
-    return Response((ASSETS / "style.css").read_text(), media_type="text/css")
+    """style.css with Northworld's tokens in place of its TOKENS_HERE comment, from their first rule on."""
+    head, _, rest = (ASSETS / "style.css").read_text().partition(TOKENS_HERE)
+    tokens = (THEME / "northworld-tokens.css").read_text().split("*/\n\n", 1)[1]  # without its header comment
+    return Response(head + tokens + rest.split("*/\n", 1)[1], media_type="text/css")
 
 
 @ui.get("/favicon.svg")
 def favicon():
-    return Response((ASSETS / "favicon.svg").read_text(), media_type="image/svg+xml")
+    return Response((THEME / "forgejo-favicon.svg").read_text(), media_type="image/svg+xml")  # Forgejo's too
 
 
 @ui.get("/fonts/{name}")
 def font(name: str):
     if name not in FONTS:  # only these files, never a path
         raise HTTPException(404)
-    return Response((ASSETS / "fonts" / name).read_bytes(), media_type="font/woff2")
+    return Response((THEME / "fonts" / name).read_bytes(), media_type="font/woff2")
 
 
 @ui.get("/login")

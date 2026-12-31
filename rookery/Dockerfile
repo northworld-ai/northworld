@@ -1,9 +1,12 @@
 # Built with the repository's root as its context (compose.yaml); Dockerfile.dockerignore
-# next to this file lets in only what it copies.
+# next to this file lets in only what it copies. /app keeps the repository's layout, so
+# web.py finds Northworld's look in theme/ next to rookery/, as it does in the repository.
 FROM python:3.12-slim
-WORKDIR /app
+WORKDIR /app/rookery
 COPY rookery/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+COPY theme/northworld-tokens.css theme/forgejo-favicon.svg /app/theme/
+COPY theme/fonts /app/theme/fonts
 COPY rookery/agenthost ./agenthost
 EXPOSE 8000
 # Its tokenless /heartbeat (states only) says the service is up. The first start is
