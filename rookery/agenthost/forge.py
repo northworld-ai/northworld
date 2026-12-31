@@ -281,7 +281,7 @@ def join_team(n: str):
     try:
         if not team:
             raise ValueError(f"FORGEJO_TEAM must be <org>/<team>, not {FORGEJO_TEAM!r}")
-        teams = forgejo("GET", f"/orgs/{urllib.parse.quote(org)}/teams?limit=50", auth=auth) or []
+        teams = forgejo_pages(lambda path: forgejo("GET", path, auth=auth), f"/orgs/{urllib.parse.quote(org)}/teams")
         found = next((t for t in teams if t.get("name") == team), None)
         if not found:
             raise ValueError(f"Forgejo has no team {team!r} in {org}")
