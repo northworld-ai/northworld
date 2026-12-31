@@ -63,9 +63,17 @@ Everything an auditor needs is in this file, images/ and .env:
     is left alone): the agent is started again afterwards if it was running, and
     one you stopped stays stopped. The snapshot it takes, the agent's own model
     calls from MLflow (MLFLOW_URL, which has no login: AgentHost only reads it),
-    goes on a volume of its own (`<prefix>-<name>-snapshot`) that no agent
-    container mounts, with every credential AgentHost holds for the agent
-    replaced, and is deleted when the dream ends. Only the dream's record,
+    and, each optional, the Multica issues it took part in, the Forgejo PRs it
+    opened and a listing of its home folder (names only), goes on a volume of its
+    own (`<prefix>-<name>-snapshot`) that no agent container mounts, and is deleted
+    when the dream ends. Each source is read with the agent's own credentials
+    alone (its runtime-<name> Multica token, its Forgejo token, its home volume
+    read-only in a one-shot container with no network, while it is stopped), with
+    read calls only, so a Dreamer never sees what the agent couldn't. The snapshot
+    is static files: chosen fields as JSON or text, never a credential, URL token
+    or live handle; every credential AgentHost holds for the agent is replaced,
+    and a source whose files still hold one (the Dreamers' exact-match check) is
+    left out. Only the dream's record,
     `<timestamp>/bedtime.md`, and its Dreamers' outputs are committed to the dreams
     repository.
   * Dreamers (see "Dreamers" below) are folders in AGENTHOST_DREAMERS_DIR, read when
@@ -195,6 +203,15 @@ DREAM_SETTLE = float(E.get("AGENTHOST_DREAM_SETTLE", "60"))
 DREAM_FIRST_HOURS = float(E.get("AGENTHOST_DREAM_FIRST_HOURS", "24"))
 # The most mlflow/traces.jsonl may hold; past it the snapshot keeps the window's first calls, and says so.
 DREAM_TRACES_MAX_MB = int(E.get("AGENTHOST_DREAM_TRACES_MAX_MB", "128"))
+# The snapshot's other sources, each optional (see "More snapshot sources" below), and the most each may hold:
+# past it a source keeps what came first, and says so.
+DREAM_MULTICA_MAX_MB = int(E.get("AGENTHOST_DREAM_MULTICA_MAX_MB", "16"))  # multica/: issues and comments
+DREAM_FORGEJO_MAX_MB = int(E.get("AGENTHOST_DREAM_FORGEJO_MAX_MB", "16"))  # forgejo/: PRs, commits, reviews
+DREAM_LISTING_MAX_LINES = int(E.get("AGENTHOST_DREAM_LISTING_MAX_LINES", "20000"))  # home/listing.txt
+DREAM_LISTING_MAX_MB = 4  # home/listing.txt, whatever its lines
+DREAM_MULTICA_SCAN = 500  # the most issues active in the window looked through for the agent's part in them
+DREAM_MULTICA_ISSUES = 200  # the most issues taken
+DREAM_FORGEJO_PULLS = 200  # the most PRs looked at
 DREAM_POLL = 5.0  # how often bedtime looks whether the agent is still busy
 DREAM_FREEZE = 5.0  # how long the agent is kept paused before the last look (see bedtime_stop)
 # Dreamers (see "Dreamers" below): one folder each, with a compose.yaml, in this directory, which
@@ -1085,14 +1102,17 @@ def join_team(n: str):
           else a["setup"]["forgejo_team"]["detail"])
 
 
-def multica(method: str, path: str, body=None, *, token: str):
-    """Call Multica's API in MULTICA_WORKSPACE as `token`'s user. Errors become ValueError("multica: ...")."""
+def multica(method: str, path: str, body=None, *, token: str, headers: dict | None = None):
+    """Call Multica's API in MULTICA_WORKSPACE as `token`'s user. Errors become ValueError("multica: ...").
+    `headers`, if given, gets the answer's headers."""
     req = urllib.request.Request(
         f"{MULTICA_API_URL}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
         headers={"Accept": "application/json", "Content-Type": "application/json",
                  "Authorization": f"Bearer {token}", "X-Workspace-Slug": MULTICA_WORKSPACE})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
+            if headers is not None:
+                headers.update({k.lower(): v for k, v in r.headers.items()})
             return json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
         raise ValueError(f"multica: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}") from None
@@ -1657,15 +1677,18 @@ def snapshot_mlflow(n: str, d: dict, root: Path) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     kept = size = redacted = 0
     truncated = False
+    issues = d.setdefault("trace_issues", set())  # its calls' `multica.issue` tags, for snapshot_multica
     with out.open("w", encoding="utf-8") as f:
         for i in range(0, len(ids), 20):
             batch = mlflow_api("GET", "/api/3.0/mlflow/traces/batchGet",
                                query=[("trace_ids", x) for x in ids[i:i + 20]]) or {}
             got = {(t.get("trace_info") or {}).get("trace_id"): t for t in batch.get("traces") or []}
             for tid in ids[i:i + 20]:
-                line = json.dumps(trace_line(got[tid], experiments) if tid in got else
-                                  {"trace_id": tid, "error": "MLflow returned no trace for this id"},
-                                  ensure_ascii=False)
+                row = (trace_line(got[tid], experiments) if tid in got else
+                       {"trace_id": tid, "error": "MLflow returned no trace for this id"})
+                if isinstance(tag := (row.get("tags") or {}).get("multica.issue"), str) and ISSUE_REF.match(tag):
+                    issues.add(tag)
+                line = json.dumps(row, ensure_ascii=False)
                 for v in secrets:
                     redacted += line.count(v)
                     line = line.replace(v, "[REDACTED]")
@@ -1680,28 +1703,440 @@ def snapshot_mlflow(n: str, d: dict, root: Path) -> dict:
             "truncated": truncated, "redacted": redacted}
 
 
+# --- More snapshot sources: Multica, Forgejo and the home listing ----------------------------
+# Each is optional: one that isn't set up for the agent is recorded as off, one that fails as failed (its
+# files are removed), and the dream carries on. Each reads with the agent's own credentials only (its
+# runtime-<name> Multica token, its own Forgejo token, its own home volume), so a Dreamer can never see
+# anything the agent couldn't, and makes read calls only. Each writes static JSON or text of fields chosen
+# here, never an answer as it came, so no URL token or live handle comes along, with every credential
+# AgentHost holds for the agent replaced by [REDACTED], and at most its cap.
+ISSUE_REF = re.compile(r"^(?:[A-Za-z][A-Za-z0-9]{0,15}-\d{1,9}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$")
+FILE_PART = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def scrub(text: str, secrets: list[str]) -> tuple[str, int]:
+    """`text` with each of `secrets` replaced by [REDACTED] wherever it appears, and how many were."""
+    count = 0
+    for v in secrets:
+        if v in text:
+            count += text.count(v)
+            text = text.replace(v, "[REDACTED]")
+    return text, count
+
+
+def file_part(s) -> str:
+    """`s` as one safe path component."""
+    s = FILE_PART.sub("_", str(s))[:100]
+    return s if s.strip(".") else "_" + s
+
+
+def when(s) -> datetime | None:
+    """An API's timestamp (RFC 3339) as a UTC datetime, or None."""
+    try:
+        t = datetime.fromisoformat(str(s or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+class SourceFiles:
+    """One source's files in the snapshot, under <root>/<folder>: JSON or text, every credential AgentHost
+    holds for the agent replaced, at most `cap` bytes in all (its index aside). Past the cap nothing more
+    is written, and it says so."""
+    def __init__(self, n: str, root: Path, folder: str, cap: float):
+        self.dir, self.cap, self.secrets = root / folder, cap, credentials(state[n])
+        self.bytes = self.files = self.redacted = 0
+        self.truncated = False
+
+    def write(self, rel: str, content, index: bool = False) -> bool:
+        """Write `content` (a str, or JSON) at <folder>/<rel>. False, writing nothing, once it doesn't fit;
+        an `index` always does."""
+        text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, indent=1) + "\n"
+        text, count = scrub(text, self.secrets)
+        data = text.encode()
+        if not index and (self.truncated or self.bytes + len(data) > self.cap):
+            self.truncated = True
+            return False
+        p = self.dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        self.bytes, self.files, self.redacted = self.bytes + len(data), self.files + 1, self.redacted + count
+        return True
+
+    def result(self, file: str, **more) -> dict:
+        return {"file": file, "files": self.files, "bytes": self.bytes, "truncated": self.truncated,
+                "redacted": self.redacted, **more}
+
+
+def snapshot_multica(n: str, d: dict, root: Path) -> dict:
+    """multica/: the issues the agent took part in during the window, one file each with its comments
+    (multica/<identifier>.json), and multica/index.json saying which and why. Taking part is: the issue is
+    assigned to the agent's Multica agent, or that agent commented on it in the window (both looked for
+    among the DREAM_MULTICA_SCAN issues most recently active in the window), or the agent's calls in the
+    window name it (their `multica.issue` tag, from snapshot_mlflow). All read as its runtime-<name>
+    account, with the token its daemon has: it sees what the agent sees."""
+    if not multica_configured():
+        return {"off": "Multica is not configured (MULTICA_WORKSPACE)"}
+    token = (state[n].get("multica") or {}).get("token")
+    if not token:
+        raise ValueError(f"multica: AgentHost has no token of runtime-{n}, the agent's own Multica account")
+
+    def get(path: str, headers: dict | None = None):
+        return multica("GET", path, token=token, headers=headers)
+
+    frm, to, q = d["from"], d["to"], urllib.parse.quote
+    agents = listed(get("/api/agents"), "agents")
+    names = {x["id"]: x.get("name") for x in agents if x.get("id")}
+    me = next((x["id"] for x in agents if (x.get("name") or "").lower() == n and x.get("id")), None)
+
+    def mine(c: dict) -> bool:
+        return c.get("author_type") == "agent" and c.get("author_id") == me and bool(
+            (t := when(c.get("created_at"))) and frm < t <= to)
+
+    why: dict[str, set] = {}  # an issue's id, or its identifier from a tag -> why it is in
+    scanned, scan_full, offset = 0, False, 0
+    while me and not scan_full:  # newest activity first, until activity before the window
+        page = listed(get(f"/api/issues?sort=last_activity&direction=desc&limit=100&offset={offset}"), "issues")
+        for i in page:
+            at = when(i.get("last_activity_at") or i.get("updated_at"))
+            if not i.get("id") or not at or at <= frm:
+                page = []
+                break
+            scanned += 1
+            if i.get("assignee_type") == "agent" and i.get("assignee_id") == me:
+                why.setdefault(i["id"], set()).add("assigned")
+            elif any(mine(c) for c in listed(get(f"/api/issues/{q(i['id'])}/comments?since={q(utc(frm))}"
+                                                 "&summary=true"), "comments")):  # summary: bodies clipped
+                why.setdefault(i["id"], set()).add("commented")
+            if scanned >= DREAM_MULTICA_SCAN:
+                scan_full = True
+                break
+        if len(page) < 100:
+            break
+        offset += 100
+    for tag in sorted(d.get("trace_issues") or ()):
+        why.setdefault(tag, set()).add("in its calls")
+
+    out, index, issues = SourceFiles(n, root, "multica", DREAM_MULTICA_MAX_MB * 2**20), [], {}
+    keys = sorted(why, key=lambda k: (k not in d.get("trace_issues", ()), k))  # those its calls name first
+    for key in keys[:DREAM_MULTICA_ISSUES]:
+        try:
+            issue = get(f"/api/issues/{q(key)}")
+            issues.setdefault(issue["id"], [issue, set()])[1].update(why[key])  # by its id, and by a tag
+        except (ValueError, KeyError, TypeError) as e:
+            index.append({"issue": key, "why": sorted(why[key]), "error": str(e)[:300]})
+    for issue, reasons in issues.values():
+        ident = issue.get("identifier") or issue["id"]
+        headers: dict = {}
+        try:
+            comments = listed(get(f"/api/issues/{q(issue['id'])}/comments?limit=500", headers), "comments")
+        except ValueError as e:
+            index.append({"issue": ident, "why": sorted(reasons), "error": str(e)[:300]})
+            continue
+        reasons |= {"commented"} if any(mine(c) for c in comments) else set()
+        doc = {
+            "identifier": ident, "title": issue.get("title"), "status": issue.get("status"),
+            "priority": issue.get("priority"), "why": sorted(reasons),
+            "assignee": {"type": issue.get("assignee_type"), "id": issue.get("assignee_id"),
+                         "name": names.get(issue.get("assignee_id"))} if issue.get("assignee_id") else None,
+            "creator": {"type": issue.get("creator_type"), "id": issue.get("creator_id"),
+                        "name": names.get(issue.get("creator_id"))},
+            "parent_issue_id": issue.get("parent_issue_id"), "created_at": issue.get("created_at"),
+            "updated_at": issue.get("updated_at"), "last_activity_at": issue.get("last_activity_at"),
+            "description": issue.get("description"),
+            "comments": [{"id": c.get("id"), "parent_id": c.get("parent_id"), "type": c.get("type"),
+                          "author": {"type": c.get("author_type"), "id": c.get("author_id"),
+                                     "name": names.get(c.get("author_id"))},
+                          "by_this_agent": c.get("author_type") == "agent" and c.get("author_id") == me,
+                          "created_at": c.get("created_at"), "content": c.get("content")} for c in comments],
+            "comments_truncated": headers.get("x-comments-truncated", "").lower() == "true"}
+        entry = {"issue": ident, "title": issue.get("title"), "status": issue.get("status"),
+                 "why": doc["why"], "comments": len(comments), "file": f"{file_part(ident)}.json"}
+        if not out.write(entry["file"], doc):
+            entry["file"] = None  # past the cap
+        index.append(entry)
+    out.write("index.json", {"agent": n, "multica_agent": me, "from": utc(frm), "to": utc(to),
+                             "looked_through": scanned, "looked_through_all": not scan_full,
+                             "more_than": DREAM_MULTICA_ISSUES if len(keys) > DREAM_MULTICA_ISSUES else None,
+                             "issues": index}, index=True)
+    found = [x for x in index if "error" not in x]
+    return out.result("multica/index.json", issues=len(found), kept=sum(1 for x in found if x["file"]),
+                      comments=sum(x["comments"] for x in found if x["file"]),
+                      unreadable=len(index) - len(found), scanned=scanned, scan_full=scan_full,
+                      assigned=sum(1 for x in found if "assigned" in x["why"]),
+                      commented=sum(1 for x in found if "commented" in x["why"]),
+                      no_agent=None if me else multica_name(n), most=len(keys) > DREAM_MULTICA_ISSUES)
+
+
+def forgejo_pages(get, path: str, most: int) -> list:
+    """Every item of Forgejo's paged list at `path`, at most `most`."""
+    out = []
+    for page in range(1, 101):
+        batch = get(f"{path}{'&' if '?' in path else '?'}limit=50&page={page}") or []
+        out += batch
+        if len(batch) < 50 or len(out) >= most:
+            break
+    return out[:most]
+
+
+def forgejo_user(u) -> str | None:
+    return (u or {}).get("login") if isinstance(u, dict) else None
+
+
+def snapshot_forgejo(n: str, d: dict, root: Path) -> dict:
+    """forgejo/: the PRs the agent's Forgejo user opened that were updated in the window, one file each
+    (forgejo/<owner>/<repo>/<number>.json) with their commits, reviews, review comments and conversation,
+    and forgejo/index.json. Read with the agent's own Forgejo token, with GET calls only."""
+    fj = state[n].get("forgejo") or {}
+    if not FORGEJO_URL:
+        return {"off": "Forgejo is not configured (FORGEJO_URL)"}
+    if not fj.get("token"):
+        raise ValueError("forgejo: AgentHost has no Forgejo token of the agent")
+
+    def get(path: str):  # read calls only, as the agent
+        try:
+            return forgejo("GET", path, auth=f"token {fj['token']}")
+        except urllib.error.HTTPError as e:
+            raise ValueError(forgejo_error(e)) from None
+        except OSError as e:
+            raise ValueError(f"forgejo: cannot reach {FORGEJO_URL}: {getattr(e, 'reason', e)}") from None
+
+    frm, to, q = d["from"], d["to"], urllib.parse.quote
+    hits = forgejo_pages(get, f"/repos/issues/search?type=pulls&state=all&created=true&since={q(utc(frm))}",
+                         DREAM_FORGEJO_PULLS)
+    out, index = SourceFiles(n, root, "forgejo", DREAM_FORGEJO_MAX_MB * 2**20), []
+    for hit in hits:
+        repo, number = ((hit.get("repository") or {}).get("full_name") or ""), hit.get("number")
+        if repo.count("/") != 1 or not isinstance(number, int):
+            continue
+        base = f"/repos/{'/'.join(q(x) for x in repo.split('/'))}"
+        try:
+            pr = get(f"{base}/pulls/{number}")
+            commits = forgejo_pages(get, f"{base}/pulls/{number}/commits?stat=false&verification=false&files=false",
+                                    250)
+            reviews = forgejo_pages(get, f"{base}/pulls/{number}/reviews", 250)
+            for r in reviews:
+                r["comments"] = (get(f"{base}/pulls/{number}/reviews/{r['id']}/comments") or []) \
+                    if r.get("comments_count") else []
+            talk = get(f"{base}/issues/{number}/comments") or []
+        except ValueError as e:
+            index.append({"pull": f"{repo}#{number}", "error": str(e)[:300]})
+            continue
+        doc = {
+            "repository": repo, "number": number, "title": pr.get("title"), "state": pr.get("state"),
+            "draft": pr.get("draft"), "merged": pr.get("merged"), "author": forgejo_user(pr.get("user")),
+            "head": {"ref": (pr.get("head") or {}).get("ref"), "sha": (pr.get("head") or {}).get("sha"),
+                     "repository": ((pr.get("head") or {}).get("repo") or {}).get("full_name")},
+            "base": {"ref": (pr.get("base") or {}).get("ref")},
+            "created_at": pr.get("created_at"), "updated_at": pr.get("updated_at"),
+            "closed_at": pr.get("closed_at"), "merged_at": pr.get("merged_at"), "body": pr.get("body"),
+            "commits": [{"sha": c.get("sha"), "author": forgejo_user(c.get("author")),
+                         "author_name": ((c.get("commit") or {}).get("author") or {}).get("name"),
+                         "date": ((c.get("commit") or {}).get("author") or {}).get("date"),
+                         "message": (c.get("commit") or {}).get("message")} for c in commits],
+            "reviews": [{"id": r.get("id"), "reviewer": forgejo_user(r.get("user")), "state": r.get("state"),
+                         "submitted_at": r.get("submitted_at"), "body": r.get("body"),
+                         "comments": [{"path": c.get("path"), "line": c.get("position") or c.get("original_position"),
+                                       "author": forgejo_user(c.get("user")), "created_at": c.get("created_at"),
+                                       "body": c.get("body"), "diff_hunk": c.get("diff_hunk")}
+                                      for c in r["comments"]]} for r in reviews],
+            "comments": [{"author": forgejo_user(c.get("user")), "created_at": c.get("created_at"),
+                          "body": c.get("body")} for c in talk]}
+        entry = {"pull": f"{repo}#{number}", "title": pr.get("title"), "state": pr.get("state"),
+                 "merged": bool(pr.get("merged")), "commits": len(commits), "reviews": len(reviews),
+                 "review_comments": sum(len(r["comments"]) for r in reviews), "comments": len(talk),
+                 "file": "/".join(file_part(x) for x in repo.split("/")) + f"/{number}.json"}
+        if not out.write(entry["file"], doc):
+            entry["file"] = None
+        index.append(entry)
+    out.write("index.json", {"agent": n, "forgejo_user": fj.get("user"), "from": utc(frm), "to": utc(to),
+                             "pulls": index}, index=True)
+    found = [x for x in index if "error" not in x]
+    return out.result("forgejo/index.json", pulls=len(found), kept=sum(1 for x in found if x["file"]),
+                      commits=sum(x["commits"] for x in found), reviews=sum(x["reviews"] for x in found),
+                      unreadable=len(index) - len(found), most=len(hits) >= DREAM_FORGEJO_PULLS)
+
+
+# The home listing skips caches and dependency trees, which are most of a real home and say nothing about
+# the agent's work: folders with these names anywhere, and these paths under the home. One list, here.
+LISTING_SKIP_NAMES = (".cache", "node_modules", ".npm", ".pnpm-store", ".yarn", ".git", "__pycache__", ".venv",
+                      "venv", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".gradle", ".m2",
+                      ".rustup", ".bun", ".deno", ".nvm", ".terraform")
+LISTING_SKIP_PATHS = ("go/pkg/mod", ".cargo/registry", ".cargo/git", ".local/share/uv", ".local/share/pnpm",
+                      ".local/share/virtualenvs", ".local/lib", ".claude/projects", ".codex/sessions")
+# Runs in the one-shot listing container (python3 -I, uid 1000, the home read-only, no network): walks
+# $LISTING's root, names sorted, never following a link and never opening a file, and prints one line per
+# entry: modified (UTC), size (- for a folder), path (a folder's ends in /, a link's in @), tab-separated,
+# with any control character, backslash or byte that isn't UTF-8 escaped (\xNN). It stops at one line, or
+# one byte, past its caps, so AgentHost can tell the listing was cut.
+LISTING_SCRIPT = r'''
+import json, os, stat, sys, time
+cfg = json.loads(os.environ["LISTING"])
+names, paths, lines, room = set(cfg["names"]), set(cfg["paths"]), cfg["lines"] + 1, cfg["bytes"] + 1
+out = sys.stdout.buffer
+
+def shown(s):
+    r = []
+    for c in s:
+        o = ord(c)
+        if 0xdc80 <= o <= 0xdcff:
+            r.append("\\x%02x" % (o - 0xdc00))
+        elif c == "\\" or not c.isprintable():
+            r.append("\\x%02x" % o if o < 256 else "\\u%04x" % o)
+        else:
+            r.append(c)
+    return "".join(r)
+
+def emit(st, size, rel, note=""):
+    global lines, room
+    t = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime)) if st else "-"
+    b = ("%s\t%s\t%s%s\n" % (t, size, shown(rel), note)).encode()
+    out.write(b[:room])
+    lines, room = lines - 1, room - len(b)
+    if lines <= 0 or room <= 0:
+        out.flush()
+        sys.exit(0)
+
+stack = []
+
+def scan(top, rel):
+    try:
+        with os.scandir(top) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        emit(None, "-", rel or "./", "\t(could not be read)")
+        return
+    stack.extend((e, rel + e.name) for e in reversed(entries))
+
+scan(cfg["root"], "")
+while stack:  # a folder, then what it holds
+    e, r = stack.pop()
+    try:
+        st = e.stat(follow_symlinks=False)
+    except OSError:
+        emit(None, "-", r, "\t(could not be read)")
+        continue
+    if stat.S_ISDIR(st.st_mode):
+        if e.name in names or r in paths:
+            emit(st, "-", r + "/", "\t(not listed: caches and dependencies)")
+        else:
+            emit(st, "-", r + "/")
+            scan(e.path, r + "/")
+    elif stat.S_ISLNK(st.st_mode):
+        emit(st, "-", r + "@")
+    else:
+        emit(st, st.st_size, r)
+out.flush()
+'''
+LISTING_HEADER = ("# The agent's home folder, /home/node, at bedtime: names only, never what a file holds.\n"
+                  "# modified (UTC)\tsize (bytes, - for a folder)\tpath (a folder's ends in /, a link's in @)\n")
+
+
+def listing_env(root: str) -> dict:
+    return {"LISTING": json.dumps({"root": root, "names": LISTING_SKIP_NAMES, "paths": LISTING_SKIP_PATHS,
+                                   "lines": DREAM_LISTING_MAX_LINES, "bytes": int(DREAM_LISTING_MAX_MB * 2**20)})}
+
+
+def home_listing_raw(n: str) -> bytes:
+    """LISTING_SCRIPT's output for agent `n`'s home volume, from a one-shot container of the agent image: the
+    agent's uid, no capabilities, no network, a read-only root, and only the home volume, read-only."""
+    try:
+        dk.volumes.get(vname(n))
+    except NotFound:
+        raise ValueError(f"the agent has no home volume ({vname(n)})") from None
+    img = build()
+    return dk.containers.run(
+        img.id, entrypoint=["python3", "-I", "-c", LISTING_SCRIPT], user="1000:1000", working_dir="/",
+        environment=listing_env("/home/node"),
+        labels={LABEL: "true", f"{PREFIX}.name": n, f"{PREFIX}.job": "home-listing"},
+        volumes={vname(n): {"bind": "/home/node", "mode": "ro"}}, network_disabled=True, cap_drop=["ALL"],
+        security_opt=["no-new-privileges"], read_only=True, mem_limit="256m", pids_limit=64, remove=True,
+        stdout=True, stderr=False)
+
+
+def snapshot_home(n: str, d: dict, root: Path) -> dict:
+    """home/listing.txt: a listing of the agent's home folder (LISTING_SCRIPT), made while it is stopped,
+    at most DREAM_LISTING_MAX_LINES lines and DREAM_LISTING_MAX_MB."""
+    if (c := container(n)) and c.status in ("running", "paused", "restarting"):
+        raise ValueError(f"the agent is {c.status}: its home is listed only while it is stopped")
+    raw = home_listing_raw(n)
+    text = raw.decode("utf-8", errors="replace")
+    rows = text.split("\n")
+    rows, partial = rows[:-1], rows[-1]  # what follows the last newline: nothing, or a cut line
+    cut = bool(partial) or len(rows) > DREAM_LISTING_MAX_LINES or len(raw) > DREAM_LISTING_MAX_MB * 2**20
+    rows = rows[:DREAM_LISTING_MAX_LINES]
+    out = SourceFiles(n, root, "home", float("inf"))
+    out.write("listing.txt", LISTING_HEADER + "".join(r + "\n" for r in rows)
+              + (f"# cut here: the listing has more than this (AGENTHOST_DREAM_LISTING_MAX_LINES is "
+                 f"{DREAM_LISTING_MAX_LINES})\n" if cut else ""))
+    out.truncated = cut
+    return out.result("home/listing.txt", lines=len(rows))
+
+
 # The snapshot's sources, in order: (name, function, required). A source writes its files under the
-# snapshot's root and returns what it found, for the manifest; a required one that fails fails the dream,
-# any other is recorded as failed and the dream carries on.
-SNAPSHOT_SOURCES = (("mlflow", snapshot_mlflow, True),)
+# snapshot's root, in a folder named after it, and returns what it found, for the manifest (or {"off": why}
+# when it isn't set up for this agent); a required one that fails fails the dream, any other is recorded as
+# failed, its folder removed, and the dream carries on. Each source's files are then checked for the
+# credentials AgentHost holds for the agent (credential_in, as the Dreamers' outputs are): one that holds
+# any fails as above. multica comes after mlflow, which names the issues the agent's calls were about.
+SNAPSHOT_SOURCES = (("mlflow", snapshot_mlflow, True), ("multica", snapshot_multica, False),
+                    ("forgejo", snapshot_forgejo, False), ("home", snapshot_home, False))
 
 
 def size_text(b: int) -> str:
     return f"{b / 2**20:.1f} MB" if b >= 2**20 else f"{b / 2**10:.1f} KB" if b >= 2**10 else f"{b} bytes"
 
 
+def plural(k: int, what: str) -> str:
+    return f"{k} {what}{'' if k == 1 else 's'}"
+
+
 def source_text(name: str, s: dict) -> str:
+    """One source's line in bedtime.md: what it returned, or why it is off or failed."""
     if "error" in s:
         return f"failed: {s['error']}"
+    if "off" in s:
+        return f"off: {s['off']}"
     if name == "mlflow":
-        text = f"{s['kept']} model call{'' if s['kept'] == 1 else 's'}, {size_text(s['bytes'])}"
+        text = f"{plural(s['kept'], 'model call')}, {size_text(s['bytes'])}"
         if s["truncated"]:
             text += (f"; truncated: the first {s['kept']} of {s['found']} in the window "
                      f"(AGENTHOST_DREAM_TRACES_MAX_MB is {DREAM_TRACES_MAX_MB})")
-        if s["redacted"]:
-            text += f"; {s['redacted']} credential{'' if s['redacted'] == 1 else 's'} replaced by [REDACTED]"
-        return text
-    return json.dumps(s)
+    elif name == "multica":
+        text = (f"{plural(s['issues'], 'issue')} it took part in ({s['assigned']} assigned, {s['commented']} "
+                f"commented on, the rest named by its calls), {plural(s['comments'], 'comment')}, "
+                f"{size_text(s['bytes'])}")
+        if s["truncated"]:
+            text += (f"; truncated: {s['kept']} of the {s['issues']} issues kept "
+                     f"(AGENTHOST_DREAM_MULTICA_MAX_MB is {DREAM_MULTICA_MAX_MB})")
+        if s["scan_full"]:
+            text += f"; only the {s['scanned']} issues most recently active were looked through"
+        if s["most"]:
+            text += f"; only the first {DREAM_MULTICA_ISSUES} issues were taken"
+        if s["no_agent"]:
+            text += f"; there is no Multica agent {s['no_agent']}, so only the issues its calls name are in"
+        if s["unreadable"]:
+            text += f"; {s['unreadable']} could not be read (see the index)"
+    elif name == "forgejo":
+        text = (f"{plural(s['pulls'], 'PR')}, {plural(s['commits'], 'commit')}, {plural(s['reviews'], 'review')}, "
+                f"{size_text(s['bytes'])}")
+        if s["truncated"]:
+            text += (f"; truncated: {s['kept']} of the {s['pulls']} PRs kept "
+                     f"(AGENTHOST_DREAM_FORGEJO_MAX_MB is {DREAM_FORGEJO_MAX_MB})")
+        if s["most"]:
+            text += f"; only the first {DREAM_FORGEJO_PULLS} PRs were looked at"
+        if s["unreadable"]:
+            text += f"; {s['unreadable']} could not be read (see the index)"
+    elif name == "home":
+        text = f"{plural(s['lines'], 'line')}, {size_text(s['bytes'])}"
+        if s["truncated"]:
+            text += (f"; truncated at {DREAM_LISTING_MAX_LINES} lines or {DREAM_LISTING_MAX_MB} MB "
+                     "(AGENTHOST_DREAM_LISTING_MAX_LINES)")
+    else:
+        return json.dumps(s)
+    if s.get("redacted"):
+        text += f"; {plural(s['redacted'], 'credential')} replaced by [REDACTED]"
+    return text
 
 
 def manifest(n: str, d: dict) -> str:
@@ -1711,6 +2146,11 @@ def manifest(n: str, d: dict) -> str:
     props = [f"dream: {d['id']}", f"agent: {n}", f"window_from: {utc(d['from'])}", f"window_to: {utc(d['to'])}"]
     if "kept" in ml:
         props += [f"traces: {ml['kept']}", f"traces_truncated: {'true' if ml['truncated'] else 'false'}"]
+    for name, key, prop in (("multica", "issues", "issues"), ("forgejo", "pulls", "pulls"),
+                            ("home", "lines", "listing_lines")):
+        if key in (s := d["sources"].get(name) or {}):
+            props.append(f"{prop}: {s[key]}")
+    props.append("sources_failed: [" + ", ".join(k for k, s in d["sources"].items() if "error" in s) + "]")
     props.append("tags: [dream, bedtime]")
     rows = "".join(f"| {name} | `{s.get('file', '–')}` | {source_text(name, s)} |\n" for name, s in d["sources"].items())
     # The Dreamers' outcomes: only in the recorded copy (the snapshot's is written before they run).
@@ -1762,18 +2202,40 @@ def snapshot_remove(n: str):
 
 
 def bedtime_snapshot(n: str, d: dict):
-    """3. Snapshot: every source in SNAPSHOT_SOURCES, then the manifest, bedtime.md, on a new snapshot
-    volume. The files are made here first, in a private temporary directory that bedtime_wake deletes."""
+    """3. Snapshot: every source in SNAPSHOT_SOURCES, each checked for credentials, then the manifest,
+    bedtime.md, on a new snapshot volume. The files are made here first, in a private temporary directory
+    that bedtime_wake deletes."""
     root = d["root"] = Path(tempfile.mkdtemp(prefix=f"{PREFIX}-{n}-snapshot-"))
     for name, source, required in SNAPSHOT_SOURCES:
         try:
             d["sources"][name] = source(n, d, root)
-        except (ValueError, OSError, KeyError, TypeError) as e:
-            d["sources"][name] = {"error": redact(str(e), state[n])}
+            if leak := snapshot_credential(n, root / name):
+                raise ValueError(f"{leak}, so it was left out")
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, DockerException) as e:
+            shutil.rmtree(root / name, ignore_errors=True)
+            d["sources"][name] = {"error": redact(str(getattr(e, "explanation", None) or e), state[n])[:500]}
             if required:
                 raise ValueError(f"the snapshot needs {name}: {d['sources'][name]['error']}") from None
     (root / "bedtime.md").write_text(manifest(n, d), encoding="utf-8")
     snapshot_write(n, root)
+
+
+def snapshot_credential(n: str, folder: Path) -> str | None:
+    """Which of `folder`'s files holds a credential AgentHost holds for agent `n`, if one does: the same
+    exact-match scan as the Dreamers' outputs get (credential_in), a file at a time, in pieces."""
+    secrets = credentials(state[n])
+    overlap = max((len(v.encode()) for v in secrets), default=1)
+    for p in sorted(folder.rglob("*")) if folder.is_dir() else []:
+        if not p.is_file():
+            continue
+        with p.open("rb") as f:
+            tail = b""
+            while chunk := f.read(2**20):
+                piece = (tail + chunk).decode("utf-8", errors="replace")
+                if what := credential_in(n, piece):
+                    return f"{p.relative_to(folder.parent).as_posix()} holds {what}"
+                tail = (tail + chunk)[-overlap:]
+    return None
 
 
 # --- Dreamers: folders with a compose file, configured at run time ---------------------
@@ -2196,11 +2658,21 @@ def dreamer_output(n: str, tar: bytes, own: str | None = None) -> bytes | None:
         raise Invalid("/out/dream.md is not valid UTF-8 text") from None
     if CONTROL.search(text):
         raise Invalid("/out/dream.md is not text: it has control characters")
-    if own and own in text:
-        raise Invalid("/out/dream.md holds the Dreamer's own wuji token")
-    if any(v in text for v in credentials(state[n])):  # the model Dreamers' tokens among them
-        raise Invalid("/out/dream.md holds a credential AgentHost holds for this agent")
+    if what := credential_in(n, text, own):
+        raise Invalid(f"/out/dream.md holds {what}")
     return data
+
+
+def credential_in(n: str, text: str, own: str | None = None) -> str | None:
+    """The exact-match credential scan, for the Dreamers' outputs and every snapshot source: what `text`
+    holds, if it holds `own` (a model Dreamer's own wuji token) or any credential AgentHost holds for agent
+    `n` (credentials(), the model Dreamers' tokens among them). AgentHost issued them all, so it looks for
+    them exactly, not for patterns."""
+    if own and own in text:
+        return "the Dreamer's own wuji token"
+    if any(v in text for v in credentials(state[n])):
+        return "a credential AgentHost holds for this agent"
+    return None
 
 
 def dream_with(n: str, d: dict, dr: dict) -> dict:
