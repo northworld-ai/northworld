@@ -236,8 +236,8 @@ def test_dream_now_on_an_idle_agent(dreamy):
         assert value not in json.dumps(snap, default=bytes.decode)
     # The API and the page show it.
     v = c.get("/agents/nw50", headers=H).json()["dream"]
-    assert v == {"on": True, "running": False, "next_from": "2026-12-31T04:12:00Z", "last": last}
-    assert last["dreamers"] is None
+    assert v == {"on": True, "running": False, "next_from": "2026-12-31T04:12:00Z", "last": last, "schedule": None}
+    assert last["dreamers"] is None and last["by"] == "dream now"
 
 
 def test_busy_agent_is_never_interrupted(dreamy):

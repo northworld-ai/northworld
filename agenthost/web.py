@@ -44,7 +44,8 @@ OK = {"created": "Agent added. Its setup steps below finish on their own; this p
                "shows how far it got.",
       "delete": "Agent deleted.", "rebuild": "Image rebuilt.",
       "reload": "Dreamers read again from the dreamers folder.",
-      "dreamers": "Dreamers saved. They run in this agent's next dream; its container is not touched."}
+      "dreamers": "Dreamers saved. They run in this agent's next dream; its container is not touched.",
+      "schedule": "Schedule saved. Dreams below shows when its next dream is due; its container is not touched."}
 STEP_TITLES = {"rookery": "Container and credentials", "forgejo_team": "Forgejo team", "multica_agent": "Multica agent",
                "dreams": "Dreams repository"}
 
@@ -221,10 +222,56 @@ def dreams_section(v: dict) -> str:
     else:
         rows.append(("Last dream", "none yet"))
     rows.append(("Next window starts", escape(d["next_from"] or f"{ah.DREAM_FIRST_HOURS:g} h before its first dream")))
+    rows += schedule_rows(d["schedule"])
     button = ('<p class="muted">Dreaming: Start, Restart, Repair and Delete wait until it is over.</p>'
               if d["running"] else f'<p><a class="btn" href="{ROOT}/agents/{n}/dream">Dream now</a></p>')
     return ("<h2>Dreams</h2><table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows)
-            + "</table>" + button + dreamers_form(v))
+            + "</table>" + button + schedule_form(v) + dreamers_form(v))
+
+
+def local_time(t: str) -> str:
+    """A UTC time as the agent page shows it: UTC, and in AGENTHOST_DREAM_TZ when that isn't UTC."""
+    if ah.DREAM_TZ_NAME == "UTC":
+        return t
+    return f"{t} ({ah.parse_utc(t).astimezone(ah.DREAM_TZ).strftime('%Y-%m-%d %H:%M')} {ah.DREAM_TZ_NAME})"
+
+
+def schedule_rows(sch: dict | None) -> list[tuple[str, str]]:
+    """The agent's schedule, its next planned dream, and what its last due time did."""
+    if not sch:
+        return [("Schedule", "off: it dreams only on Dream now")]
+    rows = [("Schedule", escape(sch["text"])), ("Next planned dream", escape(local_time(sch["next"])))]
+    if tick := sch.get("tick"):
+        st = tick.get("state") or "–"
+        badge = DREAM_BADGES.get("running" if st == "started" else st, "waiting")
+        text = " ".join(filter(None, [
+            {"started": "its dream is under way"}.get(st, tick.get("detail") or ""),
+            tick.get("missed") and (f"(AgentHost wasn't running at this time and {tick['missed']} more: one dream "
+                                    f"for all {tick['missed'] + 1})")]))
+        rows.append(("Last planned dream", f'<span class="s s-{badge}">{escape(st)}</span> '
+                                           f'{escape(local_time(tick["at"]))}' + (f" · {escape(text)}" if text else "")))
+    return rows
+
+
+def schedule_form(v: dict) -> str:
+    """Off, every N hours, or daily at a time (in AGENTHOST_DREAM_TZ). Radio buttons: no JavaScript."""
+    n, sch = escape(v["name"]), v["dream"]["schedule"] or {}
+    kind = "every" if sch.get("every_hours") else "daily" if sch.get("daily_at") else "off"
+
+    def radio(k: str) -> str:
+        return f'<input type="radio" name="kind" value="{k}"{" checked" if kind == k else ""}>'
+    return (f'<form method="post" action="{ROOT}/agents/{n}/schedule" class="card"><p><b>Schedule</b></p>'
+            '<p class="muted">Dreams on its own, the same as Dream now: a busy agent is never interrupted (that '
+            'dream is skipped at the deadline), one you stopped stays stopped, and a time that finds a dream '
+            'running is skipped. After AgentHost was down it dreams once, not once for each time it missed. '
+            "Changing this doesn't touch its container.</p>"
+            f'<label class="check">{radio("off")} Off</label>'
+            f'<label class="check">{radio("every")} Every <input type="number" name="hours" min="1" '
+            f'max="{ah.DREAM_EVERY_MAX_HOURS}" value="{sch.get("every_hours") or 24}"> hours, from when you save</label>'
+            f'<label class="check">{radio("daily")} Daily at <input type="time" name="at" '
+            f'value="{escape(sch.get("daily_at") or "03:00")}"> {escape(ah.DREAM_TZ_NAME)}</label>'
+            + (f'<p class="err">{escape(ah.DREAM_TZ_ERROR)}</p>' if ah.DREAM_TZ_ERROR else "")
+            + '<button>Save schedule</button></form>')
 
 
 def dreamers_form(v: dict) -> str:
@@ -509,6 +556,22 @@ async def save_dreamers(req: Request, name: str):
     except ValidationError as e:
         return page("Error", "", req, problem(e), status=422)
     return go(f"/agents/{name}", "dreamers")
+
+
+@ui.post("/agents/{name}/schedule")
+async def save_schedule(req: Request, name: str):
+    f = await form(req)
+    kind = f.get("kind", "off")
+    try:
+        body = ah.Schedule(**({"every_hours": f.get("hours")} if kind == "every" else
+                              {"daily_at": f.get("at")} if kind == "daily" else {}))
+        await run_in_threadpool(ah.set_schedule, name, body)
+    except HTTPException as e:
+        return page("Error", f'<p><a href="{ROOT}/agents/{escape(name)}">Back</a></p>', req, problem(e),
+                    status=e.status_code)
+    except ValidationError as e:
+        return page("Error", f'<p><a href="{ROOT}/agents/{escape(name)}">Back</a></p>', req, problem(e), status=422)
+    return go(f"/agents/{name}", "schedule")
 
 
 @ui.get("/agents/{name}/{action}")
