@@ -131,6 +131,7 @@ assert set(re.findall(r'env "(\w+)"', home)) == set(page_env), "the page reads e
 assert "${" not in home, "the home page is not interpolated by Compose"
 assert "http://git.{{$domain}}{{$port}}/" in home
 assert 'fetch("/heartbeat"' in home and "hb-services" in home and "hb-agents" in home
+assert "hb.providers" in home and 'id="hb-creds"' in home, "the home page shows which credentials are on, from the heartbeat"
 # The credentials page (generated from the provider table) is served by the front door and linked from Access.
 assert 'href="/credentials.html"' in home, "the home page's Access panel links the credentials page"
 assert any(c["source"] == "credentials.html" and c["target"] == "/srv/northworld/credentials.html"
@@ -967,6 +968,7 @@ for n, p in provs.items():
     assert where == [f"{holder[p['held_by']]}/providers.env"], f"{n} ({p['held_by']}) is in {where}"
     assert v not in r.stdout + r.stderr, f"setup printed {p['secret']}"
 enabled = [h for h in pv.harnesses(table) if any(p["harness"] == h for p in provs.values())]
+assert f"AGENTHOST_PROVIDERS_ON='{','.join(provs)}'" in files["rookery/providers.env"].split("\n"), files["rookery/providers.env"]
 assert files["rookery/providers.env"].count("AGENTHOST_HARNESSES='") == 1
 assert f"AGENTHOST_HARNESSES='{','.join(enabled)}'" in files["rookery/providers.env"].split("\n"), files["rookery/providers.env"]
 
@@ -978,12 +980,14 @@ for p in provs.values():
     want = f"{p['secret']}='{'not-set' if p['held_by'] == 'gateway' else ''}'"
     assert want in files[f"{holder[p['held_by']]}/providers.env"].split("\n"), (want, files)
 assert "AGENTHOST_HARNESSES=''" in files["rookery/providers.env"].split("\n")
+assert "AGENTHOST_PROVIDERS_ON=''" in files["rookery/providers.env"].split("\n")
 
 # One set: only its harness is enabled.
 for n, p in provs.items():
     r, files = run({p["secret"]: "x"})
     assert r.returncode == 0, r.stderr
     assert f"AGENTHOST_HARNESSES='{p['harness']}'" in files["rookery/providers.env"].split("\n"), (n, files)
+    assert f"AGENTHOST_PROVIDERS_ON='{n}'" in files["rookery/providers.env"].split("\n"), (n, files)
 
 # A value a share can't hold safely is refused, naming the variable and not the value.
 for bad in ("a'b", "a\nb"):

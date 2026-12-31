@@ -81,11 +81,12 @@ table_get() {
 #   agent    the Rookery's share (providers.env), empty when unset. The Rookery hands
 #            it to every agent it creates.
 # The Rookery's share also lists the enabled harnesses: those whose provider has its
-# secret set. That is not a secret, so the Rookery needn't hold a gateway secret to
-# know a harness is usable.
+# secret set, and the names of the providers that are on (for the home page's view of
+# which credentials are switched on). Neither is a secret, so the Rookery needn't hold
+# a gateway secret to know a harness is usable.
 providers() {
   [ -s "$PROVIDERS" ] || { echo "setup: no provider table at $PROVIDERS" >&2; exit 1; }
-  gateway='' agent='' enabled=''
+  gateway='' agent='' enabled='' on=''
   for p in $(table_names provider); do
     secret=$(table_get "provider.$p" secret)
     held=$(table_get "provider.$p" held_by)
@@ -96,6 +97,7 @@ providers() {
       *"'"* | *[[:cntrl:]]*) echo "setup: $secret must not contain ' or control characters" >&2; exit 1 ;;
     esac
     if [ -n "$value" ]; then
+      on="$on${on:+,}$p"
       case ",$enabled," in *",$harness,"*) ;; *) enabled="$enabled${enabled:+,}$harness" ;; esac
     fi
     case $held in
@@ -107,7 +109,7 @@ providers() {
     esac
   done
   printf '%s' "$gateway" | share wuji providers.env
-  { printf '%s' "$agent"; kv AGENTHOST_HARNESSES "$enabled"; } | share rookery providers.env
+  { printf '%s' "$agent"; kv AGENTHOST_HARNESSES "$enabled"; kv AGENTHOST_PROVIDERS_ON "$on"; } | share rookery providers.env
 }
 
 names() {
