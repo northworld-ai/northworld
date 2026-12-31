@@ -25,7 +25,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
-from agenthost import app as ah
 from agenthost import dreams
 from agenthost.board import CLAIMED, workspace
 from agenthost.config import (
@@ -57,8 +56,7 @@ PUBLIC = ("/login", "/style.css", "/favicon.svg", *(f"/fonts/{f}" for f in FONTS
 MARK = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/>'
         '<path d="M12 0v6M12 18v6M0 12h6M18 12h6"/></svg>')
 KEY = hashlib.sha256(b"agenthost-ui-session:" + TOKEN.encode()).digest()
-ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent, "repair": ah.repair_agent,
-           "dream": ah.dream_agent}
+ACTIONS = ("start", "stop", "restart", "repair", "dream")  # each is app.py's <action>_agent
 OK = {"created": "Agent added. Its setup steps below finish on their own; this page refreshes every 10 s.",
       "start": "Agent started.", "restart": "Agent restarted.",
       "stop": "Agent stopped. It stays stopped, also when AgentHost or Docker restarts, until you start it.",
@@ -1084,7 +1082,7 @@ async def act(req: Request, name: str, action: str):
             return go("/", "delete")
         if action not in ACTIONS:
             raise HTTPException(404, "no such action")
-        await run_in_threadpool(ACTIONS[action], name)
+        await run_in_threadpool(getattr(ah, f"{action}_agent"), name)
     except HTTPException as e:
         if e.status_code == 502:  # recorded as last_error on the agent page
             return go(f"/agents/{name}")
@@ -1108,3 +1106,7 @@ async def rebuild(req: Request):
     except Exception as e:  # noqa: BLE001 - shown to the operator, nothing secret in a build error
         return page("Rebuild failed", "", req, problem(e), status=502)
     return go("/", "rebuild")
+
+
+# Last, as app.py mounts `ui` when it is imported: imported first, this module has `ui` and its routes by then.
+from agenthost import app as ah  # noqa: E402
