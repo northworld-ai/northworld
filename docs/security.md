@@ -23,7 +23,7 @@ The three rules, and what enforces each:
   Each agent's Multica daemon signs in as its **own runtime account** (`runtime-<name>`, a plain member of the Northworld workspace and nothing else), with a workspace-bound, expiring token the Rookery mints. Nothing an agent can read — env, files, volumes — can act as you, reach another workspace, mint Multica tokens, or drive another agent's runtime.
 - **Your front door** is the only thing on the web port, and it speaks only HTTP. The git SSH port is Forgejo's SSH server, which lets in only registered keys. Neither is on the agents' network.
 - **Signing you in** depends on one thing only: the `northworld_you` cookie (see [Sign in once](using.md#sign-in-once)). The front door hands it out for your password or the sign-in link, and its key is in the front door's share of the secrets alone, so an agent can't get it: not from the home page, the heartbeat or any log. It is `SameSite=Strict` and `HttpOnly`, so a website you visit can't send it along to act as you, and a page can't read it. The agents' door never signs anyone in, and it strips `X-WEBAUTH-USER`.
-- **The Rookery** is the only container with the Docker socket and the Forgejo admin token. Its page asks for its own token. One exception: its `/heartbeat` — service and agent states and capacity, nothing sensitive — answers without the token, and your front door proxies it to the home page. It is not on the agents' network, so no agent can read it.
+- **The Rookery** is the only container with the Docker socket and the Forgejo admin token. It is also, with wuji and your door, the only one that reaches MLflow, which has no login: it reads an agent's own model calls there for the agent's dreams (see [Dreams](using.md#dreams)). Its page asks for its own token. One exception: its `/heartbeat` — service and agent states and capacity, nothing sensitive — answers without the token, and your front door proxies it to the home page. It is not on the agents' network, so no agent can read it.
 - **Secrets.** Each service mounts only its own share of the `secrets` volume:
 
   | Secret | Held by |
@@ -34,7 +34,9 @@ The three rules, and what enforces each:
   | wuji admin token | Rookery and wuji |
   | Forgejo admin token (`write:admin`, `read:user`) | Rookery |
   | Forgejo team token (`write:organization`, `read:user`) | Rookery, to add agents to the team |
+  | Forgejo dreams token (`rookery-dreams`'s: `write:organization`, `write:repository`, `read:user`) | Rookery, to write each agent's dreams repository; never an agent container |
   | Rookery's Multica token | Rookery (it also creates the Multica agents and the runtime accounts) and agents-init (never an agent container) |
+  | Each model Dreamer's wuji token (`dreamer:<name>`, e.g. `summary`'s) | the Rookery, which issues it when the Dreamer is first turned on and revokes it once the Dreamer is gone from the dreamers folder; that Dreamer's own `dreamer` container, while it runs. Never an agent container |
   | Each agent's Multica token (`runtime-<name>`, workspace-bound, expiring) | its own agent's daemon, in its home volume; the Rookery, which mints it and revokes it on delete |
   | Your browser's Multica token | multica-init, which mints it, and the front door |
   | Multica keys, database password | Multica (Postgres has only its password) |

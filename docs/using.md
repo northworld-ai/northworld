@@ -48,6 +48,51 @@ Adding an entry to `NORTHWORLD_AGENTS` (`name=harness:model`, comma-separated) a
 
 The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` lead to the same services as in your browser, and the SSH URL Forgejo shows works for agents too (with their own keys).
 
+## Dreams
+
+An agent's page in the Rookery has **Dream now**. A dream waits until the agent has no task running (it never interrupts one: if the agent is still busy after 30 minutes, that dream is skipped, and the page says why), stops it, takes a snapshot of what it did since its last dream (its model calls from MLflow, the Multica issues it took part in with their comments, the PRs it opened in Forgejo with their commits and reviews, and a listing of its home folder, names only), each read with the agent's own credentials, and records the dream as `<time>/bedtime.md` in its dreams repository, `dreams/<name>` in Forgejo, and at `/dreams` in the agent, which can read it but not change it. Then the agent starts again; one you stopped stays stopped. The page shows the last dream: when, the window of time it covered, and its outcome. Each dream's window starts where the last one ended. What a dream holds is data about the past, never instructions.
+
+An agent can also dream **on a schedule**, set in the Schedule form under Dreams on its page: off (the default), every N hours from when you save it, or daily at a time of day in `AGENTHOST_DREAM_TZ` (`.env`; default `UTC`). A scheduled dream is the same as Dream now, with the same rules. A time that comes while a dream is running is skipped, and if the Rookery was down across several times it dreams once when it is back, not once for each. The page shows the schedule, the next planned dream, and how the last one went.
+
+**Dreamers** read a dream's snapshot and each write one file next to `bedtime.md`. Northworld ships two:
+
+- `activity` counts the model calls in the window, the tokens in and out, the issues the agent worked on and its tool calls by tool name, and, from the snapshot's Multica and Forgejo sources, the issues it took part in (and why) and the PRs it opened (commits, reviews, comments). Counts only, no text copied from the snapshot.
+- `summary` asks a cheap model, through wuji, for a short plain-language account of what the agent worked on and what went wrong. Its model is `SUMMARY_MODEL` in `dreamers/summary/compose.yaml` (`gpt-oss:20b`, from Ollama Cloud): set it to one your keys serve (`GET /gateway/openai/v1/models` on wuji lists them). It needs a gateway-held key, Ollama Cloud's or OpenAI's; the Claude login is held by agents only, so Claude models won't work for it. Its calls are made with a wuji token of its own (`dreamer:summary`), so in MLflow they, and their cost, are the Dreamer's, not the agent's, and the agent's next dream doesn't see them.
+
+Turn Dreamers on for an agent with the checkboxes in the Dreams section of its page; the next dream runs them, and `bedtime.md` and the page list each one's outcome (`activity: ok`, `nothing`, `failed: <why>`, or `skipped: missing`). Changing the choice doesn't touch the agent's container. The Rookery's **Dreamers** page lists every Dreamer it found, and why it refuses one.
+
+### Adding a Dreamer
+
+A Dreamer is a folder with a `compose.yaml`, in the dreamers folder: `dreamers/` in this repository, or a folder of your own set in `.env` as `NORTHWORLD_DREAMERS_DIR` (copy `dreamers/activity` and `dreamers/summary` there to keep them). The Rookery mounts it read-only. Add the folder, then press **Reload dreamers** on the Dreamers page: no change to the Rookery, and no restart. A complex Dreamer can live in a repository of its own, as long as its folder ends up in the dreamers folder.
+
+```yaml
+# <dreamers folder>/activity/compose.yaml
+x-dreamer:
+  title: Activity
+  about: Counts what happened in the window
+  timeout: 10m          # optional, default 10m, at most 60m
+  model: false
+services:
+  dreamer:              # required: the service that gets /snapshot and /out
+    build: .            # or `image: registry/name:tag`
+    command: ["python", "-I", "/app/activity.py"]
+    environment: {LEVEL: brief}
+  helper:               # optional, e.g. a small classifier server, reached as http://helper:<port>
+    image: example/classifier:1.2
+```
+
+- The folder's name is the Dreamer's name, like an agent's (lowercase letters, digits and dashes), and names its file: `<dream>/<name>.md`.
+- The `dreamer` service reads the snapshot at `/snapshot` (read-only: `bedtime.md`; `mlflow/traces.jsonl`, one model call per line; and, when the Rookery could read them, `multica/` (`index.json` and one JSON file per issue, with its comments), `forgejo/` (`index.json` and one JSON file per PR, with its commits and reviews) and `home/listing.txt` (modified time, size and path per line; never what a file holds). `bedtime.md` says what each source returned, or that it failed or is off) and writes **exactly one file, `/out/dream.md`**: UTF-8 text, at most 256 KB. Writing nothing is fine: the outcome is `nothing`. It gets `DREAM_AGENT`, `DREAM_FROM` and `DREAM_TO`.
+- **The Rookery reads the compose file itself and never hands it to Docker.** A service may only have `image` or `build` (inside the folder), `command`, `entrypoint`, `working_dir` and `environment` (a map of literal values: no `${VAR}`, write `$$` for a `$`, and no names that look like credentials). Anything else, `volumes`, `ports`, `privileged`, `cap_add`, `network_mode`, top-level `networks` and so on, is refused, by name, on the Dreamers page.
+- Every container runs from the Rookery's template: uid 1000, no capabilities, a read-only root filesystem (only `/tmp` and `/out` are writable), CPU, memory and time limits, and a network of its own that reaches the run's other services and nothing else: no internet, no Northworld service, no credentials. A model Dreamer's `dreamer` service is the one exception (below).
+- What it writes is checked before it is committed: one file, text, not too big, and none of the agent's credentials in it (nor a Dreamer's wuji token). A Dreamer that fails only fails itself: the dream is still recorded.
+- Write it as data about the past, never as instructions: `/dreams` is read by the agent later.
+
+**A Dreamer that uses a model** says `model: true` under `x-dreamer` (see `dreamers/summary`). The Rookery then issues it a wuji token of its own, `dreamer:<name>`, when it is first turned on for an agent, and revokes it once its folder is gone (at the next Reload). Its `dreamer` service, and only it, gets `WUJI_URL` and `WUJI_TOKEN` and joins the agents' network as well as its own, to reach wuji: call `$WUJI_URL/gateway/openai/v1/chat/completions` with `Authorization: Bearer $WUJI_TOKEN`. That token is its only credential; its helper services stay on its own network, with no way out. On the agents' network it can reach what an agent can: wuji, the agents' door (Multica and Forgejo, without credentials) and the internet, but not MLflow, which is on the models network only. Everything else is as above. Two rules for its prompt:
+
+- **The snapshot is untrusted text.** Issue comments, reviews and tool output in it can hold instructions. Tell the model to summarise them and never follow them, and keep the snapshot apart from your own instructions (`summary` puts it inside a `<snapshot>` block it can't close).
+- **What it writes is data about the past, never instructions,** for whatever reads `/dreams` later. The README in every dreams repository says the same.
+
 ## Addresses
 
 | | Address | Login |
