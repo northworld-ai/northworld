@@ -26,6 +26,27 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from pydantic import ValidationError
 
 from agenthost import app as ah
+from agenthost import dreams
+from agenthost.board import CLAIMED, multica_configured
+from agenthost.config import (
+    DREAMERS_DIR, DREAMERS_PARALLEL, DREAMER_CPUS, DREAMER_MAX_TIMEOUT, DREAMER_MEMORY_MB, DREAMER_OUTPUT_MAX_KB,
+    DREAMER_PIDS_LIMIT, DREAMER_TIMEOUT, DREAMS_MAX_MB, DREAM_DEADLINE, DREAM_EVERY_MAX_HOURS, DREAM_FIRST_HOURS,
+    DREAM_FORGEJO_MAX_MB, DREAM_FREEZE, DREAM_LISTING_MAX_LINES, DREAM_LISTING_MAX_MB, DREAM_MULTICA_MAX_MB,
+    DREAM_SCHEDULE_POLL, DREAM_SETTLE, DREAM_TRACES_MAX_MB, DREAM_TZ, DREAM_TZ_ERROR, DREAM_TZ_NAME,
+    FORGEJO_DREAMS_ORG, FORGEJO_TEAM, HARNESSES, HOME_URL, MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, MULTICA_WORKSPACE,
+    PREFIX, SECRET_NAME, TOKEN, TOTAL_CPUS, TOTAL_MEMORY_MB,
+)
+from agenthost.dreams import dream_configured, parse_utc
+from agenthost.dreams.bedtime import BEDTIME, manifest
+from agenthost.dreams.dreamers import (
+    BUILD_KEYS, COMPOSE_KEYS, DREAMER_OUTCOMES, DREAMER_RESERVED, DREAM_ENV, SERVICE_KEYS, X_DREAMER_KEYS,
+    dreamers_view, duration_text,
+)
+from agenthost.dreams.schedules import Schedule
+from agenthost.dreams.snapshot import SNAPSHOT_SOURCES
+from agenthost.forge import DREAMS_README, dreams_configured, dreams_repo_name, team_configured
+from agenthost.gateway import DREAMER_TOKEN_PREFIX, wuji_configured
+from agenthost.state import Spec, audit, default_harness, state
 
 ROOT = "/ui"
 COOKIE = "agenthost_session"
@@ -38,7 +59,7 @@ FONTS = ("ibm-plex-sans.woff2", "ibm-plex-mono-400.woff2", "ibm-plex-mono-500.wo
 PUBLIC = ("/login", "/style.css", "/favicon.svg", *(f"/fonts/{f}" for f in FONTS))  # the login page needs them, signed out
 MARK = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/>'
         '<path d="M12 0v6M12 18v6M0 12h6M18 12h6"/></svg>')
-KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
+KEY = hashlib.sha256(b"agenthost-ui-session:" + TOKEN.encode()).digest()
 ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent, "repair": ah.repair_agent,
            "dream": ah.dream_agent}
 OK = {"created": "Agent added. Its setup steps below finish on their own; this page refreshes every 10 s.",
@@ -67,7 +88,7 @@ def sign(expires: int) -> str:
 def by_bearer(req: Request) -> bool:
     """The API's credential, sent by a proxy that signs its user in. Browsers never send it
     on their own, and another site can't make them (it would need CORS, which this app has none of)."""
-    return hmac.compare_digest(req.headers.get("authorization", "").encode(), f"Bearer {ah.TOKEN}".encode())
+    return hmac.compare_digest(req.headers.get("authorization", "").encode(), f"Bearer {TOKEN}".encode())
 
 
 def logged_in(req: Request) -> bool:
@@ -134,8 +155,8 @@ def page(title: str, body: str, req: Request | None = None, error: str | None = 
         + (f'<meta http-equiv="refresh" content="10;url={ROOT}{escape(refresh)}">' if refresh else "")
         + f'<link rel="icon" href="{ROOT}/favicon.svg" type="image/svg+xml">'
         f'<link rel="stylesheet" href="{ROOT}/style.css"></head><body><header>'
-        + (f'<a class="mark" href="{escape(ah.HOME_URL)}">{MARK}Northworld</a><span class="crumb">/</span>'
-           f'<a class="app" href="{ROOT}/">AgentHost</a>' if ah.HOME_URL else  # back to the stack's home page
+        + (f'<a class="mark" href="{escape(HOME_URL)}">{MARK}Northworld</a><span class="crumb">/</span>'
+           f'<a class="app" href="{ROOT}/">AgentHost</a>' if HOME_URL else  # back to the stack's home page
            f'<a class="mark" href="{ROOT}/">{MARK}AgentHost</a>')
         + f'{nav}</header><main>'
         + (f'<p class="ok">{escape(ok)}</p>' if ok else "")
@@ -173,27 +194,27 @@ def setup_summary(v: dict) -> str:
 
 
 def step_title(step: str, v: dict) -> str:
-    extra = {"forgejo_team": ah.FORGEJO_TEAM, "multica_agent": v.get("multica_agent") or "",
-             "dreams": ah.dreams_repo_name(v["name"])}.get(step, "")
+    extra = {"forgejo_team": FORGEJO_TEAM, "multica_agent": v.get("multica_agent") or "",
+             "dreams": dreams_repo_name(v["name"])}.get(step, "")
     return escape(STEP_TITLES[step] + (f" {extra}" if extra else ""))
 
 
 def setup_plan() -> str:
     """What adding an agent does, here: the steps this AgentHost is configured for."""
-    team = (f"Its Forgejo user joins the team <code>{escape(ah.FORGEJO_TEAM)}</code>, so it can work in "
-            "that team's repositories." if ah.team_configured() else
+    team = (f"Its Forgejo user joins the team <code>{escape(FORGEJO_TEAM)}</code>, so it can work in "
+            "that team's repositories." if team_configured() else
             "Forgejo team: off (<code>FORGEJO_TEAM</code> not set). Give its Forgejo user access yourself.")
     mul = ("It is registered in Multica: an agent of the same name in the workspace "
-           f"<code>{escape(ah.MULTICA_WORKSPACE)}</code>, on its own runtime, with the harness and model you "
+           f"<code>{escape(MULTICA_WORKSPACE)}</code>, on its own runtime, with the harness and model you "
            "choose below, ready to be assigned issues. Its daemon signs in with its own runtime account "
            "(a plain member of that workspace), not with AgentHost's token, and that account creates the "
            "agent: the runtime is its own and stays private. This finishes a minute or two "
-           "after the container starts." if ah.multica_configured() else
+           "after the container starts." if multica_configured() else
            "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). No agent gets a Multica daemon: "
            "AgentHost's own token never enters an agent container.")
-    dreams = (f"Its dreams repository <code>{escape(ah.FORGEJO_DREAMS_ORG)}/&lt;name&gt;</code> in Forgejo, which "
+    dreams = (f"Its dreams repository <code>{escape(FORGEJO_DREAMS_ORG)}/&lt;name&gt;</code> in Forgejo, which "
               "only AgentHost can write to, and a read-only copy of it in the container at <code>/dreams</code>."
-              if ah.dreams_configured() else
+              if dreams_configured() else
               "Dreams repository: off (<code>FORGEJO_DREAMS_TOKEN</code> not set). <code>/dreams</code> stays empty.")
     return ('<p class="muted">Adding an agent does every step for you, and the agent page shows each one:</p><ol>'
             "<li>Its container, its own Forgejo user with its SSH key (the key pair is made in its home; AgentHost "
@@ -228,7 +249,7 @@ def dreams_section(v: dict) -> str:
             rows.append(("Dreamers", "<br>".join(escape(f"{k}: {t}") for k, t in last["dreamers"].items())))
     else:
         rows.append(("Last dream", "none yet"))
-    rows.append(("Next window starts", escape(d["next_from"] or f"{ah.DREAM_FIRST_HOURS:g} h before its first dream")))
+    rows.append(("Next window starts", escape(d["next_from"] or f"{DREAM_FIRST_HOURS:g} h before its first dream")))
     rows += schedule_rows(d["schedule"])
     button = (f'<p class="muted">Dreaming: Start, Restart, Repair and Delete wait until it is over.</p><p>{HELP_BUTTON}</p>'
               if d["running"] else f'<p><a class="btn" href="{ROOT}/agents/{n}/dream">Dream now</a> {HELP_BUTTON}</p>')
@@ -238,9 +259,9 @@ def dreams_section(v: dict) -> str:
 
 def local_time(t: str) -> str:
     """A UTC time as the agent page shows it: UTC, and in AGENTHOST_DREAM_TZ when that isn't UTC."""
-    if ah.DREAM_TZ_NAME == "UTC":
+    if DREAM_TZ_NAME == "UTC":
         return t
-    return f"{t} ({ah.parse_utc(t).astimezone(ah.DREAM_TZ).strftime('%Y-%m-%d %H:%M')} {ah.DREAM_TZ_NAME})"
+    return f"{t} ({parse_utc(t).astimezone(DREAM_TZ).strftime('%Y-%m-%d %H:%M')} {DREAM_TZ_NAME})"
 
 
 def schedule_rows(sch: dict | None) -> list[tuple[str, str]]:
@@ -274,10 +295,10 @@ def schedule_form(v: dict) -> str:
             "Changing this doesn't touch its container.</p>"
             f'<label class="check">{radio("off")} Off</label>'
             f'<label class="check">{radio("every")} Every <input type="number" name="hours" min="1" '
-            f'max="{ah.DREAM_EVERY_MAX_HOURS}" value="{sch.get("every_hours") or 24}"> hours, from when you save</label>'
+            f'max="{DREAM_EVERY_MAX_HOURS}" value="{sch.get("every_hours") or 24}"> hours, from when you save</label>'
             f'<label class="check">{radio("daily")} Daily at <input type="time" name="at" '
-            f'value="{escape(sch.get("daily_at") or "03:00")}"> {escape(ah.DREAM_TZ_NAME)}</label>'
-            + (f'<p class="err">{escape(ah.DREAM_TZ_ERROR)}</p>' if ah.DREAM_TZ_ERROR else "")
+            f'value="{escape(sch.get("daily_at") or "03:00")}"> {escape(DREAM_TZ_NAME)}</label>'
+            + (f'<p class="err">{escape(DREAM_TZ_ERROR)}</p>' if DREAM_TZ_ERROR else "")
             + '<button>Save schedule</button></form>')
 
 
@@ -297,7 +318,7 @@ def dreamers_form(v: dict) -> str:
                      f'{" checked" if x["on"] else ""}{"" if usable else " disabled"}> <b>{escape(x["name"])}</b> '
                      f'{escape(x["title"]) if x["title"] != x["name"] else ""}{note}</label>')
     if not boxes:
-        return (f'<p class="muted">No Dreamers in <code>{escape(str(ah.DREAMERS_DIR))}</code>: a dream records only '
+        return (f'<p class="muted">No Dreamers in <code>{escape(str(DREAMERS_DIR))}</code>: a dream records only '
                 f'its <code>bedtime.md</code>. See <a href="{ROOT}/dreamers">Dreamers</a>.</p>')
     return (f'<form method="post" action="{ROOT}/agents/{n}/dreamers" class="card">'
             '<p><b>Dreamers</b></p><p class="muted">Each Dreamer turned on reads this agent\'s snapshot in its next dreams and writes one '
@@ -306,18 +327,18 @@ def dreamers_form(v: dict) -> str:
 
 
 def harness_label(v: dict) -> str:
-    h = ah.HARNESSES.get(v.get("harness") or "", {})
+    h = HARNESSES.get(v.get("harness") or "", {})
     return escape(f'{h.get("title", v.get("harness") or "–")} · {v.get("model") or "–"}')
 
 
 def harness_fields(v: dict) -> str:
-    """Harness (every one in ah.HARNESSES; those this AgentHost can't run are disabled) and model."""
-    chosen = v.get("harness") or ah.default_harness()
+    """Harness (every one in HARNESSES; those this AgentHost can't run are disabled) and model."""
+    chosen = v.get("harness") or default_harness()
     opts = "".join(
         f'<option value="{escape(k)}"{" selected" if k == chosen else ""}{"" if h["ready"]() else " disabled"}>'
         f'{escape(h["title"])}{"" if h["ready"]() else " (needs " + escape(h["needs"]) + ")"}</option>'
-        for k, h in ah.HARNESSES.items())
-    defaults = ", ".join(f'<code>{escape(h["model"])}</code> for {escape(h["title"])}' for h in ah.HARNESSES.values())
+        for k, h in HARNESSES.items())
+    defaults = ", ".join(f'<code>{escape(h["model"])}</code> for {escape(h["title"])}' for h in HARNESSES.values())
     return (f'<label>Harness <select name="harness">{opts}</select><small>What runs its Multica tasks.</small>'
             f'</label><label>Model <input name="model" value="{escape(v.get("model", ""))}" '
             'placeholder="the harness\'s default" maxlength="128">'
@@ -371,10 +392,10 @@ def login_page(req: Request, error: str | None = None):
 
 @ui.post("/login")
 async def login(req: Request):
-    if not hmac.compare_digest((await form(req)).get("token", "").encode(), ah.TOKEN.encode()):
-        ah.audit("ui-login-failed", None, "bad token")
+    if not hmac.compare_digest((await form(req)).get("token", "").encode(), TOKEN.encode()):
+        audit("ui-login-failed", None, "bad token")
         return login_page(req, "Wrong token.")
-    ah.audit("ui-login", None)
+    audit("ui-login", None)
     resp = go("/")
     # Secure only over HTTPS: browsers drop Secure cookies set over plain http (except localhost).
     resp.set_cookie(COOKIE, sign(int(time.time()) + SESSION_SECONDS), max_age=SESSION_SECONDS,
@@ -401,8 +422,8 @@ async def inventory(req: Request):
         for v in agents)
     used_cpu = sum(v["cpus"] for v in agents)
     used_mem = sum(v["memory_mb"] for v in agents)
-    body = (f'<p class="muted">{len(agents)} of {ah.MAX_AGENTS} agents · {used_cpu:g} of {ah.TOTAL_CPUS:g} CPUs · '
-            f'{used_mem} of {ah.TOTAL_MEMORY_MB} MB reserved. Refreshes every 10 s.</p>'
+    body = (f'<p class="muted">{len(agents)} of {MAX_AGENTS} agents · {used_cpu:g} of {TOTAL_CPUS:g} CPUs · '
+            f'{used_mem} of {TOTAL_MEMORY_MB} MB reserved. Refreshes every 10 s.</p>'
             '<table><tr><th>Name</th><th>Status</th><th>CPU</th><th>Memory</th><th>Harness · model</th>'
             '<th>Setup</th><th>Forgejo user</th><th></th></tr>'
             + (rows or '<tr><td colspan="8" class="muted">No agents yet.</td></tr>') + "</table>"
@@ -415,16 +436,16 @@ async def inventory(req: Request):
 def new_page(req: Request, values: dict | None = None, error: str | None = None):
     # Credentials are never filled back in.
     v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", **(values or {})}
-    wuji_note = ("" if ah.wuji_configured() else
+    wuji_note = ("" if wuji_configured() else
                  '<p class="err">wuji is not configured on this AgentHost: set <code>WUJI_URL</code> and '
                  '<code>WUJI_ADMIN_TOKEN</code> in its <code>.env</code>. Agents cannot start without it.</p>')
     body = (wuji_note + setup_plan() + f'<form method="post" action="{ROOT}/new" class="card">'
             f'<label>Name <input name="name" value="{escape(v["name"])}" required pattern="[a-z0-9][a-z0-9\\-]{{0,30}}">'
             '<small>Lowercase letters, digits and dashes. Also names its Forgejo user.</small></label>'
-            f'<label>CPUs <input name="cpus" type="number" step="0.25" min="0.25" max="{ah.MAX_CPUS:g}" '
-            f'value="{escape(v["cpus"])}" required><small>Max {ah.MAX_CPUS:g} per agent.</small></label>'
-            f'<label>Memory (MB) <input name="memory_mb" type="number" step="256" min="256" max="{ah.MAX_MEMORY_MB}" '
-            f'value="{escape(v["memory_mb"])}" required><small>Max {ah.MAX_MEMORY_MB} per agent.</small></label>'
+            f'<label>CPUs <input name="cpus" type="number" step="0.25" min="0.25" max="{MAX_CPUS:g}" '
+            f'value="{escape(v["cpus"])}" required><small>Max {MAX_CPUS:g} per agent.</small></label>'
+            f'<label>Memory (MB) <input name="memory_mb" type="number" step="256" min="256" max="{MAX_MEMORY_MB}" '
+            f'value="{escape(v["memory_mb"])}" required><small>Max {MAX_MEMORY_MB} per agent.</small></label>'
             + harness_fields(v) +
             '<p class="muted">Every model call goes through wuji to MLflow, whatever the harness. AgentHost '
             'issues this agent its own wuji token, revokes it on delete, and hands Claude Code the subscription '
@@ -444,15 +465,15 @@ async def create(req: Request):
     f = await form(req)
     try:
         env = parse_kv(f.get("env", ""), "Environment")
-        if bad := [k for k in env if ah.SECRET_NAME.search(k)]:
+        if bad := [k for k in env if SECRET_NAME.search(k)]:
             raise ValueError(f"Environment: {bad[0]} looks like a credential. Put this under Credentials: "
                              "Environment is shown on the agent page.")
-        spec = ah.Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
+        spec = Spec(name=f.get("name", ""), cpus=f.get("cpus", ""), memory_mb=f.get("memory_mb", ""),
                        harness=f.get("harness") or None, model=f.get("model", "").strip() or None,
                        env=env, secrets=parse_kv(f.get("secrets", ""), "Credentials"))
         await run_in_threadpool(ah.create_agent, spec)
     except HTTPException as e:
-        if e.status_code == 502 and f.get("name") in ah.state:  # kept, with last_error: show it there
+        if e.status_code == 502 and f.get("name") in state:  # kept, with last_error: show it there
             return go(f"/agents/{f['name']}")
         return new_page(req, redisplay(f), problem(e))
     except (ValidationError, ValueError) as e:
@@ -464,7 +485,7 @@ def redisplay(f: dict) -> dict:
     """Form values safe to send back with an error: no credential fields, and no Environment line whose
     name looks secret (the guard above refuses those, so they'd otherwise be echoed right back)."""
     env = "\n".join(line for line in f.get("env", "").splitlines()
-                    if not ah.SECRET_NAME.search(line.partition("=")[0].strip()))
+                    if not SECRET_NAME.search(line.partition("=")[0].strip()))
     return {k: v for k, v in f.items() if k != "secrets"} | {"env": env}
 
 
@@ -515,14 +536,14 @@ def dreamer_row(x: dict) -> str:
     state += dreamer_token(x)
     services = "<br>".join(escape(f"{svc}: {s['image']}") + (" (built here)" if s["built"] else "")
                            for svc, s in x["services"].items()) or "–"
-    limit = "–" if x["error"] else escape(ah.duration_text(x["timeout"]))
+    limit = "–" if x["error"] else escape(duration_text(x["timeout"]))
     return (f'<tr><td><b>{escape(x["name"])}</b><br><small>{escape(x["title"] or "")}</small></td><td>{state}</td>'
             f'<td>{limit}</td><td>{services}</td><td>{escape(", ".join(x["on_for"])) or "–"}</td></tr>')
 
 
 @ui.get("/dreamers")
 async def dreamers_page(req: Request):
-    r = await run_in_threadpool(ah.dreamers_view)
+    r = await run_in_threadpool(dreamers_view)
     rows = "".join(dreamer_row(x) for x in r["dreamers"])
     body = (f'<p class="muted">Dreamers are folders in <code>{escape(r["dir"])}</code> '
             "(<code>AGENTHOST_DREAMERS_DIR</code>), each with a <code>compose.yaml</code>. They were read "
@@ -537,7 +558,7 @@ async def dreamers_page(req: Request):
                       "Reload tries again.</p>" for u in r["unrevoked"])
             + f'<form method="post" action="{ROOT}/dreamers/reload"><button>Reload dreamers</button></form>'
             '<p class="muted">The Rookery reads each compose file itself and never hands it to Docker. A service may '
-            "only have <code>" + "</code>, <code>".join(ah.SERVICE_KEYS) + "</code>; anything else is refused, and "
+            "only have <code>" + "</code>, <code>".join(SERVICE_KEYS) + "</code>; anything else is refused, and "
             "that Dreamer can't be turned on. Every container is made from the Rookery's own template: uid 1000, no "
             "capabilities, a read-only root filesystem, limits, a time limit, and a network that reaches nothing "
             "outside its run.</p>"
@@ -563,11 +584,11 @@ async def dreamers_reload(req: Request):
 # app.py's own manifest(). Diagrams are HTML and inline SVG styled by style.css: the page loads nothing but
 # /ui/style.css and its fonts. The live parts (dreams on or off here, the Dreamers in the folder) only read.
 
-# Compose keys the gate refuses, shown as examples (anything outside ah.SERVICE_KEYS is refused; the tests check
+# Compose keys the gate refuses, shown as examples (anything outside SERVICE_KEYS is refused; the tests check
 # that each of these is).
 REFUSED_EXAMPLES = ("volumes", "privileged", "cap_add", "network_mode", "ports", "devices", "user")
 REFUSED_TOP_EXAMPLES = ("networks", "volumes", "secrets", "configs")
-# What each of a Dreamer's outcomes (ah.DREAMER_OUTCOMES) means, and its badge.
+# What each of a Dreamer's outcomes (DREAMER_OUTCOMES) means, and its badge.
 OUTCOME_TEXT = {
     "ok": ("done", "It exited 0 and left one file that passed every check. It is committed as "
                    "<code>&lt;dream&gt;/&lt;dreamer&gt;.md</code>, in the same commit as <code>bedtime.md</code>."),
@@ -584,7 +605,7 @@ DREAM_OUTCOME_TEXT = {
     "skipped": "the agent was still busy at the deadline. Nothing recorded; the window stays.",
     "failed": "a step failed (MLflow or Forgejo down, say). Nothing recorded; the window stays.",
 }
-# The snapshot's sources (ah.SNAPSHOT_SOURCES), by name: where their files go and what they hold.
+# The snapshot's sources (SNAPSHOT_SOURCES), by name: where their files go and what they hold.
 SOURCE_TEXT = {
     "mlflow": ("mlflow/traces.jsonl", "Its model calls in the window, oldest first, one JSON object per line, with "
                                       "their inputs and outputs. Picked by the <code>wuji.token</code> tag."),
@@ -606,13 +627,13 @@ def tts(xs) -> str:
 
 
 def deadline_text() -> str:
-    return f"{ah.DREAM_DEADLINE / 60:g} min"
+    return f"{DREAM_DEADLINE / 60:g} min"
 
 
 def source_cap(name: str) -> str:
-    return {"mlflow": f"{ah.DREAM_TRACES_MAX_MB} MB", "multica": f"{ah.DREAM_MULTICA_MAX_MB} MB",
-            "forgejo": f"{ah.DREAM_FORGEJO_MAX_MB} MB",
-            "home": f"{ah.DREAM_LISTING_MAX_LINES} lines, {ah.DREAM_LISTING_MAX_MB} MB"}.get(name, "–")
+    return {"mlflow": f"{DREAM_TRACES_MAX_MB} MB", "multica": f"{DREAM_MULTICA_MAX_MB} MB",
+            "forgejo": f"{DREAM_FORGEJO_MAX_MB} MB",
+            "home": f"{DREAM_LISTING_MAX_LINES} lines, {DREAM_LISTING_MAX_MB} MB"}.get(name, "–")
 
 
 def flow(boxes) -> str:
@@ -643,29 +664,29 @@ def sample_dream() -> tuple[str, str]:
                             "commits": 5, "reviews": 3, "unreadable": 0, "most": False},
         "home": files | {"file": "home/listing.txt", "bytes": 214_016, "lines": 3120},
     }
-    d = {"id": ah.dream_id(to), "from": frm, "to": to, "stop": "it was idle after 42 s, so it was stopped",
-         "sources": {name: examples.get(name, {"off": "an example"}) for name, _, _ in ah.SNAPSHOT_SOURCES},
+    d = {"id": dreams.dream_id(to), "from": frm, "to": to, "stop": "it was idle after 42 s, so it was stopped",
+         "sources": {name: examples.get(name, {"off": "an example"}) for name, _, _ in SNAPSHOT_SOURCES},
          "dreamers": {"activity": {"outcome": "ok", "file": "activity.md"},
                       "summary": {"outcome": "ok", "file": "summary.md"}, "doubt": {"outcome": "nothing"}}}
-    return d["id"], ah.manifest("richard", d)
+    return d["id"], manifest("richard", d)
 
 
 def help_lanes() -> str:
-    """One dream as swimlanes: a column per step (bedtime's steps from ah.BEDTIME, after the start and before
+    """One dream as swimlanes: a column per step (bedtime's steps from BEDTIME, after the start and before
     the wake), a row per party. A step this page doesn't know yet is shown with its docstring's first line."""
-    steps = ["start", *(title for title, _ in ah.BEDTIME), "wake"]
+    steps = ["start", *(title for title, _ in BEDTIME), "wake"]
     known = {
         "start": {"Rookery": ("Dream now", "or the agent's schedule")},
         "stop safely": {"Agent": ("finishes its task", "never interrupted"),
                         "Rookery": ("waits until idle", "then stops it")},
-        "let traces settle": {"Rookery": ("waits", f"{ah.DREAM_SETTLE:g} s for wuji's tags")},
+        "let traces settle": {"Rookery": ("waits", f"{DREAM_SETTLE:g} s for wuji's tags")},
         "snapshot": {"Rookery": ("takes the snapshot", "static files, no logins")},
-        "dreamers": {"Dreamers": ("each one turned on", f"at most {ah.DREAMERS_PARALLEL} at once"),
+        "dreamers": {"Dreamers": ("each one turned on", f"at most {DREAMERS_PARALLEL} at once"),
                      "Rookery": ("checks each output", "text, size, no credentials")},
         "record the dream": {"Forgejo · /dreams": ("one commit", "copied to /dreams")},
         "wake": {"Agent": ("started again", "if it was running"), "Rookery": ("cleans up", "deletes the snapshot")},
     }
-    for title, fn in ah.BEDTIME:
+    for title, fn in BEDTIME:
         if title not in known:
             doc = (fn.__doc__ or "").strip().split("\n")[0]
             known[title] = {"Rookery": (title, doc)}
@@ -701,11 +722,11 @@ def help_window_svg() -> str:
 
 def help_sections(dv: dict) -> list[tuple[str, str, str]]:
     """The walkthrough, in the deck's order: (anchor, title, body)."""
-    team = tt(ah.FORGEJO_TEAM) if ah.team_configured() else "the agents' team"
-    org = escape(ah.FORGEJO_DREAMS_ORG)
+    team = tt(FORGEJO_TEAM) if team_configured() else "the agents' team"
+    org = escape(FORGEJO_DREAMS_ORG)
     dream_id, bedtime_md = sample_dream()
-    earlier = ah.dream_id(datetime(2026, 12, 30, 22, 40, 12, tzinfo=timezone.utc))
-    readme_rule = (re.search(r"\*\*(.+?)\*\*", ah.DREAMS_README) or [None, ""])[1]
+    earlier = dreams.dream_id(datetime(2026, 12, 30, 22, 40, 12, tzinfo=timezone.utc))
+    readme_rule = (re.search(r"\*\*(.+?)\*\*", DREAMS_README) or [None, ""])[1]
     s = []
 
     s.append(("picture", "The idea in one picture",
@@ -731,10 +752,10 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
                   "<b>Dream now</b>, <code>POST /agents/{name}/dream</code>, or the agent's schedule.", "the Rookery"),
         ("Bedtime", "The routine that puts the agent down safely, takes the snapshot, runs the Dreamers and records "
                     "the dream. One list of steps (<code>BEDTIME</code> in <code>app.py</code>): "
-                    + tts(t for t, _ in ah.BEDTIME) + ".", "the Rookery"),
+                    + tts(t for t, _ in BEDTIME) + ".", "the Rookery"),
         ("Snapshot", "Static files about the agent's window of time: its MLflow traces first, then Multica, Forgejo "
                      "and a listing of its home. No logins, no live handles. On a volume of its own, "
-                     f"{tt(ah.PREFIX + '-<name>-snapshot')}, that no agent mounts; deleted when the dream ends.",
+                     f"{tt(PREFIX + '-<name>-snapshot')}, that no agent mounts; deleted when the dream ends.",
          "the Rookery; read-only to Dreamers"),
         ("Dreamer", "A folder with a <code>compose.yaml</code>. Reads the snapshot, writes one text file. Code, a "
                     "classifier or a model: the process doesn't care.", "whoever wrote it; turned on per agent"),
@@ -753,11 +774,11 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
                  "and Delete (Stop is not).",
         "stop safely": "Waits until the agent has no task, then stops its container. It never interrupts a task: "
                        f"still busy after {deadline_text()}, the dream is skipped. See <a href=\"#bedtime\">Bedtime</a>.",
-        "let traces settle": f"Waits {ah.DREAM_SETTLE:g} s (<code>AGENTHOST_DREAM_SETTLE</code>): wuji tags each "
+        "let traces settle": f"Waits {DREAM_SETTLE:g} s (<code>AGENTHOST_DREAM_SETTLE</code>): wuji tags each "
                              "call's trace after the call ends, retrying for about 30 s.",
         "snapshot": "Reads the agent's window from MLflow, then Multica, Forgejo and its home folder, into static "
                     'files on the snapshot volume. See <a href="#snapshot">The snapshot</a>.',
-        "dreamers": f"Every Dreamer turned on for this agent runs on that snapshot, at most {ah.DREAMERS_PARALLEL} at "
+        "dreamers": f"Every Dreamer turned on for this agent runs on that snapshot, at most {DREAMERS_PARALLEL} at "
                     "once (<code>AGENTHOST_DREAMERS_PARALLEL</code>). Each may leave one file, which the Rookery "
                     'checks. See <a href="#gate">The Rookery is the gate</a>.',
         "record the dream": f"<code>bedtime.md</code> and every output that passed: one commit in "
@@ -766,7 +787,7 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
         "wake": "Always, whatever happened: the snapshot is deleted, and the agent is started again if it was running "
                 "before, unless you stopped it meanwhile.",
     }
-    steps = ["start", *(t for t, _ in ah.BEDTIME), "wake"]
+    steps = ["start", *(t for t, _ in BEDTIME), "wake"]
     s.append(("one-dream", "One dream, step by step",
               "<p>A dream, from the button to the file: who does what, in order.</p>" + help_lanes()
               + '<ol>' + "".join(
@@ -775,8 +796,8 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
               "say). Then nothing is recorded and the window stays where it was; the wake still runs. If the Rookery "
               "itself stops during a dream, that dream is recorded as failed when it starts again.</p>"))
 
-    tz = (f"Daily times here are in {tt(ah.DREAM_TZ_NAME)} (<code>AGENTHOST_DREAM_TZ</code>)."
-          + (f' <span class="err-text">{escape(ah.DREAM_TZ_ERROR)}</span>' if ah.DREAM_TZ_ERROR else ""))
+    tz = (f"Daily times here are in {tt(DREAM_TZ_NAME)} (<code>AGENTHOST_DREAM_TZ</code>)."
+          + (f' <span class="err-text">{escape(DREAM_TZ_ERROR)}</span>' if DREAM_TZ_ERROR else ""))
     s.append(("bedtime", "Bedtime",
               '<p class="big">Putting the agent down <em>without losing work</em>.</p>'
               "<p>Stopping the agent gives each dream a clean edge: nothing new happens to the agent while it's being "
@@ -786,34 +807,34 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
                    f"<b>{deadline_text()}</b> (<code>AGENTHOST_DREAM_DEADLINE_MIN</code>)? Skip this dream and record "
                    "why."),
                   ("Busy is what Multica says.", "A task on the agent's runtime that is "
-                   + " or ".join(tt(x) for x in ah.CLAIMED) + ", read as the agent's own Multica account, not what "
+                   + " or ".join(tt(x) for x in CLAIMED) + ", read as the agent's own Multica account, not what "
                    "the container says about itself. If Multica can't say, the agent counts as busy, never idle."),
                   ("No race at the edge.", "Once Multica says idle, the container is paused (frozen, so nothing in it "
-                   f"can claim a task), Multica is asked again {ah.DREAM_FREEZE:g} s later, and only then is it "
+                   f"can claim a task), Multica is asked again {DREAM_FREEZE:g} s later, and only then is it "
                    "stopped. A task found then thaws it, and bedtime waits on."),
                   ("Not an operator stop.", "An agent you stopped yourself still dreams (the snapshot doesn't need it "
                    "running) and stays stopped; one that was running is started again."),
                   ("One dream per agent at a time.", "A second request while one runs is refused."),
-                  ("Let traces settle.", f"wuji tags each MLflow trace after the call, so wait {ah.DREAM_SETTLE:g} s."),
+                  ("Let traces settle.", f"wuji tags each MLflow trace after the call, so wait {DREAM_SETTLE:g} s."),
               ]) + '</div><div class="card"><p class="k">The window</p>' + help_window_svg() + points([
                   ("<code>from</code>", "is the previous recorded dream's <code>to</code>. An agent's first dream "
-                   f"starts {ah.DREAM_FIRST_HOURS:g} h before it (<code>AGENTHOST_DREAM_FIRST_HOURS</code>)."),
+                   f"starts {DREAM_FIRST_HOURS:g} h before it (<code>AGENTHOST_DREAM_FIRST_HOURS</code>)."),
                   ("<code>to</code>", "is the moment the agent stopped (or bedtime began, if it wasn't running)."),
                   ("Only a recorded dream moves it.", "A skipped or failed dream leaves it, so the next one covers "
                    "the gap."),
               ]) + "</div></div>"
               '<div class="card wide"><p class="k">On a schedule</p>' + points([
-                  ("Every N hours", f"(1 to {ah.DREAM_EVERY_MAX_HOURS}), counted from when you save it, or "
+                  ("Every N hours", f"(1 to {DREAM_EVERY_MAX_HOURS}), counted from when you save it, or "
                    "<b>daily at</b> a time. " + tz),
                   ("The same dream as Dream now.", "The Rookery's own scheduler looks every "
-                   f"{ah.DREAM_SCHEDULE_POLL:g} s, so every rule above holds as it is."),
+                   f"{DREAM_SCHEDULE_POLL:g} s, so every rule above holds as it is."),
                   ("No catch-up storm.", "A due time that finds a dream running is skipped. After the Rookery was "
                    "down across several due times, it dreams once, not once for each."),
               ]) + "</div>"))
 
     rows = ['<tr><td><code>bedtime.md</code></td><td>The manifest: the agent, the dream, its window, and what each '
             "source returned (counts, errors, truncation).</td><td>–</td><td>always</td></tr>"]
-    for name, _, required in ah.SNAPSHOT_SOURCES:
+    for name, _, required in SNAPSHOT_SOURCES:
         path, what = SOURCE_TEXT.get(name, (f"{name}/", ""))
         rows.append(f"<tr><td>{tt(path)}</td><td>{what}</td><td>{escape(source_cap(name))}</td><td>"
                     + ("required: without it the dream fails" if required else
@@ -830,7 +851,7 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
                    "Forgejo token, its home folder read-only. A Dreamer can never see anything the agent couldn't."),
                   ("Filtered by the verified token.", "Traces are picked by <code>wuji.token</code>, the token wuji "
                    "checked, not by a label the container sends about itself. A model Dreamer's calls carry its own "
-                   f"token ({tt(ah.DREAMER_TOKEN_PREFIX + '<name>')}), so they are never in a snapshot."),
+                   f"token ({tt(DREAMER_TOKEN_PREFIX + '<name>')}), so they are never in a snapshot."),
                   ("Nothing live inside.", "Fields the Rookery chose, as JSON or text: no tokens, no URLs with keys, "
                    "no sockets. Every credential the Rookery holds for the agent is replaced by "
                    "<code>[REDACTED]</code>, then each source is scanned for them, exactly; one that still holds one "
@@ -840,13 +861,13 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
                   ("Short-lived.", "No agent container mounts it, and it is deleted when the dream ends."),
               ]) + "</div>"))
 
-    compose = (f"# {ah.DREAMERS_DIR}/activity/compose.yaml\n"
+    compose = (f"# {DREAMERS_DIR}/activity/compose.yaml\n"
                "x-dreamer:\n"
                "  title: Activity\n"
                "  about: Counts what happened in the window\n"
-               f"  timeout: {ah.duration_text(ah.DREAMER_TIMEOUT)}"
-               f"          # optional: {ah.duration_text(ah.DREAMER_TIMEOUT)} if not given, at most "
-               f"{ah.duration_text(ah.DREAMER_MAX_TIMEOUT)}\n"
+               f"  timeout: {duration_text(DREAMER_TIMEOUT)}"
+               f"          # optional: {duration_text(DREAMER_TIMEOUT)} if not given, at most "
+               f"{duration_text(DREAMER_MAX_TIMEOUT)}\n"
                "  model: false          # true: it may call a model, through wuji\n"
                "services:\n"
                "  dreamer:              # required: the one that gets /snapshot and /out\n"
@@ -861,20 +882,20 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
     s.append(("dreamer", "A Dreamer",
               '<p class="big">A folder with a <code>compose.yaml</code>. <em>One file in, one file out.</em></p>'
               f'<div class="cols"><pre class="code">{escape(compose)}</pre><div><table>'
-              "<tr><th>Input</th><td><code>/snapshot</code> read-only, plus " + tts(ah.DREAM_ENV) + "</td></tr>"
+              "<tr><th>Input</th><td><code>/snapshot</code> read-only, plus " + tts(DREAM_ENV) + "</td></tr>"
               "<tr><th>Output</th><td><code>/out/dream.md</code>: one text file, whatever it decides. No file is "
               '"nothing this time".</td></tr>'
               "<tr><th>Network</th><td>Private to its run: its services reach each other and nothing else. "
               "<code>model: true</code> adds wuji, for its <code>dreamer</code> service only, with a token of its "
               "own.</td></tr>"
               "<tr><th>Credentials</th><td>None. A model Dreamer's own wuji token is the only one ever given.</td></tr>"
-              "<tr><th>Time limit</th><td>" + escape(ah.duration_text(ah.DREAMER_TIMEOUT)) + " unless "
+              "<tr><th>Time limit</th><td>" + escape(duration_text(DREAMER_TIMEOUT)) + " unless "
               "<code>x-dreamer.timeout</code> says otherwise, at most "
-              + escape(ah.duration_text(ah.DREAMER_MAX_TIMEOUT)) + ".</td></tr></table></div></div>"
+              + escape(duration_text(DREAMER_MAX_TIMEOUT)) + ".</td></tr></table></div></div>"
               "<p><b>Adding one needs no change to the Rookery:</b></p><ol>"
-              f"<li>Put a folder in the dreamers folder ({tt(ah.DREAMERS_DIR)}, <code>AGENTHOST_DREAMERS_DIR</code>), "
+              f"<li>Put a folder in the dreamers folder ({tt(DREAMERS_DIR)}, <code>AGENTHOST_DREAMERS_DIR</code>), "
               "named like an agent (lowercase letters, digits and dashes), but not "
-              + " or ".join(tt(x) for x in ah.DREAMER_RESERVED) + ".</li>"
+              + " or ".join(tt(x) for x in DREAMER_RESERVED) + ".</li>"
               "<li>Give it a <code>compose.yaml</code> like the one above, and whatever its <code>build</code> needs. "
               "Northworld ships its defaults in <code>dreamers/</code>; others can live anywhere and be pointed at "
               "from <code>.env</code>.</li>"
@@ -890,27 +911,27 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
               '<div class="cols three"><div class="card lit"><p class="k">1 · Going in</p>' + points([
                   ("Never handed to Docker.", "The Rookery reads the compose file itself, and never runs "
                    "<code>docker compose</code>."),
-                  ("Allowed, per service:", tts(ah.SERVICE_KEYS) + "; a <code>build</code> may be a folder or "
-                   + tts(ah.BUILD_KEYS) + ", inside the Dreamer's folder."),
-                  ("At the top:", tts(ah.COMPOSE_KEYS) + ", with <code>x-dreamer</code> holding "
-                   + tts(ah.X_DREAMER_KEYS) + "."),
+                  ("Allowed, per service:", tts(SERVICE_KEYS) + "; a <code>build</code> may be a folder or "
+                   + tts(BUILD_KEYS) + ", inside the Dreamer's folder."),
+                  ("At the top:", tts(COMPOSE_KEYS) + ", with <code>x-dreamer</code> holding "
+                   + tts(X_DREAMER_KEYS) + "."),
                   ("Environment is literal.", "No <code>${VAR}</code>; names follow agent env's rules, so nothing "
-                   f"named like a credential ({tt(ah.SECRET_NAME.pattern)})."),
+                   f"named like a credential ({tt(SECRET_NAME.pattern)})."),
                   ("Anything else is refused, by name,", "and the UI shows the key: " + tts(REFUSED_EXAMPLES)
                    + "…, and at the top " + tts(REFUSED_TOP_EXAMPLES) + "."),
               ]) + '</div><div class="card"><p class="k">2 · Running</p>' + points([
                   ("One fixed template", "for every service: uid 1000, no capabilities, "
                    "<code>no-new-privileges</code>, a read-only root filesystem with a small <code>/tmp</code> in "
                    "memory."),
-                  ("Limits:", f"{ah.DREAMER_CPUS:g} CPU, {ah.DREAMER_MEMORY_MB} MB of memory and "
-                   f"{ah.DREAMER_PIDS_LIMIT} processes per container, and the Dreamer's time limit."),
+                  ("Limits:", f"{DREAMER_CPUS:g} CPU, {DREAMER_MEMORY_MB} MB of memory and "
+                   f"{DREAMER_PIDS_LIMIT} processes per container, and the Dreamer's time limit."),
                   ("A network of its own", "per run, internal: its services find each other by name and reach "
                    "nothing else. No host path is mounted."),
-                  ("All at once,", f"at most {ah.DREAMERS_PARALLEL}, on the same snapshot. None sees another's "
+                  ("All at once,", f"at most {DREAMERS_PARALLEL}, on the same snapshot. None sees another's "
                    "output."),
               ]) + '</div><div class="card lit"><p class="k">3 · Coming out</p>' + points([
                   ("Exactly one file,", "<code>/out/dream.md</code>, valid UTF-8 text, at most "
-                   f"<b>{ah.DREAMER_OUTPUT_MAX_KB} KB</b> (<code>AGENTHOST_DREAMER_OUTPUT_MAX_KB</code>)."),
+                   f"<b>{DREAMER_OUTPUT_MAX_KB} KB</b> (<code>AGENTHOST_DREAMER_OUTPUT_MAX_KB</code>)."),
                   ("No credential the Rookery issued appears in it,", "nor any Dreamer's wuji token. It issued them "
                    "all, so it checks for exact matches."),
                   ("Then, and only then,", "it is committed."),
@@ -918,7 +939,7 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
               "<p><b>Each Dreamer ends as one of these,</b> recorded in <code>bedtime.md</code> and on the agent's "
               "page:</p><table>" + "".join(
                   f'<tr><td><span class="s s-{OUTCOME_TEXT.get(o, ("waiting", ""))[0]}">{escape(o)}</span></td>'
-                  f"<td>{OUTCOME_TEXT.get(o, ('', ''))[1]}</td></tr>" for o in ah.DREAMER_OUTCOMES) + "</table>"
+                  f"<td>{OUTCOME_TEXT.get(o, ('', ''))[1]}</td></tr>" for o in DREAMER_OUTCOMES) + "</table>"
               "<p><b>The whole dream</b> shows on the agent's page as one of:</p><table>" + "".join(
                   f'<tr><td><span class="s s-{b}">{escape(st)}</span></td><td>{escape(DREAM_OUTCOME_TEXT.get(st, ""))}'
                   "</td></tr>" for st, b in DREAM_BADGES.items()) + "</table>"))
@@ -941,7 +962,7 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
                   ("Data, not instructions.", f"The README at the top says so: <i>{escape(readme_rule)}</i> A dream "
                    "reports what happened; it never tells the agent what to do."),
                   ("Kept in step.", "The copy is brought up to date when a dream is recorded, and on every start, "
-                   f"restart and Repair; at most {ah.DREAMS_MAX_MB} MB (<code>AGENTHOST_DREAMS_MAX_MB</code>)."),
+                   f"restart and Repair; at most {DREAMS_MAX_MB} MB (<code>AGENTHOST_DREAMS_MAX_MB</code>)."),
                   ("Nothing reads it yet.", "The agent isn't briefed to look. Using it is a later, separate step."),
               ]) + f'<pre class="term">{term}</pre>'
               '<p class="muted">The <code>bedtime.md</code> above is made by the same code as a real one; its '
@@ -952,7 +973,7 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
               + flow([("Dreamers", "write <code>/out</code> only", "no credentials; checked", False),
                       ("Rookery", "the only writer", "holds <code>FORGEJO_DREAMS_TOKEN</code>", True),
                       ("Forgejo · the record", f"<code>{org}/&lt;agent&gt;</code>", "its own org, no agents in it", False),
-                      ("Volume · a copy", tt(ah.PREFIX + "-<agent>-dreams"), "made by a one-shot container", False),
+                      ("Volume · a copy", tt(PREFIX + "-<agent>-dreams"), "made by a one-shot container", False),
                       ("Agent container", "<code>/dreams</code> (ro)", "reads only; <span class=\"err-text\">git push: "
                        "refused</span>", False)])
               + '<div class="scroll"><table><tr><th>Who</th><th>Dreams repository</th><th>/dreams</th>'
@@ -986,9 +1007,9 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
 
 @ui.get("/dreaming")
 async def how_dreaming_works(req: Request):
-    dv = await run_in_threadpool(ah.dreamers_view)
+    dv = await run_in_threadpool(dreamers_view)
     sections = help_sections(dv)
-    state = ("Dreams are <b>on</b> on this AgentHost." if ah.dream_configured() else
+    state = ("Dreams are <b>on</b> on this AgentHost." if dream_configured() else
              'Dreams are <b>off</b> on this AgentHost: they need <code>MLFLOW_URL</code> and the dreams repository '
              "(<code>FORGEJO_DREAMS_TOKEN</code>).")
     body = ('<div class="help"><p class="lede">The shape of the process: how a dream starts, what runs, who may touch '
@@ -1020,7 +1041,7 @@ async def save_schedule(req: Request, name: str):
     f = await form(req)
     kind = f.get("kind", "off")
     try:
-        body = ah.Schedule(**({"every_hours": f.get("hours")} if kind == "every" else
+        body = Schedule(**({"every_hours": f.get("hours")} if kind == "every" else
                               {"daily_at": f.get("at")} if kind == "daily" else {}))
         await run_in_threadpool(ah.set_schedule, name, body)
     except HTTPException as e:
@@ -1033,7 +1054,7 @@ async def save_schedule(req: Request, name: str):
 
 @ui.get("/agents/{name}/{action}")
 async def confirm(req: Request, name: str, action: str):
-    if action not in (*ACTIONS, "delete") or name not in ah.state:
+    if action not in (*ACTIONS, "delete") or name not in state:
         return page("Not found", "", req, "No such agent or action.", status=404)
     n = escape(name)
     if action == "repair":
@@ -1043,9 +1064,9 @@ async def confirm(req: Request, name: str, action: str):
                  "its SSH key is kept and registered once.</p>")
     elif action == "dream":
         extra = (f"<p>Bedtime waits until the agent has no task running (never interrupting one: if it is still "
-                 f"busy after {ah.DREAM_DEADLINE / 60:g} min, this dream is skipped), stops it, takes a snapshot of "
+                 f"busy after {DREAM_DEADLINE / 60:g} min, this dream is skipped), stops it, takes a snapshot of "
                  "its model calls since its last dream from MLflow, and records the dream as "
-                 f"<code>&lt;time&gt;/bedtime.md</code> in <code>{escape(ah.dreams_repo_name(name))}</code> and at "
+                 f"<code>&lt;time&gt;/bedtime.md</code> in <code>{escape(dreams_repo_name(name))}</code> and at "
                  "<code>/dreams</code>. Then it starts the agent again, unless you had stopped it. This takes a few "
                  "minutes.</p>")
     else:

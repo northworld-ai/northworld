@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tarfile
 import time
+import urllib.error
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from fakes import Container, H, TestClient, ah, files, on_disk, steps, wait_step
+import agenthost
 from agenthost import web
 
 
@@ -889,7 +891,7 @@ def test_entrypoint_starts_the_daemon_without_touching_forgejos_api(tmp_path):
                          "ssh-keyscan": "exit 1", "sleep": "exit 0"}.items():
         (stub / tool).write_text(f"#!/bin/sh\n{script}\n")
         (stub / tool).chmod(0o755)
-    entrypoint = Path(ah.__file__).parent / "images" / "entrypoint.sh"
+    entrypoint = Path(agenthost.__file__).parent / "images" / "entrypoint.sh"
     env = {"HOME": str(home), "PATH": f"{stub}:/usr/bin:/bin", "AGENTHOST_NAME": "richard",
            "FORGEJO_URL": "http://forgejo:3000", "FORGEJO_USER": "agenthost-richard", "FORGEJO_TOKEN": "fj-agent",
            "FORGEJO_SSH_PORT": "2222", "GIT_EMAIL": "agenthost-richard@noreply.forgejo",
@@ -938,7 +940,7 @@ def test_new_agent_gets_its_dreams_repo_and_a_copy(world):
     assert "fj-dreams-token" not in json.dumps(c.get("/agents/nw40", headers=H).json())
     # The agent's own token (scopes: all) is not the owner's: Forgejo answers 404, as for a repo that isn't there.
     agent = ah.state["nw40"]["forgejo"]["token"]
-    with pytest.raises(ah.urllib.error.HTTPError) as e:
+    with pytest.raises(urllib.error.HTTPError) as e:
         ah.forgejo("GET", "/repos/dreams/nw40", auth=f"token {agent}")
     assert e.value.code == 404
     # An agent can't set the token, or anything else of AgentHost's, through its env or secrets.

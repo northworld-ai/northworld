@@ -6,8 +6,10 @@ helpers the tests use to drive it. conftest.py builds the fixtures from these.
     FakeForgejo, FakeMultica and FakeMLflow are its subclasses; serve() runs one on a free port.
   * Wuji is not a fake: it is wuji itself (wuji.proxy.create_app) running in this process.
   * FakeDocker stands in for the agents' containers, FakeDreamerDocker for Docker during a Dreamer's run.
+  * ah is AgentHost's modules as one (AgentHost below): what a test reads or replaces there, it reads or replaces
+    in every module that holds it.
 
-No Docker daemon: agenthost.app connects to Docker as it is imported, so without one it is imported
+No Docker daemon: agenthost.app (agenthost.fleet) connects to Docker as it is imported, so without one it is imported
 with a stand-in client, and nothing here talks to Docker. (test_app.py needs a real daemon.)
 """
 import base64
@@ -44,18 +46,60 @@ except ImportError:  # a Rookery-only one (rookery/requirements.txt) has what it
 from wuji import tokens as wuji_tokens  # noqa: E402
 from wuji.proxy import create_app as wuji_app  # noqa: E402
 
-for k, v in dict(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
-                 AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
-                 AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024").items():
-    os.environ.setdefault(k, v)
+# Forced, not defaults: a shell that exports AGENTHOST_PREFIX=agenthost (say) must not make the tests act on the
+# real agents' containers and image (test_app.py removes the image), nor use their token or quotas.
+os.environ.update(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
+                  AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
+                  AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024")
 from fastapi.testclient import TestClient  # noqa: E402,F401 (the tests take it from here)
 
 try:
-    from agenthost import app as ah
+    from agenthost import app  # noqa: F401 (and with it every module of agenthost)
 except docker.errors.DockerException:  # no Docker daemon here: nothing below talks to it
     with mock.patch.object(docker, "from_env", lambda: mock.MagicMock()):
-        from agenthost import app as ah
+        from agenthost import app  # noqa: F401
 
+
+OUTSIDE = ("agenthost.web", "agenthost.harnesses")  # not split from app.py: only what they import is AgentHost's
+
+
+class AgentHost:
+    """`ah`: AgentHost's modules as one, the way the tests use it. AgentHost is a package of modules (config, state,
+    fleet, ..., app), and a module uses another's names by importing them, so each has its own reference to, say,
+    FORGEJO_URL or run(). A test that replaces one (monkeypatch.setattr(ah, "run", fake)) means it everywhere, so
+    setting a name here sets it in every agenthost module that holds it, and getting one reads it there.
+    Undoing (monkeypatch's undo) sets the old value back everywhere the same way."""
+    __slots__ = ()  # no instance __dict__: every name is the modules', and monkeypatch's undo sets it back there
+
+    @staticmethod
+    def modules() -> list:
+        return [m for k, m in sorted(sys.modules.items()) if k == "agenthost" or k.startswith("agenthost.")]
+
+    def _holders(self, name: str) -> list:
+        """The modules that hold `name` (a value, not a module), and that value: one value, wherever it is. The UI
+        (web.py) and the harness table's reader (harnesses.py) count only where they hold that same value: their
+        own helpers (web.py's dreamer_token, harnesses.py's load) aren't the service's. Two different values
+        anywhere else would be two things of one name; that fails."""
+        if name.startswith("__"):
+            raise AttributeError(name)
+        held = [(m, vars(m)[name]) for m in self.modules()
+                if name in vars(m) and not isinstance(vars(m)[name], type(sys))]
+        service = [(m, v) for m, v in held if m.__name__ not in OUTSIDE]
+        if not service:
+            raise AttributeError(f"no agenthost module has {name!r}")
+        if len({id(v) for _, v in service}) > 1:
+            raise AttributeError(f"{name!r} is a different thing in {', '.join(m.__name__ for m, _ in service)}")
+        return [(m, v) for m, v in held if v is service[0][1]]
+
+    def __getattr__(self, name):
+        return self._holders(name)[0][1]
+
+    def __setattr__(self, name, value):
+        for m, _ in self._holders(name):
+            setattr(m, name, value)
+
+
+ah = AgentHost()
 H = {"Authorization": "Bearer " + "t" * 32}
 
 
