@@ -24,6 +24,9 @@ class ConfigError(ValueError):
 ENDPOINT_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 CATALOG_KINDS = ("openai", "anthropic", "none")
 DEFAULT_SYNC_INTERVAL = 600.0
+# What an unset key looks like when a deployment must give the variable some value (Northworld
+# writes it for a model key that was not given). It means "not set", not a key.
+KEY_PLACEHOLDER = "not-set"
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,8 @@ def load(path: str | Path, env: dict[str, str] | None = None) -> Config:
             raise ConfigError(f"connection {name!r}: set exactly one of api_key, api_key_env")
         if "api_key_env" in c:
             value = env.get(c["api_key_env"]) or None
+            if value == KEY_PLACEHOLDER:
+                value = None
             source = f"${c['api_key_env']}"
         else:
             value = c["api_key"]

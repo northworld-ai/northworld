@@ -42,6 +42,11 @@ def load_cfg(**env):
     return dataclasses.replace(cfg, aliases=aliases)
 
 
+def load_plain(**env):
+    """The shipped connections with no aliases, as Northworld runs them."""
+    return dataclasses.replace(load_cfg(**env), aliases={})
+
+
 def catalogs(ollama=OLLAMA, anthropic=None):
     lists = {"ollama-cloud": ollama, "anthropic-placeholder": anthropic}
 
@@ -200,9 +205,82 @@ async def test_include_exclude_and_name_clashes(tmp_path):
     assert any("gpt-oss_20b" in w and "already" in w for w in plan.warnings)
 
 
-async def test_missing_key_on_empty_server_fails():
-    with pytest.raises(ReconcileError, match="OLLAMA_API_KEY"):
-        await run(FakeMlflow(), load_cfg(OLLAMA_API_KEY=""))
+OPENAI = ["gpt-5", "gpt-5-mini", "o3", "o4-mini", "codex-mini-latest", "gpt-4o", "gpt-4o-mini-tts",
+          "gpt-4o-transcribe", "gpt-4o-realtime-preview", "gpt-4o-audio-preview", "gpt-image-1",
+          "gpt-4o-search-preview", "gpt-3.5-turbo-instruct", "text-embedding-3-large", "omni-moderation-latest",
+          "whisper-1", "dall-e-3", "tts-1", "sora-2", "babbage-002"]
+OPENAI_KEPT = ["codex-mini-latest", "gpt-4o", "gpt-5", "gpt-5-mini", "o3", "o4-mini"]
+
+
+def with_openai(ollama=OLLAMA, openai=OPENAI):
+    base = catalogs(ollama)
+
+    async def fetch(conn):
+        return list(openai) if conn.name == "openai" else await base(conn)
+
+    return fetch
+
+
+@pytest.mark.parametrize("value", [None, "", "not-set"])
+async def test_connection_without_a_key_is_skipped(value, caplog):
+    """An unset key (or Northworld's `not-set`) leaves that provider off: no connection, no
+    endpoints, no error, and the others carry on."""
+    cfg = load_plain(**({} if value is None else {"OPENAI_API_KEY": value}), OLLAMA_API_KEY="")
+    assert cfg.connections["openai"].api_key is None
+    fake = FakeMlflow()
+    plan = await run(fake, cfg, with_openai())
+    assert plan.skipped == {"openai", "ollama-cloud"}
+    assert [w for w in plan.warnings if "skipping it" in w and "OPENAI_API_KEY" in w] != []
+    assert {s["secret_name"] for s in fake.secrets.values()} == {"anthropic-placeholder"}
+    assert fake.summary() == {} and len(plan.index) == 0, "no endpoints at all, and no error"
+
+
+async def test_only_the_provider_with_a_key_is_served():
+    fake = FakeMlflow()
+    plan = await run(fake, load_plain(OPENAI_API_KEY="sk-test", OLLAMA_API_KEY=""), with_openai())
+    assert plan.skipped == {"ollama-cloud"}
+    assert {e.connection for e in plan.index.entries} == {"openai"}
+    assert sorted(fake.summary()) == OPENAI_KEPT
+    openai = next(s for s in fake.secrets.values() if s["secret_name"] == "openai")
+    assert openai["provider"] == "openai" and openai["_value"] == {"api_key": "sk-test"}
+    assert plan.warnings == [w for w in plan.warnings if "ollama-cloud" in w], plan.warnings
+
+
+async def test_openai_include_keeps_chat_and_responses_models():
+    cfg = load_plain(OPENAI_API_KEY="sk-test")
+    fake = FakeMlflow()
+    await run(fake, cfg, with_openai())
+    assert sorted(m for m, c in fake.summary().values() if c == "openai") == OPENAI_KEPT
+
+
+async def test_openai_models_come_after_ollama_so_opencodes_default_is_unchanged():
+    """The Rookery builds OpenCode's model list from this route and makes the first its default."""
+    fake = FakeMlflow()
+    plan = await run(fake, load_plain(OPENAI_API_KEY="sk-test"), with_openai())
+    served = [e.name for e in plan.index.for_route(anthropic=False)]
+    assert set(served[: len(OLLAMA)]) == set(OLLAMA)
+    assert served.index("gpt-5") > max(served.index(m) for m in OLLAMA)
+    plan_no_openai = await run(FakeMlflow(), load_plain(), with_openai())
+    assert [e.name for e in plan_no_openai.index.for_route(anthropic=False)] == served[: len(OLLAMA)]
+
+
+async def test_a_stored_connection_keeps_serving_when_its_key_goes_away():
+    fake = FakeMlflow()
+    await run(fake, load_plain(OPENAI_API_KEY="sk-test"), with_openai())
+    plan = await run(fake, load_plain(OPENAI_API_KEY="not-set"), with_openai())
+    assert "openai" not in plan.skipped
+    assert any("OPENAI_API_KEY not set" in w and "keeping the key" in w for w in plan.warnings)
+    assert sorted(m for m, c in fake.summary().values() if c == "openai") == OPENAI_KEPT
+    openai = next(s for s in fake.secrets.values() if s["secret_name"] == "openai")
+    assert openai["_value"] == {"api_key": "sk-test"}
+
+
+async def test_an_alias_on_a_skipped_connection_is_left_out_not_fatal():
+    cfg = load_cfg(OLLAMA_API_KEY="")
+    aliases = {"fast": config_mod.Alias("fast", "gpt-oss:20b", "ollama-cloud")}
+    plan = await run(FakeMlflow(), dataclasses.replace(cfg, aliases=aliases))
+    assert any("alias fast" in w and "skipped" in w for w in plan.warnings)
+    assert "fast" not in {e.name for e in plan.index.entries}
 
 
 async def test_missing_key_keeps_stored_one():
@@ -273,10 +351,13 @@ def test_no_mlflow_url_exits_before_any_request(monkeypatch, caplog, command):
 
 def test_shipped_config_has_no_per_model_entries():
     cfg = load_cfg()
-    assert cfg.prune and set(cfg.connections) == {"ollama-cloud", "anthropic-placeholder"}
+    assert cfg.prune and set(cfg.connections) == {"ollama-cloud", "openai", "anthropic-placeholder"}
     anthropic = cfg.connections["anthropic-placeholder"]
     assert anthropic.catalog == "anthropic" and anthropic.catalog_key is None and anthropic.on_demand
     assert cfg.connections["ollama-cloud"].catalog == "openai"
+    openai = cfg.connections["openai"]
+    assert (openai.provider, openai.api_base, openai.api_key_source) == ("openai", "https://api.openai.com/v1", "$OPENAI_API_KEY")
+    assert openai.api_key is None and openai.catalog == "openai"
     assert load_cfg(CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-x").connections[
         "anthropic-placeholder"].catalog_key == "sk-ant-oat01-x"
 

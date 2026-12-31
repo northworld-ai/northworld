@@ -177,13 +177,18 @@ models. They need a wuji token, like every other route.
 
 ## Configuration
 
-`wuji.toml` holds the connections and optional aliases. Environment:
+`wuji.toml` holds the connections and optional aliases.
+
+A connection whose `api_key_env` variable is unset, empty or `not-set` is **skipped** when MLflow doesn't already have it: wuji logs one warning, creates no endpoints for it, and the other connections and startup carry on. A connection MLflow already has keeps its stored key and its endpoints, as before. So a provider is switched on by setting its key and off by never setting one; there is no other switch.
+
+Environment:
 
 | Variable | Default | |
 |---|---|---|
 | `WUJI_ADMIN_TOKEN` | — | Required. Secret the rookery uses to issue and revoke tokens. At least 32 characters: `openssl rand -hex 32`. |
 | `WUJI_TOKEN_FILE` | `tokens.json` | Issued tokens, hashed. `/data/tokens.json` in the container. |
-| `OLLAMA_API_KEY` | — | Written into the `ollama-cloud` connection. If unset, the key already stored in MLflow is kept (required on an empty server). |
+| `OLLAMA_API_KEY` | — | Written into the `ollama-cloud` connection. If unset (or `not-set`), the key already stored in MLflow is kept; with none stored the connection is skipped (see below). |
+| `OPENAI_API_KEY` | — | Written into the `openai` connection, the same way. Its models are served on `/gateway/openai/v1/…`, including `/responses`, which is what Codex speaks. The key stays in MLflow; an agent never holds it. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | — | Optional. Only used to list Anthropic's models (see "Models"). Never written to MLflow. |
 | `WUJI_SYNC_INTERVAL` | `[mlflow].sync_interval` (600) | Seconds between catalog syncs; `0` syncs only at startup and on unknown models. |
 | `WUJI_MLFLOW_URL` | `[mlflow].url` | Required (or `[mlflow].url`): the MLflow server, e.g. `http://mlflow:5000` or `https://mlflow.example.com`. No default; without one `wuji` exits with an error before it makes any request. In the Northworld stack its compose sets `http://mlflow:5000`. |
@@ -203,7 +208,7 @@ wuji serve                 # apply, then serve and keep syncing (default; what t
 docker compose up -d --build
 ```
 
-`.env` needs `WUJI_MLFLOW_URL`, `WUJI_ADMIN_TOKEN` and `OLLAMA_API_KEY` (copy `.env.example`). `compose.yml` publishes no ports:
+`.env` needs `WUJI_MLFLOW_URL` and `WUJI_ADMIN_TOKEN`, and at least one provider key such as `OLLAMA_API_KEY` or `OPENAI_API_KEY` (copy `.env.example`). `compose.yml` publishes no ports:
 `wuji` is reached by container name on two networks — `agents` (`WUJI_AGENT_NETWORK`,
 default `agenthost`) for agent model calls, and `control` (`WUJI_CONTROL_NETWORK`,
 default `agenthost-control`) for the rookery's token API. Both are external: start the

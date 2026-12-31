@@ -92,6 +92,8 @@ class Plan:
     secret_ids: dict[str, str] = field(default_factory=dict)
     # connection -> its catalog, or None when it could not be read this round
     catalogs: dict[str, list[str] | None] = field(default_factory=dict)
+    # connections left out this round: no key set, and none stored in MLflow to fall back on
+    skipped: set[str] = field(default_factory=set)
 
     def do(self, msg: str) -> None:
         log.info(msg)
@@ -126,10 +128,14 @@ async def _connections(api: MlflowApi, cfg: Config, plan: Plan, dry_run: bool, r
         existing = secrets.get(conn.name)
         if existing is None:
             if conn.api_key is None:
-                raise ReconcileError(
-                    f"connection {conn.name!r} does not exist in MLflow and its key "
-                    f"({conn.api_key_source}) is not set"
+                # Not an error: a provider you have no key for is simply off. It creates no
+                # endpoints, and the other connections carry on.
+                plan.skipped.add(conn.name)
+                plan.warn(
+                    f"connection {conn.name}: {conn.api_key_source} is not set and MLflow has no "
+                    "such connection; skipping it (its models are not served)"
                 )
+                continue
             plan.do(f"create connection {conn.name} ({conn.provider})")
             if not dry_run:
                 existing = await api.create_secret(
@@ -168,6 +174,8 @@ async def _connections(api: MlflowApi, cfg: Config, plan: Plan, dry_run: bool, r
 
 async def _catalogs(cfg: Config, plan: Plan, fetch_catalog) -> None:
     for conn in cfg.connections.values():
+        if conn.name in plan.skipped:
+            continue
         models = await fetch_catalog(conn)
         plan.catalogs[conn.name] = models
         if models is None and catalog_mod.available(conn):
@@ -183,6 +191,10 @@ def _wants(cfg: Config, plan: Plan) -> tuple[dict[str, _Want], set[str]]:
         conn = alias.connection or next(
             (n for n, models in plan.catalogs.items() if models and alias.model in models), None
         )
+        if conn in plan.skipped:
+            plan.warn(f"alias {alias.name}: connection {conn} is skipped (no key); not served")
+            keep.add(alias.name)
+            continue
         if conn is None:
             plan.warn(
                 f"alias {alias.name}: no connection lists model {alias.model!r}; "

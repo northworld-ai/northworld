@@ -22,7 +22,9 @@ sync_interval = 600
 
 # Connections ("secrets" in the MLflow API). One per provider, set up once.
 #   api_key_env   environment variable holding the key (never put keys here);
-#                 `api_key` is a literal, only meant for placeholders
+#                 `api_key` is a literal, only meant for placeholders. A connection whose
+#                 variable is unset (or `not-set`) and that MLflow doesn't already have is
+#                 skipped with one warning: it serves no models, and the rest carry on.
 #   catalog       how to list the models: "openai" (GET {api_base}/models, the default),
 #                 "anthropic" (the default for provider = "anthropic") or "none"
 #   include / exclude   optional regexes on model names, e.g. include = "^(glm|kimi)"
@@ -31,6 +33,17 @@ sync_interval = 600
 provider = "ollama"
 api_base = "https://ollama.com/v1"
 api_key_env = "OLLAMA_API_KEY"
+
+# OpenAI, with an API key: it lives in MLflow, behind wuji, so an agent never holds it.
+# Codex speaks the Responses API, which MLflow passes through on /gateway/openai/v1/responses
+# with this key. The include/exclude keep chat and Responses models and leave out what
+# those routes can't serve (embeddings, images, audio, speech, moderation, search).
+[connections.openai]
+provider = "openai"
+api_base = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+include = "^(gpt-|o[0-9]|codex)"
+exclude = "(image|audio|realtime|transcribe|tts|search|embedding|moderation|instruct)"
 
 # The Claude endpoints need a connection behind them, but its key is never used:
 # Claude Code sends its own subscription login, and wuji adds the dummy x-api-key
