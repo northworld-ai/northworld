@@ -34,6 +34,7 @@ The three rules, and what enforces each:
   | wuji admin token | Rookery and wuji |
   | Forgejo admin token (`write:admin`, `read:user`) | Rookery |
   | Forgejo team token (`write:organization`, `read:user`) | Rookery, to add agents to the team |
+  | Forgejo dreams token (`rookery-dreams`'s: `write:organization`, `write:repository`, `read:user`) | Rookery, to write each agent's dreams repository; never an agent container |
   | Rookery's Multica token | Rookery (it also creates the Multica agents and the runtime accounts) and agents-init (never an agent container) |
   | Each agent's Multica token (`runtime-<name>`, workspace-bound, expiring) | its own agent's daemon, in its home volume; the Rookery, which mints it and revokes it on delete |
   | Your browser's Multica token | multica-init, which mints it, and the front door |

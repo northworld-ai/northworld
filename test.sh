@@ -92,6 +92,13 @@ assert sorted(svc["agents-init"]["environment"]) == ["NW_AGENTS", "NW_GIT_URL", 
 team = sorted(n for n in svc if "forgejo-team" in shares(n))
 assert team == ["forgejo-init", "rookery"], team
 assert [v.get("read_only") for v in svc["rookery"]["volumes"] if (v.get("volume") or {}).get("subpath") == "forgejo-team"] == [True]
+# The dreams token (the dreams user's, never the admin's) is forgejo-init's, which mints it, and the
+# Rookery's, read-only; no other service and no agent sees it. Both name the same organisation.
+dreams = sorted(n for n in svc if "forgejo-dreams" in shares(n))
+assert dreams == ["forgejo-init", "rookery"], dreams
+assert [v.get("read_only") for v in svc["rookery"]["volumes"] if (v.get("volume") or {}).get("subpath") == "forgejo-dreams"] == [True]
+assert env["FORGEJO_DREAMS_ORG"] == svc["forgejo-init"]["environment"]["NW_DREAMS_ORG"] == "dreams", env
+assert "FORGEJO_DREAMS_TOKEN" not in env, "the token comes from the secrets volume, not compose"
 # Model credentials. The provider table says who holds each one; these checks read the
 # table, so a new provider needs no new line here. No service is given a secret by name
 # in compose.yaml except through setup, the only service with .env; setup writes it to
@@ -421,11 +428,13 @@ echo "ok: multica-init creates the workspace as NW, follows NORTHWORLD_ISSUE_PRE
 # itself needs the repository's host): each one missing from the organisation is migrated
 # once, as a private copy (not a mirror); one that fails is reported, and the
 # rest of setup carries on.
-mkdir -p "$tmp/fi/run/forgejo" "$tmp/fi/run/forgejo-token" "$tmp/fi/run/forgejo-team" "$tmp/fi/bin"
+mkdir -p "$tmp/fi/run/forgejo" "$tmp/fi/run/forgejo-token" "$tmp/fi/run/forgejo-team" "$tmp/fi/run/forgejo-dreams" \
+  "$tmp/fi/bin"
 echo "NW_ADMIN_PASSWORD='correct-horse'" > "$tmp/fi/run/forgejo/admin.env"
 echo "FORGEJO_ADMIN_TOKEN='$(printf '%040d' 1)'" > "$tmp/fi/run/forgejo-token/forgejo.env"
 echo "FORGEJO_TEAM_TOKEN='$(printf '%040d' 2)'" > "$tmp/fi/run/forgejo-team/forgejo.env"
-printf '#!/bin/sh\necho "ID Username"; echo "1 owner"\n' > "$tmp/fi/bin/forgejo"
+echo "FORGEJO_DREAMS_TOKEN='$(printf '%040d' 3)'" > "$tmp/fi/run/forgejo-dreams/forgejo.env"
+printf '#!/bin/sh\necho "ID Username"; echo "1 owner"; echo "2 rookery-dreams"\n' > "$tmp/fi/bin/forgejo"
 chmod +x "$tmp/fi/bin/forgejo"
 cat > "$tmp/fi/forgejo.py" <<'EOF'
 import json, sys
@@ -440,7 +449,10 @@ class H(BaseHTTPRequestHandler):
         p = self.path.removeprefix("/api/v1")
         if p == "/migrations":
             return self.reply(200, migrations)
-        if p in ("/version", "/user", "/orgs/northworld"):
+        if p == "/user":  # whose token it is: the dreams token is the dreams user's
+            dreams = self.headers.get("Authorization", "").endswith("3")
+            return self.reply(200, {"login": "rookery-dreams" if dreams else "owner"})
+        if p in ("/version", "/orgs/northworld", "/orgs/dreams"):
             return self.reply(200, {})
         if p == "/orgs/northworld/teams":
             return self.reply(200, [{"name": "agents"}])
@@ -1200,7 +1212,7 @@ fi
 # in its README, and a main that takes only pull requests you approve.
 if command -v forgejo >/dev/null; then
   f=$tmp/fj
-  mkdir -p "$f/custom/conf" "$f/run/forgejo" "$f/run/forgejo-token" "$f/run/forgejo-team"
+  mkdir -p "$f/custom/conf" "$f/run/forgejo" "$f/run/forgejo-token" "$f/run/forgejo-team" "$f/run/forgejo-dreams"
   cat > "$f/custom/conf/app.ini" <<EOF
 WORK_PATH = $f
 [server]
@@ -1227,6 +1239,7 @@ EOF
   grep -q "created northworld/starter" "$f/init.log"
   init
   if grep -q created "$f/init.log"; then cat "$f/init.log"; echo "FAIL: forgejo-init created something again"; exit 1; fi
+  if grep -q issued "$f/init.log"; then cat "$f/init.log"; echo "FAIL: forgejo-init issued a token again"; exit 1; fi
   python3 - <<'EOF'
 import base64, json, urllib.request
 def get(path):
@@ -1239,6 +1252,43 @@ assert "reveiw" in get("/raw/README.md"), get("/raw/README.md")
 assert (rule["rule_name"], rule["enable_push"], rule["merge_whitelist_usernames"], rule["required_approvals"]) == ("main", False, ["owner"], 1), rule
 EOF
   echo "ok: against a real Forgejo, forgejo-init creates the starter repository: private, a typo in its README, main protected"
+  F=$f python3 - <<'EOF'
+import base64, json, os, re, urllib.error, urllib.request
+api = "http://127.0.0.1:18480/api/v1"
+you = "Basic " + base64.b64encode(b"owner:correct-horse").decode()
+def call(method, path, auth, body=None):
+    req = urllib.request.Request(api + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": auth, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, None
+token = re.fullmatch(r"FORGEJO_DREAMS_TOKEN='([0-9a-f]{40})'\n",
+                     open(os.environ["F"] + "/run/forgejo-dreams/forgejo.env").read()).group(1)
+dreams = "token " + token
+# The dreams user: not an admin, and the token is its own.
+code, me = call("GET", "/user", dreams)
+assert code == 200 and me["login"] == "rookery-dreams" and not me["is_admin"], me
+# Its organisation: private, its Owners team only, with that user alone in it.
+code, org = call("GET", "/orgs/dreams", you)
+assert code == 200 and org["visibility"] == "private", org
+code, teams = call("GET", "/orgs/dreams/teams", you)
+assert [t["name"] for t in teams] == ["Owners"], teams
+assert [m["login"] for m in call("GET", f"/teams/{teams[0]['id']}/members", you)[1]] == ["rookery-dreams"]
+# What the Rookery does with the token: a private repository in the organisation, a file in it, archiving it.
+code, repo = call("POST", "/orgs/dreams/repos", dreams, {"name": "it-check", "private": True})
+assert code == 201 and repo["private"], (code, repo)
+code, _ = call("POST", "/repos/dreams/it-check/contents/README.md", dreams,
+               {"content": base64.b64encode(b"hi").decode(), "message": "README"})
+assert code == 201, code
+assert call("PATCH", "/repos/dreams/it-check", dreams, {"archived": True})[0] == 200
+# And no more: no admin API, nothing in your organisation.
+assert call("GET", "/admin/users", dreams)[0] == 403
+assert call("GET", "/repos/northworld/starter", dreams)[0] == 404
+assert call("POST", "/orgs/northworld/repos", dreams, {"name": "x"})[0] in (403, 404)
+EOF
+  echo "ok: against a real Forgejo, forgejo-init makes the dreams user, its private organisation with no other team or member, and a token that writes there and nowhere else"
   # NW_TEST_GITHUB=1: import a real public repository, from GitHub (needs the internet).
   if [ "${NW_TEST_GITHUB:-0}" = 1 ]; then
     NW_REPOS=https://github.com/northworld-ai/wuji.git init

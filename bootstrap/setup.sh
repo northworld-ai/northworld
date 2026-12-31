@@ -184,9 +184,9 @@ init() {
   # agents-init adds the starting agents through the Rookery's API.
   kv AGENTHOST_TOKEN "$(val agenthost_token)" | share agents-init rookery.env
   # Written later by forgejo-init (uid 1000) and multica-init.
-  mkdir -p "$S/forgejo-token" "$S/forgejo-team" "$S/multica-token" "$S/multica-browser"
-  chown 1000:1000 "$S/forgejo-token" "$S/forgejo-team" || [ "$(id -u)" != 0 ]
-  chmod 0755 "$S/forgejo-token" "$S/forgejo-team" "$S/multica-token" "$S/multica-browser"
+  mkdir -p "$S/forgejo-token" "$S/forgejo-team" "$S/forgejo-dreams" "$S/multica-token" "$S/multica-browser"
+  chown 1000:1000 "$S/forgejo-token" "$S/forgejo-team" "$S/forgejo-dreams" || [ "$(id -u)" != 0 ]
+  chmod 0755 "$S/forgejo-token" "$S/forgejo-team" "$S/forgejo-dreams" "$S/multica-token" "$S/multica-browser"
   echo "setup: secrets ready. Addresses and your login: docker compose run --rm setup show"
 }
 
