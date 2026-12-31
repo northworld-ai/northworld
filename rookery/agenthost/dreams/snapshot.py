@@ -4,7 +4,6 @@ import json
 import re
 import tarfile
 import tempfile
-import urllib.error
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,15 +11,16 @@ from pathlib import Path
 from docker.errors import NotFound
 
 from agenthost.board import listed, multica, multica_configured, multica_name
+from agenthost.client import answers
 from agenthost.config import (
     DREAM_FORGEJO_MAX_MB, DREAM_FORGEJO_PULLS, DREAM_LISTING_MAX_LINES, DREAM_LISTING_MAX_MB, DREAM_MULTICA_ISSUES,
     DREAM_MULTICA_MAX_MB, DREAM_MULTICA_SCAN, DREAM_TRACES_MAX_MB, FORGEJO_URL, LABEL, PREFIX,
 )
 from agenthost.dreams import utc
 from agenthost.fleet import build, container, dk, svname, vname, volume_job
-from agenthost.forge import forgejo, forgejo_error
+from agenthost.forge import forgejo, forgejo_pages
 from agenthost.gateway import mlflow_api, mlflow_experiments, mlflow_trace_ids
-from agenthost.state import credentials, state
+from agenthost.state import credentials, scrub, state
 
 
 # --- The snapshot: static files, made by AgentHost, on a volume of its own ------
@@ -82,10 +82,8 @@ def snapshot_mlflow(n: str, d: dict, root: Path) -> dict:
                        {"trace_id": tid, "error": "MLflow returned no trace for this id"})
                 if isinstance(tag := (row.get("tags") or {}).get("multica.issue"), str) and ISSUE_REF.match(tag):
                     issues.add(tag)
-                line = json.dumps(row, ensure_ascii=False)
-                for v in secrets:
-                    redacted += line.count(v)
-                    line = line.replace(v, "[REDACTED]")
+                line, count = scrub(json.dumps(row, ensure_ascii=False), secrets)
+                redacted += count
                 if size + len(line.encode()) + 1 > cap:
                     truncated = True
                     break
@@ -106,16 +104,6 @@ def snapshot_mlflow(n: str, d: dict, root: Path) -> dict:
 # AgentHost holds for the agent replaced by [REDACTED], and at most its cap.
 ISSUE_REF = re.compile(r"^(?:[A-Za-z][A-Za-z0-9]{0,15}-\d{1,9}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$")
 FILE_PART = re.compile(r"[^A-Za-z0-9._-]")
-
-
-def scrub(text: str, secrets: list[str]) -> tuple[str, int]:
-    """`text` with each of `secrets` replaced by [REDACTED] wherever it appears, and how many were."""
-    count = 0
-    for v in secrets:
-        if v in text:
-            count += text.count(v)
-            text = text.replace(v, "[REDACTED]")
-    return text, count
 
 
 def file_part(s) -> str:
@@ -176,7 +164,7 @@ def snapshot_multica(n: str, d: dict, root: Path) -> dict:
         raise ValueError(f"multica: AgentHost has no token of runtime-{n}, the agent's own Multica account")
 
     def get(path: str, headers: dict | None = None):
-        return multica("GET", path, token=token, headers=headers)
+        return multica("GET", path, token=token, workspace=True, headers=headers)
 
     frm, to, q = d["from"], d["to"], urllib.parse.quote
     agents = listed(get("/api/agents"), "agents")
@@ -262,17 +250,6 @@ def snapshot_multica(n: str, d: dict, root: Path) -> dict:
                       no_agent=None if me else multica_name(n), most=len(keys) > DREAM_MULTICA_ISSUES)
 
 
-def forgejo_pages(get, path: str, most: int) -> list:
-    """Every item of Forgejo's paged list at `path`, at most `most`."""
-    out = []
-    for page in range(1, 101):
-        batch = get(f"{path}{'&' if '?' in path else '?'}limit=50&page={page}") or []
-        out += batch
-        if len(batch) < 50 or len(out) >= most:
-            break
-    return out[:most]
-
-
 def forgejo_user(u) -> str | None:
     return (u or {}).get("login") if isinstance(u, dict) else None
 
@@ -288,12 +265,8 @@ def snapshot_forgejo(n: str, d: dict, root: Path) -> dict:
         raise ValueError("forgejo: AgentHost has no Forgejo token of the agent")
 
     def get(path: str):  # read calls only, as the agent
-        try:
+        with answers("forgejo", FORGEJO_URL):
             return forgejo("GET", path, auth=f"token {fj['token']}")
-        except urllib.error.HTTPError as e:
-            raise ValueError(forgejo_error(e)) from None
-        except OSError as e:
-            raise ValueError(f"forgejo: cannot reach {FORGEJO_URL}: {getattr(e, 'reason', e)}") from None
 
     frm, to, q = d["from"], d["to"], urllib.parse.quote
     hits = forgejo_pages(get, f"/repos/issues/search?type=pulls&state=all&created=true&since={q(utc(frm))}",

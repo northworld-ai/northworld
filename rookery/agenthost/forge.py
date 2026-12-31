@@ -14,6 +14,7 @@ import urllib.request
 
 from docker.errors import DockerException
 
+from agenthost.client import answers, http_error
 from agenthost.config import (
     CAP_DROP, DREAMS_MAX_MB, FORGEJO_ADMIN_TOKEN, FORGEJO_DREAMS_ORG, FORGEJO_DREAMS_TOKEN, FORGEJO_TEAM,
     FORGEJO_TEAM_TOKEN, FORGEJO_URL, LABEL, PREFIX,
@@ -24,6 +25,8 @@ from agenthost.state import audit, log, redact, state
 
 # --- Forgejo -----------------------------------------------------------------
 def forgejo(method: str, path: str, body=None, auth: str | None = None):
+    """One call to Forgejo's API, as the admin unless `auth` says who. Errors are urllib's own, as its callers
+    tell them apart (e.code, a 404 is often fine) and some keep urllib's texts; answers() makes them ApiError."""
     req = urllib.request.Request(
         f"{FORGEJO_URL}/api/v1{path}", method=method,
         data=None if body is None else json.dumps(body).encode(),
@@ -33,7 +36,19 @@ def forgejo(method: str, path: str, body=None, auth: str | None = None):
 
 
 def forgejo_error(e: urllib.error.HTTPError) -> str:
-    return f"forgejo: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}"
+    return str(http_error("forgejo", e))
+
+
+def forgejo_pages(get, path: str, most: int | None = None, pages: int = 100, short_ends: bool = True) -> list:
+    """Every item of Forgejo's paged list at `path`, read with `get`, 50 a page from page 1: at most `pages`
+    pages and `most` items, until a page is empty or (`short_ends`) has fewer than 50."""
+    out = []
+    for page in range(1, pages + 1):
+        batch = get(f"{path}{'&' if '?' in path else '?'}limit=50&page={page}") or []
+        out += batch
+        if not batch or (short_ends and len(batch) < 50) or (most is not None and len(out) >= most):
+            break
+    return out[:most]
 
 
 def basic_auth(user: str, password: str) -> str:
@@ -137,13 +152,8 @@ def forgejo_message(e: urllib.error.HTTPError) -> str:
 
 def forgejo_keys(user: str) -> list[dict]:
     """Every public key on Forgejo user `user`, page by page."""
-    keys = []
-    for page in range(1, 21):
-        batch = forgejo("GET", f"/users/{urllib.parse.quote(user)}/keys?limit=50&page={page}") or []
-        if not batch:
-            break
-        keys += batch
-    return keys
+    return forgejo_pages(lambda p: forgejo("GET", p), f"/users/{urllib.parse.quote(user)}/keys", pages=20,
+                         short_ends=False)
 
 
 def ssh_key(n: str):
@@ -196,7 +206,7 @@ def forgejo_retire(n: str, a: dict):
     user = a["forgejo"]["user"]
     if not (FORGEJO_URL and FORGEJO_ADMIN_TOKEN):
         raise ValueError(f"forgejo: FORGEJO_URL and FORGEJO_ADMIN_TOKEN are not set, so {user} can't be locked")
-    try:
+    with answers("forgejo", FORGEJO_URL):
         try:
             forgejo("GET", f"/users/{user}")
         except urllib.error.HTTPError as e:
@@ -205,10 +215,6 @@ def forgejo_retire(n: str, a: dict):
             raise
         forgejo_wipe(user, forgejo_login(user))
         forgejo("PATCH", f"/admin/users/{user}", {"prohibit_login": True, "login_name": user, "source_id": 0})
-    except urllib.error.HTTPError as e:
-        raise ValueError(forgejo_error(e)) from None
-    except OSError as e:
-        raise ValueError(f"forgejo: cannot reach {FORGEJO_URL}: {getattr(e, 'reason', e)}") from None
 
 
 def team_configured() -> bool:
@@ -347,7 +353,7 @@ def dreams_retire(n: str):
     """On delete: archive the agent's dreams repository (kept, read-only, for its history). Raises when it
     can't; one that is already gone or archived is fine."""
     path = f"/repos/{urllib.parse.quote(FORGEJO_DREAMS_ORG)}/{n}"
-    try:
+    with answers("forgejo", FORGEJO_URL):
         try:
             repo = dreams("GET", path)
         except urllib.error.HTTPError as e:
@@ -357,7 +363,3 @@ def dreams_retire(n: str):
         if not repo.get("archived"):
             dreams("PATCH", path, {"archived": True})
             audit("dreams-archive", n)
-    except urllib.error.HTTPError as e:
-        raise ValueError(forgejo_error(e)) from None
-    except OSError as e:
-        raise ValueError(f"forgejo: cannot reach {FORGEJO_URL}: {getattr(e, 'reason', e)}") from None

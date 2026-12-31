@@ -4,7 +4,6 @@ agent's view, the heartbeat), and the browser UI at /ui (web.py). The guarantees
 enforces it, are in the package's docstring (agenthost/__init__.py)."""
 import hmac
 import json
-import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -18,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agenthost.board import multica_configured, multica_name
 from agenthost.config import (
     DREAMERS_DIR, DREAM_DEADLINE, DREAM_SCHEDULE_POLL, DREAM_TZ_ERROR, DREAM_TZ_NAME, FORGEJO_DREAMS_ORG,
-    FORGEJO_TEAM, HARNESSES, HEARTBEAT_STACK, IMAGE, LABEL, MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, MLFLOW_URL,
+    FORGEJO_TEAM, HARNESSES, IMAGE, LABEL, MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, MLFLOW_URL,
     MULTICA_SERVER_URL, MULTICA_TOKEN, MULTICA_WORKSPACE, NETWORK, PROVIDERS, PROVIDERS_ON, TOKEN, TOTAL_CPUS,
     TOTAL_MEMORY_MB,
 )
@@ -26,7 +25,9 @@ from agenthost.dreams import dream_configured, is_dreaming, now, utc
 from agenthost.dreams.bedtime import dreams_interrupted, start_dream
 from agenthost.dreams.dreamers import MAX_DREAMERS, dreamers_of, dreamers_view, load_dreamers
 from agenthost.dreams.schedules import Schedule, next_dream_at, schedule_view, scheduler
-from agenthost.fleet import build, check_capacity, container, dk, dvname, limits_source, svname, usage, vname
+from agenthost.fleet import (
+    build, check_capacity, container, dk, dvname, limits_source, my_stack, svname, usage, vname,
+)
 from agenthost.forge import dreams_configured, dreams_repo_name, dreams_retire, team_configured
 from agenthost.gateway import dreamer_token, wuji_configured
 from agenthost.setup import boot_agents, provision, setup_view
@@ -79,12 +80,7 @@ def hb_services() -> list[dict]:
     One-shot containers (restart policy "no": setup, the *-init jobs) are skipped, and so is
     anything outside the stack. Empty when not running under compose."""
     try:
-        stack = HEARTBEAT_STACK or None
-        if not stack:
-            me = socket.gethostname()  # Docker's default: the short container ID
-            stack = next((c.labels.get("com.docker.compose.project") for c in dk.containers.list()
-                          if c.id.startswith(me) or c.name == me), None)
-        if not stack:
+        if not (stack := my_stack()):
             return []
         out = []
         for c in dk.containers.list(all=True, filters={"label": f"com.docker.compose.project={stack}"}):

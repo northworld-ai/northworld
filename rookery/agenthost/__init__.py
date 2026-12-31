@@ -132,6 +132,7 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
 The modules, each named after the part it plays:
   * config: everything read from .env;
   * state: the agents' record (agents.json), the Spec a caller sends, redaction and the audit log;
+  * client: one JSON call to a service's HTTP API, and ApiError, the error it raises;
   * fleet: Docker (the names, the agent image, run(), the one-shot containers, the limits);
   * forge: Forgejo (each agent's user, SSH key, team and dreams repository);
   * board: Multica (sign-in, each agent's runtime account and Multica agent, its claimed tasks);

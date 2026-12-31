@@ -1,43 +1,35 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Multica: AgentHost's sign-in, each agent's runtime account, its Multica agent, and the tasks its daemon has
 claimed."""
-import json
 import re
-import socket
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
+from functools import partial
 
 from docker.errors import NotFound
 
+from agenthost.client import gone_is_fine, json_call
 from agenthost.config import (
-    HARNESSES, HEARTBEAT_STACK, MULTICA_API_CONTAINER, MULTICA_API_URL, MULTICA_CODE_WAIT, MULTICA_PAT_DAYS,
+    HARNESSES, MULTICA_API_CONTAINER, MULTICA_API_URL, MULTICA_CODE_WAIT, MULTICA_PAT_DAYS,
     MULTICA_SERVER_URL, MULTICA_TOKEN, MULTICA_WORKSPACE, PREFIX,
 )
-from agenthost.fleet import dk
+from agenthost.fleet import dk, my_stack
 from agenthost.state import audit, state
 
 
 # --- Multica ------------------------------------------------------------------
-def multica_req(method: str, path: str, body=None, token=None):
-    """One call to Multica's API, with whoever's token. Errors become ValueError("multica: ...")."""
-    req = urllib.request.Request(
-        f"{MULTICA_API_URL}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
-        headers={"Accept": "application/json", "Content-Type": "application/json",
-                 **({"Authorization": f"Bearer {token}"} if token else {})})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read() or b"null")
-    except urllib.error.HTTPError as e:
-        raise ValueError(f"multica: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}") from None
-    except (urllib.error.URLError, OSError) as e:
-        raise ValueError(f"multica: cannot reach {MULTICA_API_URL}: {getattr(e, 'reason', e)}") from None
+def multica(method: str, path: str, body=None, *, token: str | None = None, workspace: bool = False,
+            headers: dict | None = None):
+    """One call to Multica's API as `token`'s user (signed out without one), and in MULTICA_WORKSPACE with
+    `workspace`. Errors become ApiError("multica: ..."). `headers`, if given, gets the answer's headers."""
+    return json_call("multica", MULTICA_API_URL, path, method, body, answer=headers, headers={
+        "Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {}),
+        **({"X-Workspace-Slug": MULTICA_WORKSPACE} if workspace else {})})
 
 
 def multica_workspace() -> str:
     """MULTICA_WORKSPACE's id: its slug (or id) among the workspaces of AgentHost's token's user."""
-    found = multica_req("GET", "/api/workspaces", token=MULTICA_TOKEN)
+    found = multica("GET", "/api/workspaces", token=MULTICA_TOKEN)
     for ws in ((found.get("workspaces") if isinstance(found, dict) else found) or []):
         if MULTICA_WORKSPACE in (ws.get("slug"), ws.get("id")):
             return ws["id"]
@@ -53,12 +45,7 @@ def multica_code_container():
             return dk.containers.get(MULTICA_API_CONTAINER)
         except NotFound:
             raise ValueError(f"multica: MULTICA_API_CONTAINER: no container {MULTICA_API_CONTAINER!r}") from None
-    stack = HEARTBEAT_STACK or None
-    if not stack:
-        me = socket.gethostname()
-        stack = next((c.labels.get("com.docker.compose.project") for c in dk.containers.list()
-                      if c.id.startswith(me) or c.name == me), None)
-    if stack:
+    if stack := my_stack():
         for c in dk.containers.list(filters={"label": f"com.docker.compose.project={stack}"}):
             if c.labels.get("com.docker.compose.service") == "multica-api" and c.status == "running":
                 return c
@@ -71,7 +58,7 @@ def multica_signin_code(email: str) -> str:
     logs, where a Multica with no email configured prints it (`[DEV] Verification code
     for <email>: <code>`, the line `just show` greps). Only codes asked for now count:
     Multica invalidates the previous ones, and the line must name this email."""
-    multica_req("POST", "/auth/send-code", {"email": email})
+    multica("POST", "/auth/send-code", {"email": email})
     container, since = multica_code_container(), time.time()
     deadline = since + MULTICA_CODE_WAIT
     while time.time() < deadline:
@@ -86,8 +73,8 @@ def multica_signin_code(email: str) -> str:
 def multica_signin(email: str) -> str:
     """Sign in as `email` — creating the account on its first sign-in, the only way
     Multica makes users — and return the session token."""
-    return multica_req("POST", "/auth/verify-code",
-                       {"email": email, "code": multica_signin_code(email)})["token"]
+    return multica("POST", "/auth/verify-code",
+                   {"email": email, "code": multica_signin_code(email)})["token"]
 
 
 def multica_account(n: str) -> dict:
@@ -100,20 +87,19 @@ def multica_account(n: str) -> dict:
     ws = multica_workspace()
     invitation = None
     try:
-        invitation = multica_req("POST", f"/api/workspaces/{ws}/members", {"email": email, "role": "member"},
-                                 token=MULTICA_TOKEN)["id"]
+        invitation = multica("POST", f"/api/workspaces/{ws}/members", {"email": email, "role": "member"},
+                             token=MULTICA_TOKEN)["id"]
     except ValueError as e:
         if "409" not in str(e):  # already a member, or an earlier attempt's invitation is still open
             raise
-        invitation = next((i["id"] for i in multica_req("GET", f"/api/workspaces/{ws}/invitations",
-                                                        token=MULTICA_TOKEN) or []
+        invitation = next((i["id"] for i in multica("GET", f"/api/workspaces/{ws}/invitations",
+                                                    token=MULTICA_TOKEN) or []
                             if i.get("invitee_email") == email and i.get("status") == "pending"), None)
     jwt = multica_signin(email)
     if invitation:
-        multica_req("POST", f"/api/invitations/{invitation}/accept", token=jwt)
-    pat = multica_req("POST", "/api/tokens",
-                      {"name": f"{PREFIX}-{n}", "workspace_id": ws, "expires_in_days": MULTICA_PAT_DAYS},
-                      token=jwt)
+        multica("POST", f"/api/invitations/{invitation}/accept", token=jwt)
+    pat = multica("POST", "/api/tokens",
+                  {"name": f"{PREFIX}-{n}", "workspace_id": ws, "expires_in_days": MULTICA_PAT_DAYS}, token=jwt)
     audit("multica-account", n)
     return {"email": email, "token": pat["token"], "token_id": pat["id"]}
 
@@ -122,11 +108,8 @@ def multica_revoke(n: str, a: dict):
     """Revoke the agent's Multica token on delete. Only its own account can, so sign in
     as it first. Raises when it can't (the agent is then kept)."""
     m = a["multica"]
-    try:
-        multica_req("DELETE", f"/api/tokens/{urllib.parse.quote(m['token_id'])}", token=multica_signin(m["email"]))
-    except ValueError as e:
-        if not str(e).startswith("multica: 404"):  # already gone
-            raise
+    with gone_is_fine():
+        multica("DELETE", f"/api/tokens/{urllib.parse.quote(m['token_id'])}", token=multica_signin(m["email"]))
 
 
 class NotYet(Exception):
@@ -137,26 +120,15 @@ def multica_configured() -> bool:
     return bool(MULTICA_SERVER_URL and MULTICA_WORKSPACE and MULTICA_TOKEN and MULTICA_API_URL)
 
 
-def multica(method: str, path: str, body=None, *, token: str, headers: dict | None = None):
-    """Call Multica's API in MULTICA_WORKSPACE as `token`'s user. Errors become ValueError("multica: ...").
-    `headers`, if given, gets the answer's headers."""
-    req = urllib.request.Request(
-        f"{MULTICA_API_URL}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
-        headers={"Accept": "application/json", "Content-Type": "application/json",
-                 "Authorization": f"Bearer {token}", "X-Workspace-Slug": MULTICA_WORKSPACE})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            if headers is not None:
-                headers.update({k.lower(): v for k, v in r.headers.items()})
-            return json.loads(r.read() or b"null")
-    except urllib.error.HTTPError as e:
-        raise ValueError(f"multica: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}") from None
-    except (urllib.error.URLError, OSError) as e:
-        raise ValueError(f"multica: cannot reach {MULTICA_API_URL}: {getattr(e, 'reason', e)}") from None
-
-
 def listed(found, key: str) -> list:
     return (found.get(key) or []) if isinstance(found, dict) else (found or [])
+
+
+def daemon_runtimes(n: str, call) -> list[dict]:
+    """The runtimes agent `n`'s container's daemon registered, read with `call` as its runtime account: owner=me,
+    only the runtimes that account owns, and of those the ones with its daemon's ID (entrypoint.sh's)."""
+    return [r for r in listed(call("GET", "/api/runtimes?owner=me"), "runtimes")
+            if r.get("daemon_id") == f"agenthost-{n}"]
 
 
 def multica_name(n: str) -> str:
@@ -185,16 +157,14 @@ def multica_agent(n: str) -> str:
 
     def call(method, path, body=None):
         try:
-            return multica(method, path, body, token=token)
+            return multica(method, path, body, token=token, workspace=True)
         except ValueError as e:
             if str(e).startswith("multica: 401"):
                 raise ValueError(f"Multica rejected {account}'s token ({e}): its container's daemon can't use "
                                  "it either. Delete the agent and add it again for a new one") from None
             raise
 
-    daemon = f"agenthost-{n}"  # entrypoint.sh starts the daemon with this ID
-    # owner=me: only runtimes the runtime account owns, i.e. those its container's daemon registered.
-    mine = [r for r in listed(call("GET", "/api/runtimes?owner=me"), "runtimes") if r.get("daemon_id") == daemon]
+    daemon, mine = f"agenthost-{n}", daemon_runtimes(n, call)  # entrypoint.sh starts the daemon with this ID
     for x in listed(call("GET", "/api/agents"), "agents"):
         if (x.get("name") or "").lower() == n:
             if x.get("archived_at"):
@@ -236,7 +206,7 @@ def share_runtimes(n: str, call, mine: list):
     accounts included, use them. Only the runtime's owner may share it, so this is done as runtime-<n>,
     with `call`; MULTICA_TOKEN is used only to ask Multica who the operator is. Anyone it is already
     shared with is kept."""
-    operator = multica_req("GET", "/api/me", token=MULTICA_TOKEN)["id"]
+    operator = multica("GET", "/api/me", token=MULTICA_TOKEN)["id"]
     for rt in mine:
         shared = rt.get("shared_with") or []
         if rt.get("visibility") == "public" or operator in shared:
@@ -262,9 +232,8 @@ def claimed_tasks(n: str) -> list[str]:
     token = (state[n].get("multica") or {}).get("token")
     if not token:
         raise ValueError(f"multica: AgentHost has no token of runtime-{n}, so it can't see the agent's tasks")
-    daemon = f"agenthost-{n}"
-    mine = {r.get("id") for r in listed(multica("GET", "/api/runtimes?owner=me", token=token), "runtimes")
-            if r.get("daemon_id") == daemon}
-    tasks = listed(multica("GET", "/api/agent-task-snapshot", token=token), "tasks")
+    call = partial(multica, token=token, workspace=True)
+    mine = {r.get("id") for r in daemon_runtimes(n, call)}
+    tasks = listed(call("GET", "/api/agent-task-snapshot"), "tasks")
     return [t.get("issue_identifier") or t.get("id") or "a task" for t in tasks
             if t.get("runtime_id") in mine and t.get("status") in CLAIMED]

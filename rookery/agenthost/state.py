@@ -154,10 +154,19 @@ def credentials(a: dict) -> list[str]:
                         CLAUDE_CODE_OAUTH_TOKEN, *(t.get("token") for t in list(dreamer_tokens.values()))] if v]
 
 
+def scrub(text: str, secrets: list[str]) -> tuple[str, int]:
+    """`text` with each of `secrets` replaced by [REDACTED] wherever it appears, and how many were."""
+    count = 0
+    for v in secrets:
+        if v in text:
+            count += text.count(v)
+            text = text.replace(v, "[REDACTED]")
+    return text, count
+
+
 def redact(text: str, a: dict) -> str:
-    for v in credentials(a):
-        text = text.replace(v, "[REDACTED]")
-    return text
+    """`text` with every credential AgentHost holds for agent `a` replaced by [REDACTED]."""
+    return scrub(text, credentials(a))[0]
 
 
 def audit(action: str, name: str | None, error: str | None = None):

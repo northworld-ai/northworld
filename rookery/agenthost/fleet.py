@@ -3,6 +3,7 @@
 is made), the one-shot containers, and the fleet's limits."""
 import hashlib
 import json
+import socket
 import tarfile
 import tempfile
 
@@ -11,14 +12,24 @@ from docker.errors import DockerException, ImageNotFound, NotFound
 from fastapi import HTTPException
 
 from agenthost.config import (
-    CAP_DROP, E, FORGEJO_SSH_PORT, FORGEJO_URL, IMAGE, IMAGES_DIR, LABEL, MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB,
-    MULTICA_SERVER_URL, NETWORK, PIDS_LIMIT, PREFIX, TOTAL_CPUS, TOTAL_MEMORY_MB,
+    CAP_DROP, E, FORGEJO_SSH_PORT, FORGEJO_URL, HEARTBEAT_STACK, IMAGE, IMAGES_DIR, LABEL, MAX_AGENTS, MAX_CPUS,
+    MAX_MEMORY_MB, MULTICA_SERVER_URL, NETWORK, PIDS_LIMIT, PREFIX, TOTAL_CPUS, TOTAL_MEMORY_MB,
 )
 from agenthost.gateway import wuji_env
 from agenthost.state import Spec, log, state
 
 
 dk = docker.from_env()
+
+
+def my_stack() -> str | None:
+    """The compose project this AgentHost runs in: AGENTHOST_HEARTBEAT_STACK, else the one its own container is in
+    (found by its hostname, Docker's default for which is the short container ID). None when there is none."""
+    if HEARTBEAT_STACK:
+        return HEARTBEAT_STACK
+    me = socket.gethostname()
+    return next((c.labels.get("com.docker.compose.project") for c in dk.containers.list()
+                 if c.id.startswith(me) or c.name == me), None)
 
 
 def container_env(n: str) -> dict:

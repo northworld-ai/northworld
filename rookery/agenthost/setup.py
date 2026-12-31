@@ -77,7 +77,7 @@ def provision(n: str, action: str):
 
 
 # --- Setup: what makes an agent available for work ---------------------------
-# Adding an agent is one operation, with three steps:
+# Adding an agent is one operation, with four steps:
 #   1. "rookery": its container, its Forgejo user and SSH key, its wuji token and its
 #      Multica runtime account (provision, above);
 #   2. "forgejo_team": that Forgejo user is a member of FORGEJO_TEAM;
