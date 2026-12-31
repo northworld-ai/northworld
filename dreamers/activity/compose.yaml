@@ -1,5 +1,6 @@
 # The activity Dreamer: counts what the agent did in a dream's window, from the snapshot's
-# mlflow/traces.jsonl. Counts only: no text from the traces goes into what it writes.
+# mlflow/traces.jsonl, and the issues and PRs in its multica/ and forgejo/ indexes when it has them.
+# Counts only: no text from the snapshot goes into what it writes.
 # The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
 x-dreamer:
   title: Activity
