@@ -334,6 +334,22 @@ fi
 command -v just >/dev/null && just --list >/dev/null
 echo "ok: the bootstrap scripts, install.sh, backup.sh (and the Justfile) lint"
 
+# `just loc`: every tracked file is counted once, in one of the four areas.
+python3 -I - <<'EOF'
+import subprocess, sys
+table = subprocess.run([sys.executable, "-I", "loc.py"], capture_output=True, text=True, check=True).stdout
+rows = [l.split()[0] for l in table.splitlines()[1:] if not l.startswith("-")]
+assert rows[0] == "northworld" and rows[-1] == "total", table
+files = [l.split("\t") for l in subprocess.run([sys.executable, "-I", "loc.py", "--files"], capture_output=True,
+                                               text=True, check=True).stdout.splitlines()]
+assert {f[1] for f in files} <= {"code and config", "tests", "docs", "boilerplate"}, files
+mine = [f[4] for f in files if f[0] == "northworld"]
+tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.split()
+assert len(mine) == len(set(mine)) and {"loc.py", "test.sh", "LICENSE"} <= set(mine) and ".env" not in mine, mine
+assert set(mine) <= set(tracked), set(mine) - set(tracked)
+EOF
+echo "ok: just loc counts every tracked file once, in one of its four areas"
+
 # agents-init runs outside Compose too: it checks its list before it needs any service.
 out=$(NW_ORG=northworld NW_AGENTS='' python3 -I bootstrap/agents-init.py)
 [ "$out" = "agents-init: NORTHWORLD_AGENTS is empty; nothing to add" ] || { echo "FAIL: agents-init, no agents: $out"; exit 1; }

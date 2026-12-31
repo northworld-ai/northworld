@@ -47,3 +47,5 @@ To run a bootstrap step by hand, set the variables its service sets in `compose.
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.
 
 When a Docker daemon answers, it also starts Forgejo from `compose.yaml` as shipped, theme files and all, in a throwaway Compose project with new volumes, and checks that it becomes healthy and serves the northworld theme. It does this twice: on a new volume, and on one where an earlier start left Forgejo's `custom` directory owned by root (Docker creates it for the theme files; `forgejo-volume` hands it back to Forgejo before Forgejo starts). It pulls Forgejo's image, takes a minute or two, and removes what it created. `NW_TEST_DOCKER=0 ./test.sh` skips it.
+
+`just loc` counts the lines of this repository per area (code and config, tests, docs, boilerplate), with the Rookery and wuji as rows of their own; `just loc --files` lists each file with its area. [loc-baseline.md](loc-baseline.md) is the count before the Smash series.

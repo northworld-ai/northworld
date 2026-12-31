@@ -135,6 +135,10 @@ backup file="":
 recover file *args:
     "{{justfile_directory()}}/backup.sh" recover {{quote(file)}} {{args}}
 
+# Count lines per area: code and config, tests, docs, boilerplate (docs/loc-baseline.md: before Smash)
+loc *args:
+    ./loc.py {{args}}
+
 # Delete everything: every repository, issue, agent home and secret
 [confirm("This deletes all Northworld data, and every Rookery agent (agenthost-*) on this Docker. Continue?")]
 destroy:
