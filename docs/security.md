@@ -39,7 +39,7 @@ The three rules, and what enforces each:
   | Your browser's Multica token | multica-init, which mints it, and the front door |
   | Multica keys, database password | Multica (Postgres has only its password) |
   | MLflow's key-encryption passphrase | MLflow |
-  | Model keys | your `.env`, then MLflow (Ollama) and the Rookery (the Claude login) |
+  | Model keys | your `.env`, then MLflow (the Ollama and OpenAI keys) and the Rookery (the Claude login) |
 
 ## What this doesn't protect against
 

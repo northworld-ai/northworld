@@ -18,7 +18,7 @@ trap 'rm -rf "$tmp"' EXIT
 unset NORTHWORLD_USER NORTHWORLD_EMAIL NORTHWORLD_PASSWORD NORTHWORLD_DOMAIN \
       NORTHWORLD_PORT NORTHWORLD_SSH_PORT NORTHWORLD_BIND NORTHWORLD_ORG NORTHWORLD_AGENTS \
       NORTHWORLD_ISSUE_PREFIX NORTHWORLD_REPOS \
-      CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY DOCKER_SOCKET \
+      CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY OPENAI_API_KEY DOCKER_SOCKET \
       MULTICA_VERSION MLFLOW_VERSION || true
 
 : > "$tmp/empty.env"
@@ -480,7 +480,7 @@ echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privatel
 (
   set -euo pipefail
   eval "$(sed -n '/^# --- The provider table/,/^# Multica.s issue prefix/p' install.sh | sed '$d')"
-  [ "$(table_names provider | paste -sd' ' -)" = "claude-login ollama-key" ]
+  [ "$(table_names provider | paste -sd' ' -)" = "claude-login ollama-key codex-key" ]
   [ "$(table_get provider.ollama-key secret)" = OLLAMA_API_KEY ]
   [ "$(table_get provider.claude-login hint | cut -c1-12)" = "Claude Code:" ]
   [ "$(default_harness)" = claude ] && [ "$(default_model opencode)" = wuji/glm-5.3 ]
@@ -497,8 +497,14 @@ echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privatel
   why=$(valid_agents "a=opencode:wuji/glm-5.3" || true)
   [ "$why" = "'a': OpenCode needs the Ollama Cloud key above (or use a=claude)" ] || { echo "$why"; exit 1; }
   why=$(valid_agents "a=codex:m" || true)
-  [ "$why" = "'a': the harness is claude or opencode, not 'codex'" ] || { echo "$why"; exit 1; }
-  # A third provider, in a copy of the table.
+  [ "$why" = "'a': Codex needs the OpenAI API key above (or use a=claude)" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "a=vim:m" || true)
+  [ "$why" = "'a': the harness is claude, opencode or codex, not 'vim'" ] || { echo "$why"; exit 1; }
+  K_OPENAI_API_KEY=x
+  valid_agents "a=codex:gpt-5.5" > /dev/null
+  [ "$(default_harness)" = claude ]
+  K_OPENAI_API_KEY=''
+  # A fourth provider, in a copy of the table.
   cp providers/providers.toml "$tmp/table.toml"
   cat >> "$tmp/table.toml" <<'T'
 
@@ -520,14 +526,14 @@ wuji_connection = "demo-connection"
 T
   python3 -I providers/providers.py check "$tmp/table.toml" > /dev/null
   PROVIDERS_FILE=$tmp/table.toml
-  [ "$(table_names provider | paste -sd' ' -)" = "claude-login ollama-key demo-key" ]
+  [ "$(table_names provider | paste -sd' ' -)" = "claude-login ollama-key codex-key demo-key" ]
   K_CLAUDE_CODE_OAUTH_TOKEN=''
   K_DEMO_API_KEY=x
   [ "$(default_harness)" = demo ] && [ "$(default_model demo)" = demo-model-1 ]
   [ "$(normalize_agents zed)" = "zed=demo:demo-model-1" ]
   valid_agents "zed=demo:demo-model-1" > /dev/null
-  why=$(valid_agents "a=codex:m" || true)
-  [ "$why" = "'a': the harness is claude, opencode or demo, not 'codex'" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "a=vim:m" || true)
+  [ "$why" = "'a': the harness is claude, opencode, codex or demo, not 'vim'" ] || { echo "$why"; exit 1; }
 ) || { echo "FAIL: the wizard's reading of the provider table"; exit 1; }
 echo "ok: the wizard reads the provider table, and a third provider needs no change to install.sh"
 
@@ -591,12 +597,12 @@ while True:
 # shellcheck disable=SC2064
 trap "kill $ssh_pid 2>/dev/null; rm -rf '$tmp'" EXIT
 # username (reserved, then fine), email, password twice, Claude login, Ollama
-# key, agents, issue prefix (too long, then lowercase), repositories (not a URL,
+# key, OpenAI key, agents, issue prefix (too long, then lowercase), repositories (not a URL,
 # two with one name, then two), domain, web port (80 is taken: the offered 8080),
 # SSH port (2222 is taken, 2223 is offered; the web port is refused, then
 # $ssh_port), save, add the names.
 printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse $b#1' \
-  sk-ant-oat01-test ollama-test-key 'Richard, gilfoyle=opencode' ELEVENCHARS ab 'not a repo' \
+  sk-ant-oat01-test ollama-test-key sk-openai-test 'Richard, gilfoyle=opencode' ELEVENCHARS ab 'not a repo' \
   'https://github.com/a/wuji,https://code.example/b/wuji.git' 'https://github.com/northworld-ai/wuji.git, https://code.example/x/rookery' \
   '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
@@ -633,11 +639,12 @@ s = json.load(open(sys.argv[1]))["services"]
 assert s["setup"]["environment"]["NW_USER"] == "kaleb", s["setup"]["environment"]
 assert s["setup"]["environment"]["NW_PASSWORD"].replace("$$", "$") == "correct horse $b#1"
 # The keys the wizard wrote reach setup alone, from .env; setup hands them on.
-assert s["setup"]["environment"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test"
-assert s["setup"]["environment"]["OLLAMA_API_KEY"] == "ollama-test-key"
+given = {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-test", "OLLAMA_API_KEY": "ollama-test-key", "OPENAI_API_KEY": "sk-openai-test"}
+for k, v in given.items():
+    assert s["setup"]["environment"][k] == v, k
 for n, svc_ in s.items():
     if n != "setup":
-        assert not {"CLAUDE_CODE_OAUTH_TOKEN", "OLLAMA_API_KEY"} & set(svc_.get("environment") or {}), n
+        assert not set(given) & set(svc_.get("environment") or {}), n
 assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard=claude:claude-sonnet-5-5,gilfoyle=opencode:wuji/glm-5.3"
 assert s["agents-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["multica-init"]["environment"]["NW_ISSUE_PREFIX"] == "AB"
@@ -659,7 +666,7 @@ mv "$tmp/wizard/home" "$tmp/home.away"
 if wizard check > "$tmp/wizard.out" 2>&1; then echo "FAIL: the wizard ran without home/index.html"; exit 1; fi
 grep -q "home/index.html isn't here" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no word on the missing file"; exit 1; }
 mv "$tmp/home.away" "$tmp/wizard/home"
-sed -i.bak -e '/^CLAUDE_CODE_OAUTH_TOKEN=/d' -e '/^OLLAMA_API_KEY=/d' "$tmp/wizard/.env"
+sed -i.bak -e '/^CLAUDE_CODE_OAUTH_TOKEN=/d' -e '/^OLLAMA_API_KEY=/d' -e '/^OPENAI_API_KEY=/d' "$tmp/wizard/.env"
 if wizard --yes > "$tmp/wizard.out" 2>&1; then echo "FAIL: --yes started without a model key"; exit 1; fi
 grep -q "No model key" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no model key, but no 'No model key'"; exit 1; }
 kill "$ssh_pid" 2>/dev/null || true

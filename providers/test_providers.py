@@ -34,12 +34,13 @@ class Table(unittest.TestCase):
     def test_shipped_table_is_valid(self):
         self.assertEqual(check(GOOD), [])
 
-    def test_existing_providers_are_the_table(self):
+    def test_providers_are_the_table(self):
         t = P.load(HERE / "providers.toml")
-        self.assertEqual(list(P.providers(t)), ["claude-login", "ollama-key"])
+        self.assertEqual(list(P.providers(t)), ["claude-login", "ollama-key", "codex-key"])
         self.assertEqual(P.providers(t)["claude-login"]["held_by"], "agent")
         self.assertEqual(P.providers(t)["ollama-key"]["held_by"], "gateway")
-        self.assertEqual(list(P.harnesses(t)), ["claude", "opencode"])
+        self.assertEqual(P.providers(t)["codex-key"]["held_by"], "gateway")
+        self.assertEqual(list(P.harnesses(t)), ["claude", "opencode", "codex"])
 
     def expect(self, text: str, fragment: str):
         got = check(text)
@@ -57,7 +58,7 @@ class Table(unittest.TestCase):
         self.expect(mutate('"OLLAMA_API_KEY"', '"NORTHWORLD_PASSWORD_KEY"'), "uses itself")
 
     def test_references(self):
-        self.expect(mutate('harness = "opencode"', 'harness = "codex"'), "no [harness.codex]")
+        self.expect(mutate('harness = "opencode"', 'harness = "gemini"'), "no [harness.gemini]")
         self.expect(mutate('harness = "opencode"', 'harness = "claude"'), "harness.opencode: no provider enables it")
 
     def test_gateway_secret_needs_a_connection(self):

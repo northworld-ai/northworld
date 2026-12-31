@@ -28,6 +28,13 @@ title = "OpenCode"
 multica_provider = "opencode"
 model = "wuji/glm-5.3"
 
+# Codex's default is the model Codex itself ships as current; check it against what
+# `GET /gateway/openai/v1/models` lists for your key, and change it here if it differs.
+[harness.codex]
+title = "Codex"
+multica_provider = "codex"
+model = "gpt-5.5"
+
 # --- Providers: one per way of getting a model --------------------------------------
 # held_by says where the secret lives, and is the one fact the docs, the wizard's
 # warning and test.sh all rely on:
@@ -58,3 +65,16 @@ hint = "Ollama Cloud: an API key from https://ollama.com/settings/keys, for Open
 risk = "Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded."
 leak = "Whoever has the key can run Ollama Cloud models on your account until you revoke it."
 wuji_connection = "ollama-cloud"
+
+[provider.codex-key]
+title = "OpenAI API key"
+harness = "codex"
+secret = "OPENAI_API_KEY"
+held_by = "gateway"
+prompt = "OpenAI API key"
+hint = "OpenAI: an API key from https://platform.openai.com/api-keys, for Codex. Calls are billed to your OpenAI account."
+expect = "^sk-"
+expect_note = "that doesn't look like an OpenAI API key (sk-…); using it anyway"
+risk = "Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded. Every call is billed to your OpenAI account."
+leak = "Whoever has the key can use your OpenAI account's API, and be billed to it, until you revoke it. A spend limit in OpenAI's dashboard caps what a leaked or runaway key costs."
+wuji_connection = "openai"
