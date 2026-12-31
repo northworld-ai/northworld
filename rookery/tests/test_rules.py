@@ -50,3 +50,11 @@ def test_the_api_refuses_a_service_name(world):
                              headers={"Authorization": "Bearer " + "t" * 32})
     assert r.status_code == 422 and "'wuji-admin' is the name of one of Northworld's services" in r.text, r.text
     assert "wuji-admin" not in ah.state
+
+
+@pytest.mark.parametrize("name", ["FOO\n", "AGENT_NAME\n"])
+def test_a_trailing_newline_is_not_a_name(name):
+    """`$` also matches before a final newline, so each name is checked with fullmatch."""
+    with pytest.raises(ValidationError, match="variable not allowed"):
+        state.Spec(name="nw1", env={name: "x"})
+    assert state.Spec(name="nw1", env={name.strip(): "x"}).env == {name.strip(): "x"}

@@ -93,7 +93,7 @@ def compose_env(where: str, v) -> dict[str, str]:
     for k, val in v.items():
         if not isinstance(k, str):  # YAML reads a bare ON, YES or NO as true/false
             raise Invalid(f"{where}: {k!r} is not a variable name (quote it)")
-        if not ENV_NAME.match(k) or ENV_DENY.match(k):
+        if not ENV_NAME.fullmatch(k) or ENV_DENY.match(k):
             raise Invalid(f"{where}.{k}: variable not allowed")
         if k in DREAM_ENV:
             raise Invalid(f"{where}.{k}: set by AgentHost")
@@ -197,7 +197,7 @@ def parse_dreamer(folder: Path) -> dict:
     """What the Dreamer in `folder` is, from its compose.yaml, keeping only what AgentHost allows (see
     above). Raises Invalid, saying which key or why, for anything else."""
     name = folder.name
-    if not DREAMER_NAME.match(name):
+    if not DREAMER_NAME.fullmatch(name):
         raise Invalid("the folder's name must be like an agent's: lowercase letters, digits and dashes")
     if name in DREAMER_RESERVED:
         raise Invalid(f"{name!r} is reserved: <dream>/{name}.md is the dream's own record")
@@ -232,7 +232,7 @@ def parse_dreamer(folder: Path) -> dict:
     if len(services) > MAX_SERVICES:
         raise Invalid(f"at most {MAX_SERVICES} services")
     for svc in map(str, services):
-        if not SERVICE_NAME.match(svc):
+        if not SERVICE_NAME.fullmatch(svc):
             raise Invalid(f"services.{svc}: a service's name is lowercase letters, digits, - and _")
     return {"name": name, "dir": str(folder), "title": title, "about": about, "model": bool(x.get("model")),
             "timeout": duration("x-dreamer.timeout", x.get("timeout", DREAMER_TIMEOUT)),
