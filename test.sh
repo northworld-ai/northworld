@@ -532,6 +532,7 @@ prompt = "Demo key"
 hint = "Demo: a key from the demo site."
 risk = "Held by the gateway."
 leak = "Someone could use the demo account."
+revoke = "Delete it on the demo site."
 wuji_connection = "demo-connection"
 T
   python3 -I providers/providers.py check "$tmp/table.toml" > /dev/null
