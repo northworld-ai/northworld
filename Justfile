@@ -142,3 +142,11 @@ destroy:
     docker ps -aq --filter label=agenthost.managed=true | xargs -r docker rm -f
     docker volume ls -q --filter label=agenthost.managed=true | xargs -r docker volume rm
     docker compose down -v --remove-orphans
+
+# Run the Dreamers' tests against their one fixture (python3 only; no Docker)
+dreamers-test:
+    #!/bin/sh
+    set -eu
+    for d in dreamers/*/; do
+        if ls "$d"test_*.py >/dev/null 2>&1; then PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$d"; fi
+    done

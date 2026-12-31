@@ -1,0 +1,13 @@
+# Ledger: what each issue cost, in calls, tokens, dollars, minutes and PRs. See README.md.
+x-dreamer:
+  title: Ledger
+  about: Calls, tokens, cost, active minutes and PRs per issue (rules only)
+  timeout: 10m
+  model: false
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/ledger/ledger.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LEDGER_IDLE_GAP: "300"  # seconds between two calls past which I stop the clock

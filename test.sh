@@ -1002,6 +1002,15 @@ else
   echo "skip: NW_ROOKERY not set (the Rookery's own parser does not read dreamers/)"
 fi
 
+# The Dreamers that write items: each one's tests, on the one fixture in dreamers/testkit.py, run each
+# as the Rookery would (a model Dreamer against a stand-in for wuji). Standard library only.
+for d in dreamers/*/; do
+  if ls "$d"test_*.py >/dev/null 2>&1; then
+    out=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$d" 2>&1) || { echo "$out"; echo "FAIL: $d"; exit 1; }
+  fi
+done
+echo "ok: each Dreamer's tests pass"
+
 # The activity Dreamer counts a snapshot like the Rookery's: model calls, tokens in and out,
 # issues (multica.issue), tool calls by name; counts only, nothing copied from the traces.
 mkdir -p "$tmp/act/snapshot/mlflow" "$tmp/act/out" "$tmp/act/empty/mlflow" "$tmp/act/out2"

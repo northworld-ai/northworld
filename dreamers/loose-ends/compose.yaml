@@ -1,0 +1,15 @@
+# Loose Ends: what I left open or promised. Rules for the hard ones, a model for promises. See README.md.
+x-dreamer:
+  title: Loose Ends
+  about: Open PRs and issues, unanswered reviews, TODOs, and promises (rules, and a model)
+  timeout: 10m
+  model: true
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/loose-ends/loose_ends.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOSE_ENDS_MODEL: "gpt-oss:20b"     # a model wuji serves with a gateway-held key (not a Claude one)
+      LOOSE_ENDS_SOFT_PROMISES: "true"    # "false": rules only, and no model call
+      LOOSE_ENDS_MIN_CONFIDENCE: "0.5"    # promises the model is less sure of are dropped

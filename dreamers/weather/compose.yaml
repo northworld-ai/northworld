@@ -1,0 +1,14 @@
+# Weather: my working state, stretch by stretch. Rules count, a model picks the label. See README.md.
+x-dreamer:
+  title: Weather
+  about: The agent's working state per stretch (rules count, a model labels)
+  timeout: 10m
+  model: true
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/weather/weather.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      WEATHER_MODEL: "gpt-oss:20b"  # a model wuji serves with a gateway-held key (not a Claude one)
+      WEATHER_MIN_CALLS: "3"        # a stretch shorter than this gets no label

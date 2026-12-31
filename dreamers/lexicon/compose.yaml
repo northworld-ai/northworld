@@ -1,0 +1,16 @@
+# Lexicon: the project's names and jargon, with a definition from where they were used. See README.md.
+x-dreamer:
+  title: Lexicon
+  about: Project names and jargon, with definitions (rules find, a model defines)
+  timeout: 10m
+  model: true
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/lexicon/lexicon.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LEXICON_MODEL: "gpt-oss:20b"  # a model wuji serves with a gateway-held key (not a Claude one)
+      LEXICON_MIN_COUNT: "3"        # times a term must be used
+      LEXICON_MIN_PLACES: "2"       # in at least this many issues or PRs
+      LEXICON_MAX_TERMS: "40"       # the most terms I ask the model about
