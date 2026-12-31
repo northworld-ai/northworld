@@ -240,17 +240,23 @@ AGENT_NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
 MODEL_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'
 RESERVED_AGENT_NAMES='agent-door agents-init forgejo forgejo-init forgejo-volume front-door mlflow multica-api multica-init multica-web postgres rookery setup wuji wuji-admin'
 
-# valid_agents LIST (LIST normalized): each harness must be in the table, and its
-# provider's secret must be set.
+# valid_agents LIST [LISTED] (LIST normalized): each harness must be in the table, and its
+# provider's secret must be set. A service's name is refused only for a new agent: one
+# already in LISTED (.env's NORTHWORLD_AGENTS) was added before, and agents-init repairs it.
 valid_agents() {
-  local item name rest harness model p h other
+  local item name rest harness model p h other listed
+  listed=,$(printf '%s' "${2:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'),
   for item in $(printf '%s' "$1" | tr ',' ' '); do
     name=${item%%=*} rest=${item#*=}
     harness=${rest%%:*} model=${rest#*:}
     printf '%s' "$name" | grep -Eq "$AGENT_NAME_RE" ||
       { echo "'$name': agent names are lowercase letters, digits and '-' (up to 31)"; return 1; }
     case " $RESERVED_AGENT_NAMES " in
-      *" $name "*) echo "'$name' is one of Northworld's services; an agent can't take its name"; return 1 ;;
+      *" $name "*)
+        case $listed in
+          *",$name,"* | *",$name="*) ;;
+          *) echo "'$name' is one of Northworld's services; an agent can't take its name"; return 1 ;;
+        esac ;;
     esac
     table_names harness | grep -qx -- "$harness" ||
       { echo "'$name': the harness is $(table_names harness | join_or), not '$harness'"; return 1; }
@@ -759,7 +765,7 @@ settings_step() {
     agents=$(printf '%s' "$REPLY" | tr -d ' ')
     case $agents in none | NONE | None) agents='' ;; esac
     agents=$(normalize_agents "$agents")
-    why=$(valid_agents "$agents") && break
+    why=$(valid_agents "$agents" "$(env_get NORTHWORLD_AGENTS)") && break
     [ "$YES" = 0 ] || die "NORTHWORLD_AGENTS: $why"
     hint "$why"
   done

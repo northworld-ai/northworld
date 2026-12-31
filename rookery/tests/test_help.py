@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """How dreaming works (/ui/dreaming): the walkthrough behind the help button on the Dreamers page and each
-agent's Dreams. It reads top to bottom in the deck's order, takes every value that lives in app.py from
-app.py (so changing one there changes the page, and these tests fail if the page drifts), and loads nothing
+agent's Dreams. It reads top to bottom in the deck's order, takes every value that lives in the code from
+there (config.py and dreams/: changing one there changes the page, and these tests fail if it drifts), and loads nothing
 from outside the Rookery. No Docker daemon: conftest.py's fixtures.
 """
 import re
@@ -67,7 +67,7 @@ def test_it_reads_top_to_bottom_as_the_walkthrough(dreamers):
 
 
 def test_the_numbers_come_from_the_code(dreamers, monkeypatch):
-    """Every value that lives in app.py is read from there: change it, and the page changes with it."""
+    """Every value that lives in the code is read from there: change it, and the page changes with it."""
     def step(n, d):
         """A step added to bedtime later."""
     for k, v in dict(DREAM_DEADLINE=17 * 60, DREAM_SETTLE=43.0, DREAM_FREEZE=6.0, DREAM_FIRST_HOURS=5.0,
@@ -93,14 +93,14 @@ def test_the_numbers_come_from_the_code(dreamers, monkeypatch):
 
 
 def test_the_page_and_the_code_agree_on_names():
-    """The explanations are keyed by what app.py has: one for every outcome, dream state and snapshot source."""
+    """The explanations are keyed by what the code has: one for every outcome, dream state and snapshot source."""
     assert set(web.OUTCOME_TEXT) == set(ah.DREAMER_OUTCOMES) and len(ah.DREAMER_OUTCOMES) == 4
     assert set(web.DREAM_OUTCOME_TEXT) == set(web.DREAM_BADGES)
     assert set(web.SOURCE_TEXT) == {s.name for s in ah.SNAPSHOT_SOURCES}
 
 
 def test_the_defaults_as_shipped(dreamers, monkeypatch):
-    """With app.py's own values: each constant appears as the page renders it."""
+    """With the code's own values: each constant appears as the page renders it."""
     monkeypatch.setattr(ah, "DREAM_DEADLINE", 30 * 60.0)
     monkeypatch.setattr(ah, "DREAM_SETTLE", 60.0)
     page = main_of(signed_in().get("/ui/dreaming").text)
@@ -168,6 +168,6 @@ def test_it_uses_the_rookery_theme(dreamers):
     assert "@media (max-width: 900px)" in css and ".scroll { overflow-x: auto" in css
 
 
-def test_the_readme_links_to_it():
-    readme = (Path(web.__file__).parent.parent / "README.md").read_text()
-    assert "How dreaming works" in readme and "/ui/dreaming" in readme
+def test_the_docs_link_to_it():
+    docs = (Path(web.__file__).parent.parent.parent / "docs" / "rookery.md").read_text()
+    assert "How dreaming works" in docs and "/ui/dreaming" in docs

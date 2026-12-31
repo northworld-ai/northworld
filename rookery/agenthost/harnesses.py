@@ -10,12 +10,12 @@ Northworld's one loader (providers/table.py, see shared.py) in its lenient mode,
 checks what this needs and nothing else.
 
 `load(path)` returns {name: {"title", "provider", "model", "needs"}}, in the order the
-providers enable them. With no path it returns the built-in harnesses, so AgentHost
-runs on its own. A path that doesn't exist logs a warning and also gives the
+providers enable them. With no path it returns the built-in harnesses (Northworld
+always gives one). A path that doesn't exist logs a warning and also gives the
 built-ins; a file that exists but is not a usable table raises `TableError`, so a
 wrong table stops AgentHost instead of silently changing what it offers.
 
-What each harness needs on the agent's side (files, environment) is code in app.py
+What each harness needs on the agent's side (files, environment) is code in gateway.py
 and the image, by harness name. A new harness is written there once; a new provider
 for an existing harness is a table entry only.
 """

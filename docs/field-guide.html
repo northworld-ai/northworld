@@ -243,7 +243,7 @@ svg text{font-family:var(--sans)}
         <li>Dropped capabilities: <code>NET_RAW MKNOD AUDIT_WRITE</code></li>
       </ul></div>
   </div>
-  <p class="src">Defined in: rookery <code>agenthost/app.py</code> (<code>run()</code>), <code>agenthost/images/Dockerfile</code>, and <code>compose.yaml</code> (agent door).</p>
+  <p class="src">Defined in: rookery <code>agenthost/fleet.py</code> (<code>run()</code>), <code>agenthost/images/Dockerfile</code>, and <code>compose.yaml</code> (agent door).</p>
   <div class="note"><b>↳ Mind the gap:</b> "not mounted" is not "not reachable over the network." Your files can't be read. Services on your host or LAN may still be reachable (slide 13). <b>Don't like sudo?</b> It's in the image's Dockerfile: remove it and fix what breaks, but "agent can install what it needs" is the design.</div>
 </section>
 
@@ -302,7 +302,7 @@ git push origin agent-branch   <span class="c"># your GitHub</span></pre>
         <tr><td>System installs (<code>sudo apt</code>)</td><td>kept</td><td>lost</td><td>removed</td></tr>
         <tr><td>Forgejo user and its history</td><td>kept</td><td>kept</td><td>kept</td></tr>
       </table>
-      <p class="src">Defined in: rookery <code>agenthost/app.py</code> (<code>run()</code>: restart policy <code>unless-stopped</code>, one home volume per agent, the container recreated when its config changes; delete removes the volume).</p>
+      <p class="src">Defined in: rookery <code>agenthost/fleet.py</code> (<code>run()</code>: restart policy <code>unless-stopped</code>, one home volume per agent, the container recreated when its config changes; delete removes the volume).</p>
     </div>
     <div class="card"><h3>Why you want it</h3><p>An agent keeps its checkouts, installed packages, build output and notes between tasks. Long-running work stays cheap: no re-reading the world, no loops holding it in context.</p>
     <h3 style="margin-top:14px">Why it bites</h3><p>Anything one task installs or changes is still there for the next. A poisoned dependency doesn't go away at the end of the task.</p></div>
@@ -350,7 +350,7 @@ git push origin agent-branch   <span class="c"># your GitHub</span></pre>
     <tr><td>Multica runtime token</td><td>Each agent: own account, workspace-bound, expiring (90 d)</td><td>Yes</td><td>Per agent. A plain workspace member: not limited to its assigned ticket</td></tr>
     <tr><td>Rookery token, admin tokens, Docker socket, your sign-in key</td><td>Control plane only</td><td>Not in agents</td><td>Rotate in <code>.env</code>/secrets</td></tr>
   </table></div>
-  <p class="src">Defined in: rookery <code>agenthost/app.py</code> (<code>wuji_env()</code>, the Forgejo and Multica token calls).</p>
+  <p class="src">Defined in: rookery <code>agenthost/gateway.py</code> (<code>wuji_env()</code>), <code>forge.py</code> and <code>board.py</code> (the Forgejo and Multica token calls).</p>
   <div class="note"><b>↳ Plainly:</b> a prompt-injected agent can read its Claude login and post it anywhere. Everything else it can leak is its own and cheap to revoke. Slide 15 is how to choose.</div>
 </section>
 
@@ -411,7 +411,7 @@ git push origin agent-branch   <span class="c"># your GitHub</span></pre>
         <li><code>just up</code>: the Rookery starts the agents that were running. One you stopped in the Rookery stays stopped until you start it there.</li>
         <li>Nothing is deleted: containers, homes and what agents installed are kept.</li>
       </ul>
-      <p class="src">Defined in: <code>Justfile</code> (<code>stop</code>), rookery <code>agenthost/app.py</code> (<code>run()</code>, <code>stop_agent()</code>, <code>boot_agents()</code>). <code>docs/using.md</code> says the same.</p>
+      <p class="src">Defined in: <code>Justfile</code> (<code>stop</code>), rookery <code>agenthost/fleet.py</code> (<code>run()</code>), <code>app.py</code> (<code>stop_agent()</code>), <code>setup.py</code> (<code>boot_agents()</code>). <code>docs/using.md</code> says the same.</p>
     </div>
     <div>
 <pre><span class="c"># stop Northworld, and see that nothing runs</span>
@@ -494,7 +494,7 @@ docker ps --filter label=agenthost.managed=true
     <tr><td>Your account, the org and team, the <code>starter</code> repo and its protection</td><td><code>northworld/bootstrap/forgejo-init.sh</code></td></tr>
     <tr><td>Who holds which secret</td><td><code>northworld/providers/providers.toml</code> (<code>held_by</code>), <code>bootstrap/setup.sh</code>, <code>compose.yaml</code>; generated: <code>docs/credentials.md</code></td></tr>
     <tr><td>How you are signed in, and what agents' door lets through</td><td><code>northworld/doors/*.Caddyfile</code></td></tr>
-    <tr><td>What an agent container gets: mounts, caps, limits, restart, tokens, the Claude login</td><td><code>rookery/agenthost/app.py</code> (<code>run()</code>, <code>wuji_env()</code>)</td></tr>
+    <tr><td>What an agent container gets: mounts, caps, limits, restart, tokens, the Claude login</td><td><code>rookery/agenthost/fleet.py</code> (<code>run()</code>), <code>gateway.py</code> (<code>wuji_env()</code>)</td></tr>
     <tr><td>What is installed in the agent, and sudo</td><td><code>rookery/agenthost/images/Dockerfile</code>, <code>entrypoint.sh</code></td></tr>
     <tr><td>How model calls are authenticated and tagged</td><td><code>wuji</code></td></tr>
     <tr><td>Which of these claims are tested</td><td><code>northworld/test.sh</code></td></tr>

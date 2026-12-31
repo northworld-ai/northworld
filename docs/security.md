@@ -23,7 +23,7 @@ The three rules, and what enforces each:
   Each agent's Multica daemon signs in as its **own runtime account** (`runtime-<name>`, a plain member of the Northworld workspace and nothing else), with a workspace-bound, expiring token the Rookery mints. Nothing an agent can read — env, files, volumes — can act as you, reach another workspace, mint Multica tokens, or drive another agent's runtime.
 - **Your front door** is the only thing on the web port, and it speaks only HTTP. The git SSH port is Forgejo's SSH server, which lets in only registered keys. Neither is on the agents' network.
 - **Signing you in** depends on one thing only: the `northworld_you` cookie (see [Sign in once](using.md#sign-in-once)). The front door hands it out for your password or the sign-in link, and its key is in the front door's share of the secrets alone, so an agent can't get it: not from the home page, the heartbeat or any log. It is `SameSite=Strict` and `HttpOnly`, so a website you visit can't send it along to act as you, and a page can't read it. The agents' door never signs anyone in, and it strips `X-WEBAUTH-USER`.
-- **The Rookery** is the only container with the Docker socket and the Forgejo admin token, and the only one that reaches wuji's token admin API (on the control network, with the wuji admin token). It is also, with wuji and your door, the only one that reaches MLflow, which has no login: it reads an agent's own model calls there for the agent's dreams (see [Dreams](using.md#dreams)). Its page asks for its own token. One exception: its `/heartbeat` — service and agent states and capacity, nothing sensitive — answers without the token, and your front door proxies it to the home page. It is not on the agents' network, so no agent can read it.
+- **The Rookery** is the only container with the Docker socket and the Forgejo admin token, and the only one that reaches wuji's token admin API (on the control network, with the wuji admin token). It is also, with wuji and your door, the only one that reaches MLflow, which has no login: it reads an agent's own model calls there for the agent's dreams (see [Dreams](using.md#dreams)). Its page asks for its own token. One exception: its `/heartbeat` — service and agent states and capacity, nothing sensitive — answers without the token, and your front door proxies it to the home page. It is not on the agents' network, so no agent can read it. Its own rules are [below](#the-rookery).
 - **Secrets.** Each service mounts only its own share of the `secrets` volume:
 
   | Secret | Held by |
@@ -53,9 +53,23 @@ The three rules, and what enforces each:
 
   <!-- providers:model-credentials:end -->
 
+## The Rookery
+
+The Rookery's own guarantees are written once, in `rookery/agenthost/__init__.py`, and each names the function that enforces it: callers never pass Docker options, it touches only its own containers, secrets are never returned or logged, each agent's Forgejo user, SSH key, Multica account and wuji token are its own and are retired on delete, the dreams repository and `/dreams`, bedtime, and the Dreamers' template. To audit the Rookery, start there. The rest of its rules:
+
+- **The container template.** uid 1000 with sudo *inside* the container, Docker's default capabilities minus `NET_RAW`, `MKNOD` and `AUDIT_WRITE`, default seccomp and AppArmor profiles, a pids limit, CPU and memory limits (swap equal to memory). Exactly two mounts: the named volume `agenthost-<name>-home` at `/home/node`, and the read-only copy of its dreams repository, `agenthost-<name>-dreams`, at `/dreams`. No bind mounts, no devices, no privileged mode, no host network, PID or IPC, no Docker socket. Containers join the agents' network only.
+- **Credentials can't go in `env`.** `env` is shown on the agent page and returned by the API, so names that look secret (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD*`) are refused there with a pointer to `secrets`, in the API as in the UI. So are the names the Rookery sets itself (`MULTICA_TOKEN`, `FORGEJO_*`, `WUJI_*`, …), and unknown fields in a request.
+- **A name that collides** with a container the Rookery didn't make (no `agenthost.managed=true` label) answers `409`.
+- **A Dreamer's build** runs with Docker's default build network, like the agent image's: it can reach the internet. Its containers can't.
+- **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage. When `agenthost/images/` changes, the image is rebuilt on the next start, reusing cached layers, and each agent moves to it then.
+- **Secrets** (yours, each agent's Forgejo, wuji and Multica tokens, the Rookery's Multica token, the Forgejo team and dreams tokens, the Claude login, the model Dreamers' wuji tokens) are in its state file and `dreamer-tokens.json` next to it (mode 0600), or in its environment. Values are also redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
+- **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
+- **Its API** takes one bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off. One exception: `GET /heartbeat` answers without the token, for the home page (the front door proxies it). It reports states only: the compose services (name, state, health), agent names, statuses and capacity in use, and each provider's name, title, who holds its secret (`gateway` or `agent`) and whether it is on. Never env, secrets, error texts or logs.
+- **Audit:** every change logs one JSON line to the Rookery's output (`just logs rookery`).
+
 ## What this doesn't protect against
 
-- On Docker Desktop, every container shares one Linux VM, so the VM is the outer wall. On Linux, rootless Docker makes root inside an agent an unprivileged user on the host.
+- On Docker Desktop, every container shares one Linux VM, so the VM is the outer wall. On Linux, rootless Docker (or `userns-remap`) makes root inside an agent an unprivileged user on the host.
 - Anyone who can run `docker` on this machine can read every secret.
 - A backup (`just backup`) holds every secret, `.env` included. It is made readable by you alone; wherever you copy it, it is worth what `.env` and the secrets volume are.
 - Anyone who uses your browser, signed in, is you everywhere. Sign out on the home page to stop that.

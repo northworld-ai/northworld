@@ -567,10 +567,10 @@ async def dreamers_reload(req: Request):
 
 # --- How dreaming works ------------------------------------------------------------
 # The walkthrough behind the "How dreaming works" button: how a dream runs and how it shows up for the agent,
-# not what Dreamers conclude. Every value that lives in app.py (the deadline, the settle wait, the limits, the
+# not what Dreamers conclude. Every value that lives in the code (the deadline, the settle wait, the limits, the
 # compose keys, the outcome names, bedtime's steps, the snapshot's sources) is read from there when the page
 # is made, never typed here, and tests/test_help.py fails if they drift. The example bedtime.md is made by
-# app.py's own manifest(). Diagrams are HTML and inline SVG styled by style.css: the page loads nothing but
+# dreams/bedtime.py's own manifest(). Diagrams are HTML and inline SVG styled by style.css: the page loads nothing but
 # /ui/style.css and its fonts. The live parts (dreams on or off here, the Dreamers in the folder) only read.
 
 # Compose keys the gate refuses, shown as examples (anything outside SERVICE_KEYS is refused; the tests check
@@ -636,7 +636,7 @@ def points(items) -> str:
 
 
 def sample_dream() -> tuple[str, str]:
-    """An example dream, made by app.py's own code: its folder's name (dream_id) and its bedtime.md (manifest).
+    """An example dream, made by the dreams' own code: its folder's name (dream_id) and its bedtime.md (manifest).
     The numbers are made up; the shape is the real one."""
     to = datetime(2026, 12, 31, 4, 12, tzinfo=timezone.utc)
     frm = datetime(2026, 12, 30, 22, 40, 12, tzinfo=timezone.utc)
@@ -738,7 +738,7 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
         ("Dream", "One pass for one agent: bedtime, then every Dreamer turned on for it, then one commit. Started by "
                   "<b>Dream now</b>, <code>POST /agents/{name}/dream</code>, or the agent's schedule.", "the Rookery"),
         ("Bedtime", "The routine that puts the agent down safely, takes the snapshot, runs the Dreamers and records "
-                    "the dream. One list of steps (<code>BEDTIME</code> in <code>app.py</code>): "
+                    "the dream. One list of steps (<code>BEDTIME</code> in <code>dreams/bedtime.py</code>): "
                     + tts(t for t, _ in BEDTIME) + ".", "the Rookery"),
         ("Snapshot", "Static files about the agent's window of time: its MLflow traces first, then Multica, Forgejo "
                      "and a listing of its home. No logins, no live handles. On a volume of its own, "

@@ -536,7 +536,7 @@ class FakeMultica(Fake):
 
 class FakeCodeSource:
     """The API container's logs: the code Multica "prints" for the email it was last asked
-    about — the same line `just show` greps (agenthost/app.py reads it for real)."""
+    about — the same line `just show` greps (agenthost/board.py reads it for real)."""
     def logs(self, since=None, tail=None):
         return f"[DEV] Verification code for {FakeMultica.requested}: 654321\n".encode()
 

@@ -6,18 +6,16 @@
   ice-white hairlines; detail (everything in <main>) is graphite plates with
   teal data ink.
 
-  Everything down to the "Rookery's rules" banner is a verbatim copy of
-  theme/northworld-tokens.css in the Northworld repository (the Rookery runs
-  on its own, so it can't link that file): replace it wholesale when that
-  file changes. The fonts it names are in ui/fonts/, served by web.py.
+  Everything down to the "Rookery's rules" banner is Northworld's design
+  tokens, theme/northworld-tokens.css, which web.py puts here as it serves
+  this file. The fonts they name are theme/fonts/, served at /ui/fonts/.
 
   The CSP allows styles and fonts from this origin only, so there are no
   inline styles anywhere in the pages.
 */
 
 /* web.py serves theme/northworld-tokens.css in place of this comment, from its first rule on (its header
-   comment stays out). The note above is served as it was when the tokens were a copy here, so it still
-   reads that way: nothing here needs replacing when the tokens change. */
+   comment stays out): nothing here needs replacing when the tokens change. */
 
 /* ============================================================================
    The Rookery's rules. Only the variables above; no other colour, font or

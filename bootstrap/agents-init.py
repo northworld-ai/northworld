@@ -216,11 +216,12 @@ def main():
     bad = [n for n, _, _ in AGENTS if not AGENT_NAME.fullmatch(n)]
     if bad:
         raise RuntimeError(f"agent names must be lowercase letters, digits and '-': {bad}")
-    taken = [n for n, _, _ in AGENTS if n in RESERVED_AGENT_NAMES]
+    ROOKERY_AUTH["Authorization"] = "Bearer " + env_file(f"{RUN_DIR}/agents-init/rookery.env", "AGENTHOST_TOKEN")
+    have = {a.get("name") for a in rookery_up(1800) or []}
+    # Only a new agent may not take a service's name: one the Rookery has already is repaired as any other.
+    taken = [n for n, _, _ in AGENTS if n in RESERVED_AGENT_NAMES and n not in have]
     if taken:
         raise RuntimeError(f"these are Northworld's services' names, which an agent can't take: {taken}")
-    ROOKERY_AUTH["Authorization"] = "Bearer " + env_file(f"{RUN_DIR}/agents-init/rookery.env", "AGENTHOST_TOKEN")
-    rookery_up(1800)
     tried, added, ok = [], set(), True
     for name, harness, model in AGENTS:
         try:

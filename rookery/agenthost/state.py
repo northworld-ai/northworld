@@ -28,11 +28,11 @@ lock = threading.RLock()  # serialises every mutation of state and containers
 #                    "dreams": {"state", "detail"}},
 #          "dream": {"to": the window end of its last recorded dream (where the next one starts) | None,
 #                    "last": {"id", "state", "step", "detail", "started", "finished", "from", "to",
-#                             "traces", "dreamers": {dreamer: outcome}} | None},  (see "Bedtime")
-#          "dreamers": [the names of the Dreamers turned on for it],  (see "Dreamers"; not in its config)
+#                             "traces", "dreamers": {dreamer: outcome}} | None},  (see dreams/bedtime.py)
+#          "dreamers": [the names of the Dreamers turned on for it],  (see dreams/dreamers.py; not in its config)
 #          "schedule": {"every_hours": N, "since"} | {"daily_at": "HH:MM"}, each with "next" (when its next
 #                      dream is due) and "tick" (what its last due time did) | absent: Dream now only}
-#                      (see "Schedules"; not in its config)
+#                      (see dreams/schedules.py; not in its config)
 # On disk (save): {"_format": 1, "agents": <this map>}; a file without "_format"
 # (an agent name can never contain "_") is the map itself.
 state: dict[str, dict] = {}
@@ -42,7 +42,7 @@ dreaming: dict[str, threading.Thread] = {}  # name -> the thread running its dre
 # or {"name", "dir", "error"} for one that can't be used. `dreamers_read` says when, and any trouble.
 dreamer_registry: dict[str, dict] = {}
 dreamers_read: dict = {"at": None, "error": None}
-# Each model Dreamer's own wuji token (see "Dreamers that use a model"): Dreamer name -> {"id", "name", "token"},
+# Each model Dreamer's own wuji token (see dreams/dreamers.py): Dreamer name -> {"id", "name", "token"},
 # kept in dreamer_tokens_file() (no agent's: it isn't in STATE), and what last went wrong issuing or revoking one.
 dreamer_tokens: dict[str, dict] = {}
 dreamer_token_trouble: dict[str, str] = {}
