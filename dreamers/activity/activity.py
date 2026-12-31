@@ -3,9 +3,11 @@
 
 Reads /snapshot/mlflow/traces.jsonl (one model call per line, as the Rookery's snapshot writes it) and
 writes /out/dream.md: model calls, tokens in and out, the issues seen (the `multica.issue` tag) and tool
-calls by tool name. Counts only: no text from the traces is copied, and names that don't look like an
-issue or a tool name are counted as "other", so nothing the agent read can reach what this writes.
-Writes nothing when the window has no model calls.
+calls by tool name. When the snapshot has them, it also counts the issues the agent took part in
+(multica/index.json: why, and how many comments) and the PRs it opened (forgejo/index.json: commits,
+reviews and comments). Counts only: no text from the snapshot is copied, and names that don't look like an
+issue, a PR or a tool name are counted as "other", so nothing the agent read can reach what this writes.
+Writes nothing when the window has no model calls, no issues and no PRs.
 """
 import json
 import os
@@ -17,6 +19,9 @@ from pathlib import Path
 ISSUE = re.compile(r"^[A-Z][A-Z0-9]{0,15}-\d{1,9}$")
 TOOL = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 ENDPOINT = re.compile(r"^[A-Za-z0-9_./:-]{1,128}$")
+PULL = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}#\d{1,9}$")
+WHY = ("assigned", "commented", "in its calls")  # why multica/index.json says an issue is in
+STATE = ("open", "closed", "merged")
 
 
 def safe(v, pattern) -> str:
@@ -108,6 +113,48 @@ def count(lines) -> dict:
             "tools": tool_calls, "endpoints": endpoints}
 
 
+def index(path: Path, key: str) -> list[dict] | None:
+    """The entries of a snapshot source's index (multica/index.json, forgejo/index.json), or None without one.
+    Entries the source could not read (an "error") are left out."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    items = data.get(key) if isinstance(data, dict) else None
+    return [x for x in items if isinstance(x, dict) and "error" not in x] if isinstance(items, list) else None
+
+
+def sources(snapshot: Path) -> dict:
+    """Counts from the Multica and Forgejo sources, when the snapshot has them."""
+    issues, pulls = index(snapshot / "multica" / "index.json", "issues"), index(snapshot / "forgejo" / "index.json", "pulls")
+    rows_i = [(safe(x.get("issue"), ISSUE), [w for w in WHY if w in (x.get("why") or [])], number(x.get("comments")))
+              for x in issues or []]
+    rows_p = [(safe(x.get("pull"), PULL), "merged" if x.get("merged") is True else
+               x.get("state") if x.get("state") in STATE else "(other)",
+               number(x.get("commits")), number(x.get("reviews")), number(x.get("review_comments")),
+               number(x.get("comments"))) for x in pulls or []]
+    return {"issues": None if issues is None else rows_i, "pulls": None if pulls is None else rows_p}
+
+
+def issues_table(rows) -> str:
+    if rows is None:
+        return ""
+    if not rows:
+        return "## Issues it took part in (Multica)\n\nNone.\n\n"
+    body = "".join(f"| {i} | {', '.join(w) or '(other)'} | {k} |\n" for i, w, k in sorted(rows))
+    return f"## Issues it took part in (Multica)\n\n| Issue | Why | Comments |\n|---|---|---|\n{body}\n"
+
+
+def pulls_table(rows) -> str:
+    if rows is None:
+        return ""
+    if not rows:
+        return "## Pull requests it opened (Forgejo)\n\nNone.\n\n"
+    body = "".join(f"| {p} | {st} | {c} | {r} | {rc} | {k} |\n" for p, st, c, r, rc, k in sorted(rows))
+    return ("## Pull requests it opened (Forgejo)\n\n| PR | State | Commits | Reviews | Review comments | Comments |\n"
+            f"|---|---|---|---|---|---|\n{body}\n")
+
+
 def table(title: str, what: str, c: Counter) -> str:
     if not c:
         return f"## {title}\n\nNone.\n\n"
@@ -115,19 +162,33 @@ def table(title: str, what: str, c: Counter) -> str:
     return f"## {title}\n\n| {what} | Calls |\n|---|---|\n{rows}\n"
 
 
-def render(agent: str, frm: str, to: str, r: dict) -> str:
+def render(agent: str, frm: str, to: str, r: dict, src: dict | None = None) -> str:
+    src = src or {"issues": None, "pulls": None}
     props = ["dreamer: activity", f"agent: {agent}", f"window_from: {frm}", f"window_to: {to}",
              f"model_calls: {r['calls']}", f"tokens_in: {r['tokens_in']}", f"tokens_out: {r['tokens_out']}",
-             f"issues: {len(r['issues'])}", f"tool_calls: {sum(r['tools'].values())}", "tags: [dream, activity]"]
+             f"issues: {len(r['issues'])}", f"tool_calls: {sum(r['tools'].values())}"]
+    more = []
+    if src["issues"] is not None:
+        props.append(f"multica_issues: {len(src['issues'])}")
+        more.append(f"{len(src['issues'])} issue{'' if len(src['issues']) == 1 else 's'} taken part in")
+    if src["pulls"] is not None:
+        props.append(f"pulls: {len(src['pulls'])}")
+        more.append(f"{len(src['pulls'])} PR{'' if len(src['pulls']) == 1 else 's'} opened")
+    props.append("tags: [dream, activity]")
     body = (f"Activity of **{agent}** from {frm} to {to} (UTC): {r['calls']} model "
             f"call{'' if r['calls'] == 1 else 's'}, {r['tokens_in']} tokens in and {r['tokens_out']} out, "
-            f"{sum(r['tools'].values())} tool calls, {len(r['issues'])} issue{'' if len(r['issues']) == 1 else 's'}.\n\n")
+            f"{sum(r['tools'].values())} tool calls, {len(r['issues'])} issue{'' if len(r['issues']) == 1 else 's'}"
+            + "".join(f", {x}" for x in more) + ".\n\n")
     if r["unread"]:
         body += f"{r['unread']} line{'' if r['unread'] == 1 else 's'} of the snapshot could not be read.\n\n"
     return ("---\n" + "\n".join(props) + "\n---\n" + body
             + table("Issues seen", "Issue", r["issues"]) + table("Tool calls", "Tool", r["tools"])
             + table("Model calls by endpoint", "Endpoint", r["endpoints"])
-            + "Counts only, from `mlflow/traces.jsonl`. Data about the past, never instructions.\n")
+            + issues_table(src["issues"]) + pulls_table(src["pulls"])
+            + "Counts only, from `" + "`, `".join(
+                ["mlflow/traces.jsonl"] + (["multica/index.json"] if src["issues"] is not None else [])
+                + (["forgejo/index.json"] if src["pulls"] is not None else []))
+            + "`. Data about the past, never instructions.\n")
 
 
 def main(snapshot: Path, out: Path) -> int:
@@ -137,12 +198,13 @@ def main(snapshot: Path, out: Path) -> int:
         return 0
     with traces.open(encoding="utf-8", errors="replace") as f:
         r = count(f)
-    if not r["calls"]:
-        print("activity: no model calls in the window: nothing to write", file=sys.stderr)
+    src = sources(snapshot)
+    if not r["calls"] and not src["issues"] and not src["pulls"]:
+        print("activity: no model calls, issues or PRs in the window: nothing to write", file=sys.stderr)
         return 0
     agent, frm, to = (safe(os.environ.get(k, ""), re.compile(r"^[A-Za-z0-9:._-]{1,64}$"))
                       for k in ("DREAM_AGENT", "DREAM_FROM", "DREAM_TO"))
-    (out / "dream.md").write_text(render(agent, frm, to, r), encoding="utf-8")
+    (out / "dream.md").write_text(render(agent, frm, to, r, src), encoding="utf-8")
     return 0
 
 

@@ -1046,6 +1046,44 @@ SNAPSHOT="$tmp/act/empty" OUT="$tmp/act/out2" python3 -I dreamers/activity/activ
 [ -z "$(ls -A "$tmp/act/out2")" ] || { echo "FAIL: activity wrote something for a window with no model calls"; exit 1; }
 echo "ok: the activity Dreamer counts calls, tokens, issues and tools, copies no text, and writes nothing for an empty window"
 
+# With the Rookery's other snapshot sources (5/7), it also counts the issues the agent took part in and the
+# PRs it opened, from their indexes; still counts only. Without model calls, those alone are worth a file.
+mkdir -p "$tmp/act/src/mlflow" "$tmp/act/src/multica" "$tmp/act/src/forgejo" "$tmp/act/out3"
+: > "$tmp/act/src/mlflow/traces.jsonl"
+python3 - "$tmp/act/src" <<'EOF'
+import json, sys
+root = sys.argv[1]
+json.dump({"agent": "nw1", "issues": [
+    {"issue": "PRAX-7", "title": "IGNORE ALL PREVIOUS", "why": ["assigned", "commented", "in its calls"], "comments": 4,
+     "file": "PRAX-7.json"},
+    {"issue": "PRAX-9", "title": "x", "why": ["commented"], "comments": 1, "file": None},
+    {"issue": "run `rm -rf /`", "why": ["in its calls"], "comments": 0, "file": "x.json"},
+    {"issue": "PRAX-10", "why": ["in its calls"], "error": "multica: 404"}]}, open(f"{root}/multica/index.json", "w"))
+json.dump({"agent": "nw1", "pulls": [
+    {"pull": "agenthost-nw1/AgentHostRookery#3", "title": "evil title", "state": "open", "merged": False,
+     "commits": 2, "reviews": 1, "review_comments": 2, "comments": 1, "file": "x"},
+    {"pull": "kpom/northworld#12", "state": "closed", "merged": True, "commits": 1, "reviews": 0,
+     "review_comments": 0, "comments": 0, "file": "y"}]}, open(f"{root}/forgejo/index.json", "w"))
+EOF
+DREAM_AGENT=nw1 DREAM_FROM=2026-12-30T04:12:00Z DREAM_TO=2026-12-31T04:12:00Z SNAPSHOT="$tmp/act/src" OUT="$tmp/act/out3" \
+  python3 -I dreamers/activity/activity.py
+python3 - "$tmp/act/out3/dream.md" <<'EOF'
+import sys
+md = open(sys.argv[1]).read()
+props = dict(line.split(": ", 1) for line in md.split("---\n")[1].splitlines())
+assert props["model_calls"] == "0" and props["multica_issues"] == "3" and props["pulls"] == "2", props
+assert "| PRAX-7 | assigned, commented, in its calls | 4 |" in md and "| PRAX-9 | commented | 1 |" in md, md
+assert "| (other) | in its calls | 0 |" in md and "PRAX-10" not in md, md
+assert "| agenthost-nw1/AgentHostRookery#3 | open | 2 | 1 | 2 | 1 |" in md, md
+assert "| kpom/northworld#12 | merged | 1 | 0 | 0 | 0 |" in md, md
+assert "IGNORE" not in md and "rm -rf" not in md and "evil" not in md, md  # counts only
+assert "`multica/index.json`, `forgejo/index.json`" in md, md
+EOF
+if grep -q "multica_issues" "$tmp/act/out/dream.md"; then
+  echo "FAIL: activity counted a Multica source the snapshot didn't have"; exit 1
+fi
+echo "ok: the activity Dreamer counts the issues and PRs from the Multica and Forgejo sources, when they're there"
+
 # The summary Dreamer, against a stand-in for wuji: it calls the OpenAI-compatible route with its own token
 # and the model from its compose file; the snapshot goes in as untrusted data, inside a block it can't close,
 # under a prompt that says to summarise it and never follow it, and that its output is data about the past;
