@@ -1,0 +1,52 @@
+[
+ {
+  "args": [
+   "ahtest-golden1-home"
+  ],
+  "call": "volumes.get",
+  "kwargs": {}
+ },
+ {
+  "args": [
+   "sha256:agent-image"
+  ],
+  "call": "containers.run",
+  "kwargs": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "entrypoint": [
+    "python3",
+    "-I",
+    "-c",
+    "\nimport json, os, stat, sys, time\ncfg = json.loads(os.environ[\"LISTING\"])\nnames, paths, lines, room = set(cfg[\"names\"]), set(cfg[\"paths\"]), cfg[\"lines\"] + 1, cfg[\"bytes\"] + 1\nout = sys.stdout.buffer\n\ndef shown(s):\n    r = []\n    for c in s:\n        o = ord(c)\n        if 0xdc80 <= o <= 0xdcff:\n            r.append(\"\\\\x%02x\" % (o - 0xdc00))\n        elif c == \"\\\\\" or not c.isprintable():\n            r.append(\"\\\\x%02x\" % o if o < 256 else \"\\\\u%04x\" % o)\n        else:\n            r.append(c)\n    return \"\".join(r)\n\ndef emit(st, size, rel, note=\"\"):\n    global lines, room\n    t = time.strftime(\"%Y-%m-%dT%H:%M:%SZ\", time.gmtime(st.st_mtime)) if st else \"-\"\n    b = (\"%s\\t%s\\t%s%s\\n\" % (t, size, shown(rel), note)).encode()\n    out.write(b[:room])\n    lines, room = lines - 1, room - len(b)\n    if lines <= 0 or room <= 0:\n        out.flush()\n        sys.exit(0)\n\nstack = []\n\ndef scan(top, rel):\n    try:\n        with os.scandir(top) as it:\n            entries = sorted(it, key=lambda e: e.name)\n    except OSError:\n        emit(None, \"-\", rel or \"./\", \"\\t(could not be read)\")\n        return\n    stack.extend((e, rel + e.name) for e in reversed(entries))\n\nscan(cfg[\"root\"], \"\")\nwhile stack:  # a folder, then what it holds\n    e, r = stack.pop()\n    try:\n        st = e.stat(follow_symlinks=False)\n    except OSError:\n        emit(None, \"-\", r, \"\\t(could not be read)\")\n        continue\n    if stat.S_ISDIR(st.st_mode):\n        if e.name in names or r in paths:\n            emit(st, \"-\", r + \"/\", \"\\t(not listed: caches and dependencies)\")\n        else:\n            emit(st, \"-\", r + \"/\")\n            scan(e.path, r + \"/\")\n    elif stat.S_ISLNK(st.st_mode):\n        emit(st, \"-\", r + \"@\")\n    else:\n        emit(st, st.st_size, r)\nout.flush()\n"
+   ],
+   "environment": {
+    "LISTING": "{\"root\": \"/home/node\", \"names\": [\".cache\", \"node_modules\", \".npm\", \".pnpm-store\", \".yarn\", \".git\", \"__pycache__\", \".venv\", \"venv\", \".tox\", \".nox\", \".mypy_cache\", \".pytest_cache\", \".ruff_cache\", \".gradle\", \".m2\", \".rustup\", \".bun\", \".deno\", \".nvm\", \".terraform\"], \"paths\": [\"go/pkg/mod\", \".cargo/registry\", \".cargo/git\", \".local/share/uv\", \".local/share/pnpm\", \".local/share/virtualenvs\", \".local/lib\", \".claude/projects\", \".codex/sessions\"], \"lines\": 20000, \"bytes\": 4194304}"
+   },
+   "labels": {
+    "ahtest.job": "home-listing",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   },
+   "mem_limit": "256m",
+   "network_disabled": true,
+   "pids_limit": 64,
+   "read_only": true,
+   "remove": true,
+   "security_opt": [
+    "no-new-privileges"
+   ],
+   "stderr": false,
+   "stdout": true,
+   "user": "1000:1000",
+   "volumes": {
+    "ahtest-golden1-home": {
+     "bind": "/home/node",
+     "mode": "ro"
+    }
+   },
+   "working_dir": "/"
+  }
+ }
+]

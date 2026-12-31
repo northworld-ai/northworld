@@ -1,0 +1,47 @@
+{
+ "dir": "/tmp/golden/dreamers",
+ "dreamers": [
+  {
+   "about": "Counts what happened in the window",
+   "error": null,
+   "model": false,
+   "name": "activity",
+   "on_for": [
+    "golden1"
+   ],
+   "services": {
+    "dreamer": {
+     "built": true,
+     "image": "ahtest/dreamer-activity:908420d3bfa8d8af"
+    }
+   },
+   "timeout": 600,
+   "title": "Activity",
+   "token": null
+  },
+  {
+   "about": "What the agent worked on, and what went wrong",
+   "error": null,
+   "model": true,
+   "name": "summary",
+   "on_for": [
+    "golden1"
+   ],
+   "services": {
+    "dreamer": {
+     "built": true,
+     "image": "ahtest/dreamer-summary:03715cbba14333c0"
+    }
+   },
+   "timeout": 600,
+   "title": "Summary",
+   "token": {
+    "issued": true,
+    "name": "dreamer:summary"
+   }
+  }
+ ],
+ "error": null,
+ "read": "2026-12-31T04:12:00Z",
+ "unrevoked": []
+}
