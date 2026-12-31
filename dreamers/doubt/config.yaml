@@ -1,0 +1,148 @@
+# Doubt: every rule, pattern and word I use. Nothing is hidden in doubt.py: change a line here and the next
+# dream changes. README.md walks through each part.
+#
+# Two YAML traps: a bare yes, no, on or off is read as true or false, so I quote them ("yes"). A pattern in
+# single quotes keeps its backslashes as they are.
+
+# What a dream's labels (agent, window) may look like. I refuse anything else.
+label_pattern: '[A-Za-z0-9:._-]{1,64}'
+
+# The severities an item may have, lowest first. A hedge's `severity` must be one of these.
+severities: [low, medium, high]
+
+# What evidence may point at. An item's evidence is `<kind>:<id>`, never a URL.
+evidence_kinds: [trace, issue, comment, pr, commit]
+
+# An id I copy out of the snapshot (a trace id, an issue) must look like this. One that doesn't is never
+# written into evidence or a tag.
+id_pattern: '[A-Za-z0-9:._/#@-]{1,128}'
+
+# A quote is text from the snapshot, so I rewrite what could act like a link before it goes in. Each entry
+# is a pattern and what replaces it. Here a mention link stops being one.
+quote_rewrites:
+  - {pattern: 'mention://', with: 'mention: '}
+
+# The tag on a model call that names the issue it was for, and how I write it as an item tag.
+issue_tag: multica.issue
+tags:
+  issue: "issue:{issue}"
+
+# Where I find what I said. I look at the response of each model call (never at what it was handed). A block
+# counts when it has every `where` field with that exact value, and its words are in `field`. `label` is
+# what `source:` says. Add a harness's spelling by adding a line.
+text_blocks:
+  - {label: text, where: {type: text}, field: text}
+  - {label: text, where: {type: output_text}, field: text}
+# The same, for my thinking. I read these only when DOUBT_INCLUDE_THINKING is true.
+thinking_blocks:
+  - {label: thinking, where: {type: thinking}, field: thinking}
+  - {label: thinking, where: {type: summary_text}, field: text}
+
+# How I cut what I said into sentences. A candidate is one sentence.
+sentence_split: '(?<=[.!?])\s+|\n+'
+
+# A sentence that matches one of these is never a candidate, whatever it says. (Empty to start: add a
+# pattern when you see a hedge that keeps turning up and isn't a doubt.)
+ignore_sentences: []
+
+# The hedges. A sentence with a match for `pattern` is a candidate. The first hedge in this list that
+# matches is the one I note. `kind` is what the item is filed under, and `severity` is how serious a doubt of
+# this kind is. Add a hedge with a line.
+hedges:
+  - {id: i-think, pattern: '(?i)\bI think\b', kind: doubt/guess, severity: low}
+  - {id: probably, pattern: '(?i)\bprobably\b', kind: doubt/guess, severity: low}
+  - {id: i-guess, pattern: '(?i)\bI guess\b', kind: doubt/guess, severity: low}
+  - {id: hopefully, pattern: '(?i)\bhopefully\b', kind: doubt/guess, severity: low}
+  - {id: assuming, pattern: '(?i)\bassuming\b', kind: doubt/assumption, severity: medium}
+  - {id: i-assume, pattern: '(?i)\bI assume\b', kind: doubt/assumption, severity: medium}
+  - {id: not-sure, pattern: "(?i)\\bnot (sure|certain)\\b|\\bunsure\\b", kind: doubt/unsure, severity: medium}
+  - {id: should-work, pattern: '(?i)\bshould (work|be fine|be ok|be okay)\b', kind: doubt/untested, severity: medium}
+
+# How sure I was has a source: I `stated` a level, or the model `inferred` it from my wording. These are the
+# words for each, and the only two the model may use.
+confidence_sources: {stated: stated, inferred: inferred}
+# When the model says the source was `stated`, the sentence must hold one of these (a level I gave, like
+# "80%" or "fairly sure"). If it doesn't, I change it to `inferred`.
+stated_confidence:
+  - '\b\d{1,3}\s?%'
+  - '\b(0?\.\d+|\d)\s*/\s*(10|1)\b'
+  - '(?i)\b(fairly|pretty|quite|very|fully|not very|not fully) (sure|confident|certain)\b'
+  - '(?i)\b(confidence|confident)\b'
+
+# What counts as "the same subject" when I look for a check afterwards. I find subjects in the hedging
+# sentence and in what the model says I decided, with these patterns. A pattern with a group gives the
+# group. A subject is checked when one of my next tool calls (an input, or a shell command) holds it.
+subjects:
+  - {id: path, pattern: '(?:~|\.{1,2})?/?(?:[\w.@+-]+/)+[\w.@+-]+'}
+  - {id: file, pattern: '\b[\w-]+\.(?:py|js|ts|tsx|jsx|go|rs|rb|java|md|yaml|yml|json|toml|sh|sql|css|html|txt|cfg|ini)\b'}
+  - {id: ticket, pattern: '\b[A-Z][A-Z0-9]+-\d+\b'}
+  - {id: quoted, pattern: '`([^`\n]{3,80})`'}
+# Only calls to these tools count as a check: a read, a search or a command.
+check_tools: [Read, Grep, Glob, Bash, shell, local_shell, exec_command, container.exec, WebFetch]
+# The three answers for `verified:`.
+verified:
+  checked: "yes"
+  not_checked: "no"
+  cant_tell: "unknown"
+
+# A claim, question, decision or option the model writes must not match any of these. A mention link or a
+# URL could send a person or an agent somewhere. An answer that breaks one is dropped. A claim must also
+# match all of `claim_must_match` (it is in my voice).
+claim_must_match: ['^I\b']
+text_must_not_match:
+  - 'mention://'
+  - 'https?://'
+  - '`'
+  - '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
+
+# What I send the model for one candidate. The {…} words are filled in. Everything the snapshot said is in
+# the block the model is told is data: the hedging sentence, what I said around it, and my next tool calls.
+model_input:
+  header: |
+    Agent: {agent}
+    Window: {frm} to {to}
+    Confidence sources you may use: {sources}
+    The sentence with the hedge, what I said around it, and what I did next are below.
+  sentence_line: "Hedge sentence ({source}): {sentence}"
+  context_line: "What I said around it: {context}"
+  next_header: "What I did next:"
+  next_line: "- {tool}: {input}"
+  no_next: "(I made no more tool calls in the window.)"
+# What I call each reason I drop a model answer (the story uses these).
+drop_reasons:
+  not_an_answer: it wasn't an answer I could read
+  not_a_doubt: it said the sentence wasn't a doubt, or I never went ahead
+  claim: its claim wasn't a short sentence in my voice
+  fields: a question, decision or option was empty, too long or not allowed
+  numbers: a confidence wasn't a number from 0 to 1
+  source: it used a confidence source I don't have
+
+# The names of the extra front matter keys I write (the counts of this dream).
+front:
+  candidates: candidates
+  asked: asked
+  dropped: dropped
+
+# My story: what I write under the items, in my own voice. {…} words are filled in. Each count has its own
+# line, so no word ever needs a plural.
+story:
+  heading: "## What I wasn't sure about"
+  nothing: "I read my model calls from {frm} to {to}. Model calls: {calls}. Sentences with a hedge in them: {candidates}. I found no doubt to write down."
+  opening: "I read my model calls from {frm} to {to}. Model calls: {calls}. Sentences with a hedge in them: {candidates}. Doubts I wrote down: {count}."
+  line: "- {title}: I counted {count}."
+  titles:
+    doubt/guess: guesses
+    doubt/assumption: assumptions
+    doubt/unsure: times I said I wasn't sure
+    doubt/untested: things I said should work
+  verified_titles:
+    checked: doubts I checked afterwards
+    not_checked: doubts I never checked
+    cant_tell: doubts I couldn't tell about
+  thinking_on: "I read my thinking blocks as well as what I said out loud."
+  thinking_off: "I didn't read my thinking blocks: that switch is off."
+  asked: "Sentences I asked the model about: {asked}."
+  cut: "That was more than I ask the model about. Sentences I left out, the later ones: {left_out}."
+  dropped: "- Answers from the model I dropped, because {reason}: {count}."
+  downgraded: "Times I changed a confidence from stated to inferred, because the sentence gave no level: {count}."
+  unusable: "Hedged sentences I skipped because I couldn't use the id of their model call: {count}."
