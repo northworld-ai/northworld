@@ -1,0 +1,87 @@
+[
+ {
+  "args": [
+   "ahtest-golden1-home"
+  ],
+  "call": "volumes.create",
+  "kwargs": {
+   "labels": {
+    "ahtest.managed": "true"
+   }
+  }
+ },
+ {
+  "args": [
+   "ahtest-golden1-dreams"
+  ],
+  "call": "volumes.create",
+  "kwargs": {
+   "labels": {
+    "ahtest.managed": "true"
+   }
+  }
+ },
+ {
+  "args": [
+   "ahtest/agent:latest"
+  ],
+  "call": "containers.create",
+  "kwargs": {
+   "cap_drop": [
+    "NET_RAW",
+    "MKNOD",
+    "AUDIT_WRITE"
+   ],
+   "environment": {
+    "AGENTHOST_NAME": "golden1",
+    "ANTHROPIC_BASE_URL": "http://wuji.agents:8080/gateway/anthropic",
+    "ANTHROPIC_CUSTOM_HEADERS": "X-Wuji-Token: wuji-golden-token\nX-Multica-Agent: golden1",
+    "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-golden-login",
+    "FOO": "bar",
+    "FORGEJO_SSH_PORT": "2222",
+    "FORGEJO_TOKEN": "fj-golden-token",
+    "FORGEJO_URL": "http://forgejo.test",
+    "FORGEJO_USER": "ahtest-golden1",
+    "GIT_EMAIL": "ahtest-golden1@noreply.forgejo.test",
+    "GREETING": "hello world",
+    "MULTICA_SERVER_URL": "http://multica.test",
+    "MULTICA_TOKEN": "mul-golden-token",
+    "MY_SECRET": "sk-golden-secret",
+    "WUJI_TOKEN": "wuji-golden-token",
+    "WUJI_URL": "http://wuji.agents:8080"
+   },
+   "hostname": "golden1",
+   "labels": {
+    "ahtest.config": "ca80c2b6e02bbb7d",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   },
+   "mem_limit": "256m",
+   "memswap_limit": "256m",
+   "name": "ahtest-golden1",
+   "nano_cpus": 500000000,
+   "network": "ahtest",
+   "pids_limit": 1024,
+   "privileged": false,
+   "restart_policy": {
+    "Name": "unless-stopped"
+   },
+   "user": "1000:1000",
+   "volumes": {
+    "ahtest-golden1-dreams": {
+     "bind": "/dreams",
+     "mode": "ro"
+    },
+    "ahtest-golden1-home": {
+     "bind": "/home/node",
+     "mode": "rw"
+    }
+   }
+  }
+ },
+ {
+  "args": [],
+  "call": "container(ahtest-golden1).start",
+  "kwargs": {}
+ }
+]
