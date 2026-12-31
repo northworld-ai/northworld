@@ -11,8 +11,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agenthost.config import (
-    AGENT_NAME, ENV_DENY, ENV_NAME, HARNESSES, MODEL_NAME, PREFIX, RESERVED_AGENT_NAMES, SECRET_NAME, STATE,
-    WUJI_CLAUDE_OWNED, own_credentials,
+    AGENT_NAME, AGENTHOST_OWNED, ENV_DENY, ENV_NAME, HARNESSES, MODEL_NAME, PREFIX, RESERVED_AGENT_NAMES,
+    SECRET_NAME, STATE, own_credentials,
 )
 
 
@@ -103,9 +103,9 @@ class Spec(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def _wuji_owns_claude_vars(self):
+    def _agenthost_owns_its_vars(self):
         for k in [*self.env, *self.secrets]:
-            if k in WUJI_CLAUDE_OWNED:
+            if k in AGENTHOST_OWNED:
                 raise ValueError(f"variable not allowed: {k} is set by AgentHost")
         return self
 

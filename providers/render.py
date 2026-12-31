@@ -41,12 +41,12 @@ KINDS = {
         "env": "Stored in MLflow; it never enters an agent.",
     },
     "agent": {
-        "held": "the Rookery, which gives it to every agent container it creates",
-        "readers": "every agent and anything it runs; the Rookery",
-        "per_agent": "No. One token is shared by every agent: revoking it stops them all",
+        "held": "the Rookery, which gives it to every agent container whose harness uses it",
+        "readers": "every agent whose harness uses it, and anything it runs; the Rookery",
+        "per_agent": "No. One token is shared by every agent that holds it: revoking it stops them all",
         "recorded": "Calls an agent makes through wuji. Nothing stops an agent using the credential to call the provider directly, and those calls are not recorded",
-        "where": "the Rookery's share of the secrets volume, then every agent container's environment",
-        "env": "Every agent gets it; its calls still go through wuji and MLflow and are recorded.",
+        "where": "the Rookery's share of the secrets volume, then the environment of every agent container whose harness uses it",
+        "env": "Every agent whose harness uses it gets it; its calls still go through wuji and MLflow and are recorded.",
     },
 }
 BOTH_READ = "Anyone who can run `docker` on this machine can read every secret."

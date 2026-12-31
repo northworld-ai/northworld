@@ -11,11 +11,11 @@ Every way Northworld gets a model has one secret in `.env`, and the provider tab
 | | Claude Code login | Ollama Cloud key | OpenAI API key |
 |---|---|---|---|
 | `.env` variable | `CLAUDE_CODE_OAUTH_TOKEN` | `OLLAMA_API_KEY` | `OPENAI_API_KEY` |
-| Held by | agent: the Rookery, which gives it to every agent container it creates | gateway: wuji, which writes it into MLflow | gateway: wuji, which writes it into MLflow |
-| Who can read it | every agent and anything it runs; the Rookery | wuji and MLflow. Not an agent container: no agent's environment, files or volumes carry it | wuji and MLflow. Not an agent container: no agent's environment, files or volumes carry it |
-| Revoke one agent's access | No. One token is shared by every agent: revoking it stops them all | Yes, in the sense that matters: an agent calls with its own wuji token, which is revoked when the agent is deleted. The key itself never leaves the gateway | Yes, in the sense that matters: an agent calls with its own wuji token, which is revoked when the agent is deleted. The key itself never leaves the gateway |
+| Held by | agent: the Rookery, which gives it to every agent container whose harness uses it | gateway: wuji, which writes it into MLflow | gateway: wuji, which writes it into MLflow |
+| Who can read it | every agent whose harness uses it, and anything it runs; the Rookery | wuji and MLflow. Not an agent container: no agent's environment, files or volumes carry it | wuji and MLflow. Not an agent container: no agent's environment, files or volumes carry it |
+| Revoke one agent's access | No. One token is shared by every agent that holds it: revoking it stops them all | Yes, in the sense that matters: an agent calls with its own wuji token, which is revoked when the agent is deleted. The key itself never leaves the gateway | Yes, in the sense that matters: an agent calls with its own wuji token, which is revoked when the agent is deleted. The key itself never leaves the gateway |
 | Calls recorded | Calls an agent makes through wuji. Nothing stops an agent using the credential to call the provider directly, and those calls are not recorded | Every call made with it: only wuji and MLflow have the key, and they record each call, tagged by agent | Every call made with it: only wuji and MLflow have the key, and they record each call, tagged by agent |
-| The risk | MLflow cannot hold a subscription login, so every agent container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it. | Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded. | Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded. Every call is billed to your OpenAI account. |
+| The risk | MLflow cannot hold a subscription login, so every Claude Code agent's container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it. | Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded. | Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded. Every call is billed to your OpenAI account. |
 | What a leak costs | Whoever has the token can use your Claude subscription until you revoke it. | Whoever has the key can run Ollama Cloud models on your account until you revoke it. | Whoever has the key can use your OpenAI account's API, and be billed to it, until you revoke it. A spend limit in OpenAI's dashboard caps what a leaked or runaway key costs. |
 | After a leak | Revoke it in your Claude account, make a new one with `claude setup-token`, put it in `.env` and run `just up`. Every agent then uses the new one. | Delete the key at https://ollama.com/settings/keys, make another, put it in `.env` and run `just up`. | Delete the key in OpenAI's dashboard (https://platform.openai.com/api-keys), make another, put it in `.env` and run `just up`. |
 
@@ -26,8 +26,8 @@ Anyone who can run `docker` on this machine can read every secret. The Docker so
 ### Claude Code login
 
 - Enables **Claude Code** (`harness` `claude`); set `CLAUDE_CODE_OAUTH_TOKEN` in `.env`.
-- Held by **agent**: the Rookery's share of the secrets volume, then every agent container's environment.
-- MLflow cannot hold a subscription login, so every agent container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it.
+- Held by **agent**: the Rookery's share of the secrets volume, then the environment of every agent container whose harness uses it.
+- MLflow cannot hold a subscription login, so every Claude Code agent's container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it.
 - Leak: Whoever has the token can use your Claude subscription until you revoke it.
 - After a leak: Revoke it in your Claude account, make a new one with `claude setup-token`, put it in `.env` and run `just up`. Every agent then uses the new one.
 

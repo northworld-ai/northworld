@@ -15,8 +15,9 @@ Two ways to read it:
   lenient  `read(path)` with tomllib alone, then `usable(table, where)` raises
            TableError at the first thing the Rookery can't use. Extra keys are
            fine, and a harness no provider enables is allowed. The Rookery
-           (rookery/agenthost/harnesses.py) uses this, and `public(table, where)`
-           for the heartbeat's list of providers.
+           (rookery/agenthost/harnesses.py) uses this, `public(table, where)`
+           for the heartbeat's list of providers, and `secrets(table, where)`
+           for which secret it gives which agents.
 
 `wuji_problems(table, wuji)` checks the table against wuji's wuji.toml: every
 `wuji_connection` is a connection there, and the provider's secret is the key
@@ -151,12 +152,7 @@ def problems(table: dict) -> list:
             bad(f"{where}: harness {p['harness']!r} has no [harness.{p['harness']}] section")
         s = p.get("secret")
         if isinstance(s, str):
-            if not rules.SECRET_NAME.fullmatch(s):
-                bad(f"{where}: secret {s!r} is an environment variable name (A-Z, 0-9, _)")
-            elif not rules.SECRET_SHAPE.search(s):
-                bad(f"{where}: secret {s} must end in _KEY, _TOKEN or _SECRET, so the Rookery treats it as a credential")
-            if s.startswith(rules.SECRET_RESERVED_PREFIXES) or s in rules.SECRET_RESERVED_NAMES:
-                bad(f"{where}: secret {s} is a name Northworld or an agent's environment uses itself")
+            out.extend(f"{where}: {why}" for why in secret_name_problems(s))
             if s in secrets:
                 bad(f"{where}: secret {s} is already {secrets[s]}'s")
             secrets.setdefault(s, name)
@@ -188,6 +184,19 @@ def problems(table: dict) -> list:
     for name in hs:
         if name not in used:
             bad(f"harness.{name}: no provider enables it")
+    return out
+
+
+def secret_name_problems(s: str) -> list:
+    """What is wrong with `s` as a provider's secret's name (rules.py): empty when it is fine. The strict checks
+    list these, and the Rookery refuses to start on an agent-held one (secrets), as it hands that name over."""
+    out = []
+    if not rules.SECRET_NAME.fullmatch(s):
+        out.append(f"secret {s!r} is an environment variable name (A-Z, 0-9, _)")
+    elif not rules.SECRET_SHAPE.search(s):
+        out.append(f"secret {s} must end in _KEY, _TOKEN or _SECRET, so the Rookery treats it as a credential")
+    if s.startswith(rules.SECRET_RESERVED_PREFIXES) or s in rules.SECRET_RESERVED_NAMES:
+        out.append(f"secret {s} is a name Northworld or an agent's environment uses itself")
     return out
 
 
@@ -248,6 +257,22 @@ def public(table: dict, where: str = "the provider table") -> list:
         if pr.get("held_by") not in HELD_BY or not isinstance(pr.get("title"), str):
             raise TableError(f"{where}: provider.{name}: held_by is gateway or agent, and title is text")
         out.append({"name": name, "title": pr["title"], "held_by": pr["held_by"]})
+    return out
+
+
+def secrets(table: dict, where: str = "the provider table") -> list:
+    """A usable table's providers as [{"name", "harness", "secret", "held_by"}], in its order: which secret, by
+    name, enables which harness, and who holds it. The Rookery gives each agent-held one to every agent whose
+    harness it enables, so an agent-held secret's name is held to the strict rules (secret_name_problems): a
+    table that named, say, one of the Rookery's own tokens there would hand that token to agents. TableError
+    at the first problem."""
+    out = []
+    for name, p in (table.get("provider") or {}).items():
+        if p.get("held_by") not in HELD_BY:
+            raise TableError(f"{where}: provider.{name}: held_by is gateway or agent")
+        if p["held_by"] == "agent" and (why := secret_name_problems(p["secret"])):
+            raise TableError(f"{where}: provider.{name}: {why[0]}")
+        out.append({"name": name, "harness": p["harness"], "secret": p["secret"], "held_by": p["held_by"]})
     return out
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from agenthost.client import gone_is_fine, json_call
 from agenthost.config import (
-    CLAUDE_CODE_OAUTH_TOKEN, DREAM_TRACES_MAX_MB, MLFLOW_URL, WUJI_ADMIN_TOKEN, WUJI_ADMIN_URL, WUJI_AGENT_URL,
+    DREAM_TRACES_MAX_MB, MLFLOW_URL, WUJI_ADMIN_TOKEN, WUJI_ADMIN_URL, WUJI_AGENT_URL, agent_secrets,
 )
 from agenthost.dreams.snapshot import Source, plural, size_text
 from agenthost.state import (
@@ -72,7 +72,9 @@ def wuji_revoke(n: str, a: dict):
 
 def wuji_env(n: str, a: dict) -> dict:
     """Environment that sends every runtime's model calls through wuji: its address and token for codex and
-    opencode, and Claude Code's base URL, token header and subscription login.
+    opencode, and Claude Code's base URL and token header. With them, each agent-held secret (the provider
+    table's held_by = "agent", such as Claude Code's subscription login) that is set and that the agent's
+    harness uses, by the name the table gives it (config.py's agent_secrets): no other agent gets it.
 
     codex and opencode are configured by entrypoint.sh (a provider in each one's global config, reading
     WUJI_URL and WUJI_TOKEN); the board's daemon sets OPENCODE_CONFIG_CONTENT itself. The token is sent as
@@ -83,8 +85,7 @@ def wuji_env(n: str, a: dict) -> dict:
     if not t:
         raise ValueError("wuji is not configured: set WUJI_URL and WUJI_ADMIN_TOKEN in .env")
     env = {"WUJI_URL": WUJI_AGENT_URL, "WUJI_TOKEN": t["token"]}
-    if CLAUDE_CODE_OAUTH_TOKEN:
-        env |= {"CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_CODE_OAUTH_TOKEN}
+    env |= agent_secrets(a["spec"]["harness"])
     env |= {"ANTHROPIC_BASE_URL": f"{WUJI_AGENT_URL}/gateway/anthropic",
             "ANTHROPIC_CUSTOM_HEADERS": f"X-Wuji-Token: {t['token']}\nX-Multica-Agent: {n}"}
     return env

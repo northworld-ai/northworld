@@ -47,7 +47,7 @@ The three rules, and what enforces each:
 
   | Model credential | Held by |
   |---|---|
-  | Claude Code login (`CLAUDE_CODE_OAUTH_TOKEN`) | your `.env`, then the Rookery, which gives it to every agent container it creates |
+  | Claude Code login (`CLAUDE_CODE_OAUTH_TOKEN`) | your `.env`, then the Rookery, which gives it to every agent container whose harness uses it |
   | Ollama Cloud key (`OLLAMA_API_KEY`) | your `.env`, then wuji, which writes it into MLflow |
   | OpenAI API key (`OPENAI_API_KEY`) | your `.env`, then wuji, which writes it into MLflow |
 
@@ -74,7 +74,7 @@ The Rookery's own guarantees are written once, in `rookery/agenthost/__init__.py
 - A backup (`just backup`) holds every secret, `.env` included. It is made readable by you alone; wherever you copy it, it is worth what `.env` and the secrets volume are.
 - Anyone who uses your browser, signed in, is you everywhere. Sign out on the home page to stop that.
 <!-- providers:against:begin -->
-- The Claude Code login: MLflow cannot hold a subscription login, so every agent container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it.
+- The Claude Code login: MLflow cannot hold a subscription login, so every Claude Code agent's container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it.
 <!-- providers:against:end -->
 - Agents can reach the internet, by design, and nothing outside the agents' network is blocked. Anything an agent holds, or can read, can leave that way. It holds its own revocable tokens (Forgejo, wuji, and its own Multica runtime account's — a plain member of this workspace, workspace-bound and expiring), plus any model credential agents hold (see [credentials](credentials.md)).
 - Branch protection is on `starter` only. An agent can push straight to `main` of any other repository in the organisation.

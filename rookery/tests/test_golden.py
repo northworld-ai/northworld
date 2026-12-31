@@ -238,8 +238,9 @@ def docker(monkeypatch):
     monkeypatch.setattr(ah, "build", lambda fresh=False: type("Img", (), {"id": AGENT_IMAGE_ID})())
     for k, v in dict(FORGEJO_URL="http://forgejo.test", FORGEJO_SSH_PORT="2222", MULTICA_SERVER_URL="http://multica.test",
                      WUJI_URL="http://wuji.control:8080", WUJI_AGENT_URL="http://wuji.agents:8080",
-                     WUJI_ADMIN_TOKEN="wuji-admin", CLAUDE_CODE_OAUTH_TOKEN="sk-ant-golden-login").items():
+                     WUJI_ADMIN_TOKEN="wuji-admin").items():
         monkeypatch.setattr(ah, k, v)
+    monkeypatch.setitem(ah.AGENT_SECRETS, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-golden-login")
     monkeypatch.setitem(ah.state, "golden1", json.loads(json.dumps(AGENT)))
     monkeypatch.setattr(ah, "container", lambda n: None)
     return dk

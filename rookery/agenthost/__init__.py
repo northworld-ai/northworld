@@ -37,9 +37,12 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     Enforced in `board:multica_account`, `setup:container_env`.
   * Every agent's model calls go through wuji (the model proxy in front of
     MLflow). Each agent gets its own wuji token, issued here with wuji's admin
-    token and revoked when the agent is deleted, plus the Claude subscription
-    login from .env for Claude Code. Neither admin token enters an agent container.
-    Enforced in `gateway:wuji_token`, `gateway:wuji_env`, `gateway:wuji_revoke`.
+    token and revoked when the agent is deleted, plus each secret the provider
+    table holds in agents (`held_by = "agent"`, such as the Claude subscription
+    login) that is set in .env and that its harness uses; no other agent gets it.
+    Such a secret's name follows the table's rules for one, so it can't name a
+    credential of AgentHost's. Neither admin token enters an agent container.
+    Enforced in `gateway:wuji_token`, `gateway:wuji_env`, `config:agent_secrets`, `gateway:wuji_revoke`.
   * Each agent has a dreams repository in Forgejo, `<FORGEJO_DREAMS_ORG>/<name>`,
     that only AgentHost writes to, with FORGEJO_DREAMS_TOKEN: a token of a Forgejo
     user of its own that owns that private organisation and nothing else, with no

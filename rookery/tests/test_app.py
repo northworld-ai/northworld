@@ -341,7 +341,7 @@ def agents_wuji(wuji, monkeypatch):
     """wuji is required, so every test runs against one: wuji itself. Tests that need it unset monkeypatch
     it away."""
     monkeypatch.setattr(ah, "WUJI_AGENT_URL", "http://wuji:8080")
-    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-rookery-login")
+    monkeypatch.setitem(ah.AGENT_SECRETS, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-rookery-login")
     return wuji
 
 

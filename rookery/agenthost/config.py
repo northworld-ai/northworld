@@ -128,18 +128,15 @@ WUJI_URL = E.get("WUJI_URL", "").rstrip("/")
 WUJI_AGENT_URL = E.get("WUJI_AGENT_URL", WUJI_URL).rstrip("/")
 WUJI_ADMIN_URL = E.get("WUJI_ADMIN_URL", WUJI_URL).rstrip("/")
 WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
-# The Claude subscription login (`claude setup-token`) given to every agent's Claude Code.
-# There is no API key: MLflow cannot hold this login, so each Claude Code container sends it itself.
-CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
 # The harnesses an agent can be registered with in Multica. Each is a CLI in the agent image whose
 # runtime the container's daemon registers, under `provider`. They come from Northworld's provider
 # table (AGENTHOST_PROVIDERS_FILE, see harnesses.py), which is required: without a usable one,
 # AgentHost refuses to start and says why. `model` is what an agent gets when none is given
 # (AGENTHOST_<HARNESS>_MODEL overrides it): the provider's own model name, which wuji serves.
 # `ready` says whether this AgentHost can run it. AGENTHOST_HARNESSES, when set (Northworld sets it,
-# from which model credentials exist), lists the ready ones; when unset, Claude Code is ready with a
-# Claude login and every other harness is. A new harness also needs its CLI in the image and its wiring
-# by name, in gateway.py (wuji_env) and the image's entrypoint.sh.
+# from which model credentials exist), lists the ready ones; when unset, a harness only agent-held secrets
+# enable is ready when this AgentHost holds one of them, and every other harness is. A new harness also
+# needs its CLI in the image and its wiring by name, in gateway.py (wuji_env) and the image's entrypoint.sh.
 PROVIDERS_FILE = E.get("AGENTHOST_PROVIDERS_FILE", "")
 ENABLED_HARNESSES = E.get("AGENTHOST_HARNESSES")  # None: unset
 # Which providers have their secret set, by name (Northworld sets it; no values, only names), and the
@@ -148,15 +145,32 @@ PROVIDERS_ON = E.get("AGENTHOST_PROVIDERS_ON")  # None: unset
 try:
     HARNESS_TABLE = harness_table.load(PROVIDERS_FILE)
     PROVIDERS = harness_table.load_providers(PROVIDERS_FILE)
+    SECRETS = harness_table.load_secrets(PROVIDERS_FILE)
 except harness_table.TableError as e:
     raise SystemExit(f"AgentHost needs a usable provider table: {e}")
+# The secrets every agent whose harness they enable holds: the table's agent-held ones (held_by = "agent"),
+# such as the Claude subscription login (`claude setup-token`), which MLflow cannot hold, so each Claude Code
+# container sends it itself. Northworld puts them in this service's environment (its share of the secrets),
+# by the names the table gives; empty when unset. AgentHost gives each one that is set to every agent whose
+# harness it enables (agent_secrets), and to no other, and redacts them all as its own (own_credentials).
+AGENT_SECRETS = {p["secret"]: E.get(p["secret"], "") for p in SECRETS if p["held_by"] == "agent"}
+
+
+def agent_secrets(harness: str) -> dict:
+    """The agent-held secrets that are set and that `harness` uses, by name: what an agent with it is given."""
+    return {p["secret"]: v for p in SECRETS
+            if p["held_by"] == "agent" and p["harness"] == harness and (v := AGENT_SECRETS.get(p["secret"]))}
 
 
 def _ready(name: str):
+    mine = [p for p in SECRETS if p["harness"] == name]
+
     def ready() -> bool:
         if ENABLED_HARNESSES is not None:
             return name in [h.strip() for h in ENABLED_HARNESSES.split(",")]
-        return bool(CLAUDE_CODE_OAUTH_TOKEN) if name == "claude" else True
+        # Unset: it can't know of a gateway-held secret (wuji holds those), so only a harness whose every
+        # provider is agent-held waits for one of them here.
+        return not mine or any(p["held_by"] == "gateway" or AGENT_SECRETS.get(p["secret"]) for p in mine)
     return ready
 
 
@@ -164,9 +178,10 @@ HARNESSES = {
     name: {**h, "model": E.get(f"AGENTHOST_{name.upper().replace('-', '_')}_MODEL", h["model"]), "ready": _ready(name)}
     for name, h in HARNESS_TABLE.items()}
 MODEL_NAME = rules.MODEL_NAME.pattern
-# Set by AgentHost for Claude Code, so an agent's own env/secrets may not set them.
-WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
-                     "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+# Set by AgentHost, so an agent's own env/secrets may not set them: Claude Code's way to wuji, and every
+# agent-held secret's name (whether or not the agent's harness uses it).
+AGENTHOST_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
+                   "ANTHROPIC_AUTH_TOKEN", *AGENT_SECRETS)
 IMAGES_DIR = Path(__file__).parent / "images"
 IMAGE = f"{PREFIX}/agent:latest"  # one image for every agent: claude, codex, opencode, multica
 LABEL = f"{PREFIX}.managed"
@@ -213,4 +228,4 @@ if missing := [k for k, v in REQUIRED.items() if not v]:
 def own_credentials() -> list[str]:
     """AgentHost's own credentials (never an agent's), in the order redaction looks for them."""
     return [MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN, FORGEJO_DREAMS_TOKEN, WUJI_ADMIN_TOKEN,
-            CLAUDE_CODE_OAUTH_TOKEN]
+            *AGENT_SECRETS.values()]

@@ -72,7 +72,7 @@ The roles also supply steps 2 to 4: `forge.TEAM`, `board.AGENT` and `forge.DREAM
 - every model call goes through wuji, with that token;
 - trace reads from MLflow: experiments, a trace search by the `wuji.token` tag, and fetching traces in batches.
 
-**Settings:** `WUJI_URL`, `WUJI_ADMIN_TOKEN` (and `WUJI_ADMIN_URL`, `WUJI_AGENT_URL`), `CLAUDE_CODE_OAUTH_TOKEN`, and `MLFLOW_URL`, which dreams need.
+**Settings:** `WUJI_URL`, `WUJI_ADMIN_TOKEN` (and `WUJI_ADMIN_URL`, `WUJI_AGENT_URL`), each agent-held secret the provider table names (`CLAUDE_CODE_OAUTH_TOKEN`), and `MLFLOW_URL`, which dreams need.
 
 ## Fleet: Docker
 
