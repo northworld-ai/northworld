@@ -8,7 +8,7 @@ The short version is in the [README](../README.md): clone, then `./install.sh`. 
   - Give Docker about 4 CPUs, 8 GB of memory and 15 GB of disk.
 - **On Windows, WSL.** Run the wizard (and `just`) from a WSL terminal, with Docker Desktop's WSL integration turned on.
 - **[just](https://just.systems)** (optional; `brew install just`). Every recipe is either the wizard or a plain `docker compose` command, listed in [Day to day](using.md#day-to-day), so you can skip it.
-- **A model key.** A Claude subscription login (`claude setup-token`) or an Ollama Cloud key, or both.
+- **A model key.** A Claude subscription login (`claude setup-token`), an Ollama Cloud key or an OpenAI API key: any or all. [Where model credentials live](credentials.md) says who holds each, and what a leak costs.
 - **Internet access.** The first start downloads images and builds the Rookery and wuji from their public repositories, [northworld-ai/rookery](https://github.com/northworld-ai/rookery) and [northworld-ai/wuji](https://github.com/northworld-ai/wuji). After that, agents use it for model calls and package installs.
 
 ## The wizard
@@ -21,7 +21,7 @@ git clone https://github.com/northworld-ai/northworld.git && cd northworld
 `install.sh` is a wizard. It walks you through six steps and tells you how to fix anything it finds:
 
 1. **Checks this machine.** Docker and Compose are installed, running and new enough. Docker has enough CPUs, memory and disk. Both ports are free: the web port and git's SSH port. The sources the Rookery and wuji build from can be reached. With rootless Docker, it also checks that the ports can be opened, and offers the one-time fix.
-2. **Asks for your settings.** It asks for your username, email and password (or generates one), and a model key. Then the starting agents, each with its harness and model (default `richard=claude:claude-sonnet-5-5`, or `richard=opencode:wuji/glm-5.3` without a Claude login), Multica's issue prefix (default `NW`), the git URLs of repositories for the agents to work on (if any), the domain, the web port and the git SSH port. Enter keeps the value shown. It shows a summary, then writes `.env` (mode 0600) and keeps its comments.
+2. **Asks for your settings.** It asks for your username, email and password (or generates one), and a model key. Then the starting agents, each with its harness and model (default `richard=claude:claude-sonnet-5-5`, or, without a Claude login, the harness of the next key you gave: `richard=opencode:wuji/glm-5.3` or `richard=codex:gpt-5.5`), Multica's issue prefix (default `NW`), the git URLs of repositories for the agents to work on (if any), the domain, the web port and the git SSH port. Enter keeps the value shown. It shows a summary, then writes `.env` (mode 0600) and keeps its comments.
 3. **Points the names at this machine.** It adds the five names to `/etc/hosts` (with sudo, once), unless they already resolve. On WSL it also tells you what to add to the Windows hosts file. With a real domain, it shows the wildcard DNS record that does this instead.
 4. **Starts Northworld** with `docker compose up -d`. The first start takes about 5–10 minutes. During that time it:
    - generates every internal secret, and gives each service only its own;

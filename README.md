@@ -27,7 +27,7 @@ Each agent calls models through [wuji](https://github.com/northworld-ai/wuji), w
 
 ## Install
 
-You need Docker (Docker Desktop, or Docker Engine 26+ on Linux) with about 4 CPUs, 8 GB of memory and 15 GB of disk, and a model key: a Claude subscription login or an Ollama Cloud key. On Windows, use a WSL terminal.
+You need Docker (Docker Desktop, or Docker Engine 26+ on Linux) with about 4 CPUs, 8 GB of memory and 15 GB of disk, and a model key: a Claude subscription login, an Ollama Cloud key or an OpenAI API key. On Windows, use a WSL terminal.
 
 ```sh
 git clone https://github.com/northworld-ai/northworld.git && cd northworld
