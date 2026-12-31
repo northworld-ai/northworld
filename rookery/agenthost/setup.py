@@ -27,6 +27,7 @@ from agenthost.state import audit, lock, redact, save, state, workers
 # AgentHost starts. Step 3 waits for the container's daemon to register its runtime, so it runs in a thread of its
 # own (start_waiting): its function is one look, which raises NotYet until then.
 ROLES = (forge, gateway, board)  # the order step 1 enrolls the agent in them, names them, and delete retires them
+CREDENTIALS = tuple(role.CREDENTIAL[0] for role in ROLES)  # where the agent's record keeps each role's credential
 WAITING, look = board.AGENT
 STEPS = (forge.TEAM, board.AGENT, forge.DREAMS)  # steps 2 to 4, (name, function), in the order the agent page lists
 
