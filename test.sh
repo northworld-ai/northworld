@@ -694,6 +694,8 @@ echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privatel
   valid_agents "setup=claude:claude-sonnet-5-5" "setup" > /dev/null
   why=$(valid_agents "setup=claude:claude-sonnet-5-5,wuji=claude:claude-sonnet-5-5" "setup=claude:x,wuji-2=claude:x" || true)
   [ "$why" = "'wuji' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "wuji=claude:claude-sonnet-5-5" "my-wuji=claude:x,wuji-admin" || true)
+  [ "$why" = "'wuji' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
   valid_agents "wuji-2=claude:claude-sonnet-5-5" > /dev/null
   K_OPENAI_API_KEY=x
   valid_agents "a=codex:gpt-5.5" > /dev/null
@@ -861,6 +863,9 @@ assert s["forgejo"]["ports"][0]["published"] == "18522"
 assert s["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "18522"
 assert s["multica-api"]["environment"]["FRONTEND_ORIGIN"] == "http://multica.northworld.internal:8080"
 EOF
+# An agent .env already lists keeps a service's name on a re-run (it was added before names were refused).
+sed -i.bak 's/^NORTHWORLD_AGENTS=.*/&,setup=claude:claude-sonnet-5-5/' "$tmp/wizard/.env"
+grep -q '^NORTHWORLD_AGENTS=.*,setup=claude:claude-sonnet-5-5$' "$tmp/wizard/.env"
 cp "$tmp/wizard/.env" "$tmp/env.before"
 wizard --yes > "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: the wizard, again with --yes"; exit 1; }
 cmp -s "$tmp/env.before" "$tmp/wizard/.env" || { diff "$tmp/env.before" "$tmp/wizard/.env"; echo "FAIL: --yes changed .env"; exit 1; }

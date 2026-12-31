@@ -152,7 +152,7 @@ curl -H "Authorization: Bearer $T" -X POST localhost:8000/agents -H 'content-typ
 }'
 ```
 
-Responses include `forgejo_user` (the agent's Forgejo login) but never its token, `multica_account` (its Multica account's email), `multica_agent` (its Multica agent's name, once step 3 has made it), and `setup`:
+Responses include `forgejo_user` (the agent's Forgejo login) but never its token, `multica_account` (its Multica account's email), `multica_agent` (its Multica agent's name: the agent's own, capitalised), and `setup`:
 
 ```json
 {"complete": false, "failed": false, "steps": [
@@ -177,7 +177,7 @@ Failed provisioning returns `502` with the redacted error. The agent is kept, wi
 
 ## Behaviour on restart
 
-The state lives in `/data/agents.json`. When the service starts, it builds the image if missing and starts every agent (recreating only those whose config or image changed) **except those stopped here**. It logs the limits it runs with (`just logs rookery | grep limits:`).
+The state lives in `/data/agents.json`. When the service starts, it builds the image if missing and starts every agent (recreating only those whose config or image changed) **except those stopped here**. It logs the limits it runs with (`docker compose logs rookery | grep limits:`).
 
 **A stop here is kept.** Stop (the button, or `POST /agents/{name}/stop`) records that the agent is stopped (`"stopped": true` in the API) before it stops the container. Nothing but Start or Restart here starts it again: not AgentHost starting, not Repair (which still checks its credentials, and makes its container if it is missing, without starting it), and not the Docker daemon. Its Multica agent, if not made yet, waits for it to start (`waiting`), since that needs the container's daemon.
 

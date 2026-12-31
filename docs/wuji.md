@@ -150,7 +150,8 @@ endpoint per model:
 
 - **OpenAI-compatible providers** (Ollama Cloud): `GET {api_base}/models`.
 - **Anthropic**: its models API needs a credential. With `CLAUDE_CODE_OAUTH_TOKEN` (the
-  Claude subscription login, `catalog_key_env`) in `wuji`'s `.env`, `wuji` reads the list.
+  Claude subscription login, `catalog_key_env`) in `wuji`'s environment, `wuji` reads the list
+  (in Northworld wuji never holds that login, so this is always `on_demand`).
   Without it, `on_demand = true` creates a Claude model's endpoint the first time it is
   called (names matching `include = "^claude-"` only), and deletes it again if Anthropic
   answers 404 for that name.
@@ -200,7 +201,7 @@ Environment:
 | `WUJI_TOKEN_FILE` | `tokens.json` | Issued tokens, hashed. `/data/tokens.json` in the container. |
 | `OLLAMA_API_KEY` | — | Written into the `ollama-cloud` connection. If unset (or `not-set`), the key already stored in MLflow is kept; with none stored the connection is skipped (see below). |
 | `OPENAI_API_KEY` | — | Written into the `openai` connection, the same way. Its models are served on `/gateway/openai/v1/…`, including `/responses`, which is what Codex speaks. The key stays in MLflow; an agent never holds it. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | — | Optional. Only used to list Anthropic's models (see "Models"). Never written to MLflow. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | — | Optional. Only used to list Anthropic's models (see "Models"). Never written to MLflow. Northworld doesn't give it to wuji. |
 | `WUJI_SYNC_INTERVAL` | `[mlflow].sync_interval` (600) | Seconds between catalog syncs; `0` syncs only at startup and on unknown models. |
 | `WUJI_MLFLOW_URL` | `[mlflow].url` | Required (or `[mlflow].url`): the MLflow server, e.g. `http://mlflow:5000` or `https://mlflow.example.com`. No default; without one `wuji` exits with an error before it makes any request. In the Northworld stack its compose sets `http://mlflow:5000`. |
 | `WUJI_CONFIG` | `wuji.toml` | |

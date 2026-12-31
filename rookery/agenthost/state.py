@@ -42,7 +42,7 @@ dreaming: dict[str, threading.Thread] = {}  # name -> the thread running its dre
 # or {"name", "dir", "error"} for one that can't be used. `dreamers_read` says when, and any trouble.
 dreamer_registry: dict[str, dict] = {}
 dreamers_read: dict = {"at": None, "error": None}
-# Each model Dreamer's own wuji token (see "Dreamers that use a model"): Dreamer name -> {"id", "name", "token"},
+# Each model Dreamer's own wuji token (see dreams/dreamers.py): Dreamer name -> {"id", "name", "token"},
 # kept in dreamer_tokens_file() (no agent's: it isn't in STATE), and what last went wrong issuing or revoking one.
 dreamer_tokens: dict[str, dict] = {}
 dreamer_token_trouble: dict[str, str] = {}

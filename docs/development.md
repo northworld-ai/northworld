@@ -42,7 +42,7 @@ Compose builds the Rookery and wuji from `rookery/` and `wuji/` here, so a commi
 
 ### The Rookery's tests
 
-Most run without Docker, against the fakes; `tests/test_app.py` runs against a real Docker daemon, with a stand-in image (`tests/image`), and uses the `ahtest` prefix and cleans up after itself.
+The paths here are under `rookery/`. Most run without Docker, against the fakes and wuji itself; `tests/test_app.py` runs against a real Docker daemon, with a stand-in image (`tests/image`), and uses the `ahtest` prefix and cleans up after itself.
 
 - `tests/test_golden.py` holds today's behaviour fixed: every container option, the API's answers, the UI's pages and the state files, against the files in `tests/golden/`. A change to any of them fails a test that names it.
 - `tests/test_setup.py` covers the setup steps and Repair against the fakes.
@@ -82,7 +82,7 @@ WUJI_TEST_MLFLOW_URL=http://127.0.0.1:5000 uv run --isolated --no-project --with
 - `multica-init.py` against a stand-in Multica: the workspace is created as `NW` and follows `NORTHWORLD_ISSUE_PREFIX`, and each URL in `NORTHWORLD_REPOS` is listed once, next to repositories you added in Multica;
 - `forgejo-init.sh` against a stand-in Forgejo: each repository in `NORTHWORLD_REPOS` that's missing is imported once, private and not a mirror, one that fails is reported and tried again on the next run, and setup carries on. With `forgejo` installed it also runs against a real Forgejo, where it also checks the dreams user: not an admin, alone in its private organisation, with a token that writes there and nowhere else; and `NW_TEST_GITHUB=1` adds a real import of a public repository from GitHub;
 - `backup.sh` runs against a stand-in for Docker: a backup stops a running Northworld, holds `.env` and the volumes of the compose project and of its agents (and an agent's home whose container is gone), and starts it again; none of another project or another Rookery. Recovering asks first, puts back each volume's contents, modes and labels and `.env` (keeping the old one), removes what the backup doesn't have, and leaves Northworld stopped. A file that isn't a backup is refused before anything changes;
-- the wizard runs end to end against a stand-in for Docker. It finds both default ports taken and offers others, refuses the web port as the SSH port, refuses a bad issue prefix and a bad repository (and its name rules refuse a service's name for an agent `.env` doesn't list yet), writes `.env` and the hosts entries from the answers it's given, shows what setup imported and what it couldn't, hands `multica-init` its sign-in code while `up` waits, and sees git over SSH answer. A second run with `--yes` changes nothing, and a missing model key is refused.
+- the wizard runs end to end against a stand-in for Docker. It finds both default ports taken and offers others, refuses the web port as the SSH port, refuses a bad issue prefix and a bad repository, keeps a service's name for an agent `.env` already lists (and its name rules refuse one for a new agent), writes `.env` and the hosts entries from the answers it's given, shows what setup imported and what it couldn't, hands `multica-init` its sign-in code while `up` waits, and sees git over SSH answer. A second run with `--yes` changes nothing, and a missing model key is refused.
 
 It needs the `docker` CLI with Compose, and `.venv` (`uv sync`, which `just test` runs). It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.
 

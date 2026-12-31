@@ -60,6 +60,7 @@ The Rookery's own guarantees are written once, in `rookery/agenthost/__init__.py
 - **The container template.** uid 1000 with sudo *inside* the container, Docker's default capabilities minus `NET_RAW`, `MKNOD` and `AUDIT_WRITE`, default seccomp and AppArmor profiles, a pids limit, CPU and memory limits (swap equal to memory). Exactly two mounts: the named volume `agenthost-<name>-home` at `/home/node`, and the read-only copy of its dreams repository, `agenthost-<name>-dreams`, at `/dreams`. No bind mounts, no devices, no privileged mode, no host network, PID or IPC, no Docker socket. Containers join the agents' network only.
 - **Credentials can't go in `env`.** `env` is shown on the agent page and returned by the API, so names that look secret (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD*`) are refused there with a pointer to `secrets`, in the API as in the UI. So are the names the Rookery sets itself (`MULTICA_TOKEN`, `FORGEJO_*`, `WUJI_*`, …), and unknown fields in a request.
 - **A name that collides** with a container the Rookery didn't make (no `agenthost.managed=true` label) answers `409`.
+- **A Dreamer's build** runs with Docker's default build network, like the agent image's: it can reach the internet. Its containers can't.
 - **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage. When `agenthost/images/` changes, the image is rebuilt on the next start, reusing cached layers, and each agent moves to it then.
 - **Secrets** (yours, each agent's Forgejo, wuji and Multica tokens, the Rookery's Multica token, the Forgejo team and dreams tokens, the Claude login, the model Dreamers' wuji tokens) are in its state file and `dreamer-tokens.json` next to it (mode 0600), or in its environment. Values are also redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
@@ -68,7 +69,7 @@ The Rookery's own guarantees are written once, in `rookery/agenthost/__init__.py
 
 ## What this doesn't protect against
 
-- On Docker Desktop, every container shares one Linux VM, so the VM is the outer wall. On Linux, rootless Docker makes root inside an agent an unprivileged user on the host.
+- On Docker Desktop, every container shares one Linux VM, so the VM is the outer wall. On Linux, rootless Docker (or `userns-remap`) makes root inside an agent an unprivileged user on the host.
 - Anyone who can run `docker` on this machine can read every secret.
 - A backup (`just backup`) holds every secret, `.env` included. It is made readable by you alone; wherever you copy it, it is worth what `.env` and the secrets volume are.
 - Anyone who uses your browser, signed in, is you everywhere. Sign out on the home page to stop that.
