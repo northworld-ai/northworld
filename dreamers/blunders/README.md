@@ -114,7 +114,8 @@ Nothing is hidden in `blunders.py`. If a setting below is missing or wrong, I st
 | `rules.undone_work.revert_commits` | What a revert commit message looks like |
 | `rules.undone_work.edit_tools` | How to read an edit tool: its name and the fields for the file and the two texts |
 | `claims`, `risky_git_words` | The words of every claim |
-| `quote_skip_lines`, `quote_format*` | Which error lines I skip, and how a quote is put together |
+| `quote_skip_lines` | Error lines I skip when I look for the first line of an error |
+| `quote_format`, `quote_format_command_only`, `quote_format_text` | How a quote is put together: a command and its error, a command alone, or just text |
 | `story.*` | The words of my story |
 
 **In `harnesses.yaml`** (shared by every Dreamer that reads tool calls): how each harness writes a tool call and its result, how an exit code appears in the text, and which tools run a shell command. If an agent uses a harness I don't know, this is the file to add it to.
