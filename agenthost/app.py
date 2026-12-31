@@ -194,6 +194,8 @@ lock = threading.RLock()  # serialises every mutation of state and containers
 #          "last_error": str | None, "deleting": True while delete has credentials left to revoke,
 #          "stopped": True while it is stopped here (Stop sets it, Start and Restart clear it),
 #          "setup": {"forgejo_team": {"state", "detail"}, "multica_agent": {"state", "detail"}}}
+# On disk (save): {"_format": 1, "agents": <this map>}; a file without "_format"
+# (an agent name can never contain "_") is the map itself.
 state: dict[str, dict] = {}
 workers: dict[str, threading.Thread] = {}  # name -> the thread finishing its Multica agent
 
@@ -250,7 +252,8 @@ class Spec(BaseModel):
 # --- State -------------------------------------------------------------------
 def load():
     if STATE.exists():
-        state.update(json.loads(STATE.read_text()))
+        raw = json.loads(STATE.read_text())
+        state.update(raw["agents"] if isinstance(raw, dict) and "_format" in raw else raw)
 
 
 def default_harness() -> str:
@@ -271,7 +274,7 @@ def save():
     tmp = STATE.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump(state, f, indent=1)
+        json.dump({"_format": 1, "agents": state}, f, indent=1)
     os.replace(tmp, STATE)
 
 
