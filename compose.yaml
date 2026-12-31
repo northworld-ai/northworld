@@ -11,6 +11,15 @@ services:
       # AgentHost is the only container that gets the Docker socket.
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       - data:/data
+    # Its tokenless /heartbeat (states only) says the service is up; the first
+    # start is slow (it builds the agent image before it serves), hence the
+    # long grace period.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/heartbeat', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 300s
+      retries: 20
     # The control plane: only AgentHost, wuji and future tools. wuji also joins
     # the agents' network, but this container never does, so agents can't reach
     # the API.
