@@ -109,7 +109,8 @@ class Items(unittest.TestCase):
         dr.add(d.Item("I saw a command fail: it said \"no\", twice", "demo/failed", d.by_rule("r1"), "high",
                       ["repo:northworld", "issue:PRAX-7"], ["trace:tr-1", "issue:PRAX-7"], extra={"count": 2, "quote": "a: b # c"}))
         dr.add(d.Item("Yes", "demo/x", d.by_model("gpt-oss:20b", "sha256:ab"), "low", [], [], confidence=0.8,
-                      extra={"waiting_on": ["a", "yes", "1, 2"], "ok": True, "none": None}))
+                      extra={"waiting_on": ["a", "yes", "1, 2"], "ok": True, "none": None,
+                             "counts": {"Bash": 12, "mcp__x__y": 3, "(other)": 1, "tokens in": "unknown"}}))
         text = dr.render("## What I saw\n\nI saw things.")
         front, items, story = d.parse_dream(text)
         self.assertEqual(front["dreamer"], "demo")
@@ -121,6 +122,7 @@ class Items(unittest.TestCase):
         self.assertEqual(items[0]["tags"], ["repo:northworld", "issue:PRAX-7"])
         self.assertEqual(items[1]["confidence"], 0.8)
         self.assertEqual(items[1]["waiting_on"], ["a", "yes", "1, 2"])
+        self.assertEqual(items[1]["counts"], {"Bash": 12, "mcp__x__y": 3, "(other)": 1, "tokens in": "unknown"})
         self.assertTrue(story.startswith("## What I saw"))
 
     def test_a_dream_with_no_items_is_still_readable(self):

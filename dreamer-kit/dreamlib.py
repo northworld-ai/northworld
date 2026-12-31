@@ -358,6 +358,11 @@ def listed(xs) -> str:
     return "[" + ", ".join(scalar(x, flow=True) for x in xs) + "]"
 
 
+def mapped(m: dict) -> str:
+    """A map of plain values as a one-line YAML map: `{Bash: 12, Read: 3}`. Keys keep their order."""
+    return "{" + ", ".join(f"{scalar(k, flow=True)}: {scalar(v, flow=True)}" for k, v in m.items()) + "}"
+
+
 def by_rule(rule_id: str) -> str:
     return f"rule:{rule_id}"
 
@@ -429,7 +434,8 @@ class Dream:
             if it.confidence is not None:
                 lines.append(f"  confidence: {round(it.confidence, 2)}")
             lines += [f"  tags: {listed(it.tags)}", f"  evidence: {listed(it.evidence)}"]
-            lines += [f"  {k}: {listed(v) if isinstance(v, list) else scalar(v)}" for k, v in it.extra.items()]
+            lines += [f"  {k}: {listed(v) if isinstance(v, list) else mapped(v) if isinstance(v, dict) else scalar(v)}"
+                      for k, v in it.extra.items()]
         text = "\n".join(lines) + ("\n" if self.items else "") + "\n" + story.strip() + "\n"
         if len(text.encode()) > OUTPUT_LIMIT:
             raise ValueError(f"the dream is {len(text.encode())} bytes: more than the Rookery's {OUTPUT_LIMIT}")

@@ -1,0 +1,175 @@
+# Ledger: every rule, pattern, price and word I use. Nothing is hidden in ledger.py: change a line here and
+# the next dream changes. README.md walks through each part.
+
+# What a dream's labels (agent, window) may look like. I refuse anything else.
+label_pattern: '[A-Za-z0-9:._-]{1,64}'
+
+# The severities an item may have, lowest first.
+severities: [low, medium, high]
+
+# What evidence may point at. An item's evidence is `<kind>:<id>`, never a URL.
+evidence_kinds: [trace, issue, comment, pr, commit]
+
+# ------------------------------------------------------------------------------------------ grouping
+# Each group of calls becomes one item. The tag that names the group is LEDGER_GROUP_TAG (compose.yaml).
+rules:
+  issue:
+    id: issue-total
+    kind: ledger/issue
+    # A tag value I accept as an issue. It is the only thing from the trace I ever write out, so it has to
+    # look like an identifier. A value that doesn't goes in the `unrecognised` group, never into an issue.
+    pattern: '^[A-Z][A-Z0-9]{0,15}-[0-9]{1,9}$'
+    tag: "issue:{issue}"            # the tag an item carries
+  untagged:                         # calls with no tag at all
+    id: untagged-total
+    kind: ledger/untagged
+    group: "(untagged)"
+  unrecognised:                     # calls whose tag didn't match `pattern`
+    id: unrecognised-total
+    kind: ledger/untagged
+    group: "(unrecognised tag)"
+
+# How serious an item is, from how much work it holds. The first step that matches wins, so list the worst
+# first. `metric` is cost, calls or active_minutes; a metric I can't work out (unknown) never matches.
+# `default` is the severity when no step matches.
+severity:
+  default: {id: usual-work, severity: low}
+  steps:
+    - {id: big-spend, metric: cost, at_least: 20, severity: high}
+    - {id: many-calls, metric: calls, at_least: 500, severity: high}
+    - {id: some-spend, metric: cost, at_least: 5, severity: medium}
+    - {id: long-work, metric: active_minutes, at_least: 120, severity: medium}
+
+# ---------------------------------------------------------------------------------------------- tokens
+# Where a call's token counts are, and what each is called. A count I can't find is `unknown`, never 0.
+tokens:
+  # What to do when a group has calls that report a kind of token and calls that don't.
+  #   unknown      the group's number for that kind is `unknown` (the calls that did report are still counted
+  #                in `unreported_calls`)
+  #   lower_bound  the group's number is the sum of the calls that reported it, and `unreported_calls` says
+  #                how many didn't
+  when_some_missing: unknown
+  # The names each kind goes by in a usage map. A dotted name looks inside a map. The first one found wins.
+  fields:
+    in: [input_tokens, prompt_tokens]
+    out: [output_tokens, completion_tokens]
+    cache_read: [cache_read_input_tokens, prompt_tokens_details.cached_tokens]
+    cache_write: [cache_creation_input_tokens]
+  # Where the usage maps are, tried in this order, per kind: a kind is taken from the first source that has it.
+  #   in:  call.metadata (the trace's own), span.attributes, or span.outputs (what the model answered)
+  #   key: the name of the usage map there (in call.metadata and span.attributes it may be a JSON string)
+  #   how: when a place holds several maps, `sum` adds them and `max` keeps the biggest per kind (a streamed
+  #        answer repeats a growing count). Different spans are always added.
+  sources:
+    - {id: trace-metadata, in: call.metadata, key: mlflow.trace.tokenUsage, how: sum}
+    - {id: span-attribute, in: span.attributes, key: mlflow.chat.tokenUsage, how: sum}
+    - {id: response-usage, in: span.outputs, key: usage, how: max}
+
+# ------------------------------------------------------------------------------------------------ cost
+cost:
+  currency: USD
+  # What to do when some calls in a group can't be priced (as `tokens.when_some_missing`).
+  when_some_missing: unknown
+  # What an unpriced call with no model name is listed as in `unpriced_models`.
+  no_model_label: "(no model)"
+  # A price below is per this many tokens.
+  per_tokens: 1000000
+  # A cost the trace already recorded. When a call has one, I use it and skip the price table for that call.
+  recorded:
+    enabled: true
+    in: span.attributes             # where to look (span.attributes or call.metadata)
+    key: mlflow.llm.cost            # the map (or JSON string) that holds it
+    field: total_cost               # the number inside the map
+  # How a call's model is found, tried in this order. `in` is inputs, outputs, attributes (searched for the
+  # first map that has `key`) or call (the call's own field, `key` may be dotted). `strip` is removed from the
+  # front of the name before it's looked up in `prices`.
+  model:
+    where:
+      - {in: inputs, key: model}
+      - {in: outputs, key: model}
+      - {in: call, key: experiment}
+    strip: ['^gateway/']
+    # A name I accept as it is. Anything else is listed as `other_label`, so text from a trace never
+    # becomes a name in my output.
+    name_pattern: '^[A-Za-z0-9_.:/-]{1,100}$'
+    other_label: "(other model)"
+  # Price per `per_tokens` tokens, by model name. Every kind is needed for a model. A model that isn't here has
+  # `cost: unknown`; I never guess its price. These are examples: replace them with your own.
+  prices:
+    praxis-claude-opus: {in: 15.0, out: 75.0, cache_read: 1.5, cache_write: 18.75}
+    praxis-claude-sonnet: {in: 3.0, out: 15.0, cache_read: 0.3, cache_write: 3.75}
+    praxis-small: {in: 0.8, out: 4.0, cache_read: 0.08, cache_write: 1.0}
+
+# ------------------------------------------------------------------------------------------------ time
+duration:
+  # How long a call took, tried in this order. `trace`: a field of the call (a text like "1.5s"). `spans`: the
+  # call's spans, from the first start to the last end (nanoseconds).
+  sources:
+    - {id: trace-duration, in: trace, key: execution_duration}
+    - {id: span-times, in: spans, ns_per_second: 1000000000}
+  # How a text duration is read: the first pattern that matches wins. Group 1 is the number.
+  formats:
+    - {pattern: '^\s*([0-9]+(?:\.[0-9]+)?)\s*ms\s*$', seconds_per_unit: 0.001}
+    - {pattern: '^\s*([0-9]+(?:\.[0-9]+)?)\s*s\s*$', seconds_per_unit: 1}
+  # What to do when some calls in a group have no duration (as `tokens.when_some_missing`).
+  when_some_missing: unknown
+  time_format: "%Y-%m-%dT%H:%M:%SZ"   # how `first` and `last` are written (UTC)
+
+# ----------------------------------------------------------------------------------------------- tools
+# A tool name I accept as it is. Anything else is counted under `other`, so text from a trace never
+# becomes a name in my output.
+tool_name_pattern: '^[A-Za-z0-9_.:-]{1,64}$'
+other_tool: "(other)"
+
+# ------------------------------------------------------------------------------------------------- PRs
+# How I link a PR to an issue. Only what the snapshot records: I never guess from anything else. A rule is
+# either `side: pr` (look in the PR for an issue's name) or `side: issue` (look in the issue for a PR's
+# address). A rule that's `enabled: false` is skipped.
+#   fields:  where to look. A dotted name looks inside a map; a list is searched in every entry.
+#   pattern: group `issue` is an issue's name (a `side: pr` rule); groups `repo` and `number` are a PR's.
+#   issue_case: upper, lower or keep, applied to the name found.
+pr_links:
+  - {id: pr-names-issue, enabled: true, side: pr, fields: [title, body], issue_case: keep,
+     pattern: '(?<![A-Za-z0-9-])(?P<issue>[A-Z][A-Z0-9]{0,15}-[0-9]{1,9})(?![A-Za-z0-9])'}
+  - {id: commit-names-issue, enabled: true, side: pr, fields: [commits.message], issue_case: keep,
+     pattern: '(?<![A-Za-z0-9-])(?P<issue>[A-Z][A-Z0-9]{0,15}-[0-9]{1,9})(?![A-Za-z0-9])'}
+  # Off: a branch name is a habit, not a record. Turn it on if your branches carry the issue's name.
+  - {id: branch-names-issue, enabled: false, side: pr, fields: [head.ref], issue_case: upper,
+     pattern: '(?i)(?<![a-z0-9-])(?P<issue>[a-z][a-z0-9]{0,15}-[0-9]{1,9})(?![a-z0-9])'}
+  - {id: issue-names-pr, enabled: true, side: issue, fields: [description, comments.content], issue_case: keep,
+     pattern: '(?P<repo>[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})/pulls/(?P<number>[0-9]{1,9})(?![0-9])'}
+# A repository name from forgejo/ that I accept. Anything else is left out.
+pr_repo_pattern: '^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$'
+pr_id: "{repo}#{number}"            # how a PR is written in evidence and tags
+pr_tag: "repo:{repo}"               # the tag a linked PR gives an item
+
+# ---------------------------------------------------------------------------------------------- words
+# How I write what I counted. {…} words are filled in. A word that has two forms (known, unknown) is two lines.
+claims:
+  issue: "I made {calls} on {issue}, which came to {cost} over {minutes}."
+  untagged: "I made {calls} that carried no issue tag, which came to {cost} over {minutes}."
+  unrecognised: "I made {calls} whose issue tag I didn't recognise, which came to {cost} over {minutes}."
+words:
+  calls_one: "{calls} model call"
+  calls_many: "{calls} model calls"
+  cost_known: "{amount} {currency}"
+  cost_unknown: "a cost I can't work out"
+  minutes_known: "{minutes} active minutes"
+  minutes_unknown: "a time I can't work out"
+  unknown: unknown                  # what stands where a number can't be worked out
+  cost_sources: {recorded: recorded, table: table, mixed: mixed, none: unknown}
+story:
+  heading: "## What I tallied"
+  opening: "I added up my model calls from {frm} to {to}: {calls} in all, in {groups} groups."
+  untagged_note: "{calls} of them carried no issue tag, and I left those on their own."
+  unknown_note: "Groups with a number I can't work out: {count}. They say `unknown` rather than a guess."
+  cut: "That was more than I keep, so I left out the {left_out} groups with the least cost."
+  table_heading: "Most expensive first:"
+  columns: {group: Group, calls: Calls, cost: Cost, active: Active minutes, tools: Tool calls, prs: PRs}
+  token_columns: {in: Tokens in, out: Tokens out, cache_read: Cache read, cache_write: Cache write}   # one per kind in tokens.fields
+  prs_heading: "### PRs"
+  prs_linked: "- {pr} is linked to {issues} (by {rules})."
+  prs_unlinked: "- {pr} isn't linked to any issue that I have calls for."
+  prs_other_links: "- {pr} names {issues}, but I have no calls for that in this window."
+  prs_cut: "That was more than I list, so I left out {left_out} PRs."
+  unread_note: "{count} lines of my snapshot couldn't be read, so they aren't in these numbers."
