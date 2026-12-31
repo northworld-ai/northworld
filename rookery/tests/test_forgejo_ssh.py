@@ -26,6 +26,7 @@ from unittest import mock
 import pytest
 
 from fakes import H, TestClient, ah, docker  # without a Docker daemon, only the FORGEJO_BIN mode can run
+from agenthost.dreams import snapshot  # noqa: E402
 
 FORGEJO_IMAGE = os.environ.get("FORGEJO_IMAGE", "codeberg.org/forgejo/forgejo:15-rootless")
 ROOT_PASSWORD = "Root-" + secrets.token_hex(8)
@@ -471,7 +472,7 @@ def test_snapshot_takes_the_agents_prs_with_its_own_token(forgejo, agenthost, tm
     def recording(method, path, body=None, auth=None):
         calls.append((method, auth))
         return real(method, path, body, auth)
-    with mock.patch.object(ah, "forgejo", recording):
+    with mock.patch.object(snapshot, "forgejo", recording):  # the snapshot's own reference to forge's forgejo()
         got = ah.snapshot_forgejo(n, {"from": frm, "to": frm + timedelta(minutes=10)}, tmp_path / "snap")
     assert got["pulls"] == 1 and got["commits"] == 1 and got["reviews"] == 1 and got["redacted"] == 1, got
     assert set(calls) == {("GET", f"token {token}")}  # read calls only, as the agent
