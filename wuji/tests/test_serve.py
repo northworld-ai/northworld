@@ -107,3 +107,52 @@ def test_listeners(monkeypatch):
     monkeypatch.setenv("WUJI_ADMIN_PORT", "8080")
     with pytest.raises(config_mod.ConfigError, match="WUJI_ADMIN_PORT must not be WUJI_PORT"):
         _listeners()
+    monkeypatch.setenv("WUJI_ADMIN_PORT", "8081")
+    # Never every address: the admin API must not be reachable where agents are.
+    for wildcard in ("", " ", "0.0.0.0", "::", "[::]", "*"):
+        monkeypatch.setenv("WUJI_ADMIN_HOST", wildcard)
+        with pytest.raises(config_mod.ConfigError, match="WUJI_ADMIN_HOST must name one address"):
+            _listeners()
+
+
+async def test_a_real_socket_refuses_a_path_that_leaves_its_route():
+    """The same through uvicorn, with the bytes an agent would send: nothing reaches upstream."""
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        return httpx.Response(200, json={"ok": True})
+
+    store = TokenStore(None)
+    _, token = store.create("agent")
+    upstream = httpx.AsyncClient(base_url="http://mlflow.test", transport=httpx.MockTransport(handler))
+    servers = _servers(create_app(upstream, None, tokens=store), create_admin_app(store, ADMIN),
+                       ("127.0.0.1", 0, "127.0.0.1", 0))
+    task = asyncio.ensure_future(_serve_all(servers, signals=False))
+    await _started(servers, task)
+    try:
+        port = _port(servers[0])
+        for target in ("/gateway/openai/v1/../../../api/2.0/mlflow/experiments/search",
+                       "/gateway/openai/v1/%2e%2e/%2e%2e/%2e%2e/api/2.0/mlflow/experiments/search"):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(f"GET {target} HTTP/1.1\r\nHost: wuji\r\nX-Wuji-Token: {token}\r\n"
+                         "Connection: close\r\n\r\n".encode())
+            await writer.drain()
+            status = (await reader.readline()).decode()
+            writer.close()
+            assert " 404 " in status, (target, status)
+        assert seen == []
+    finally:
+        for s in servers:
+            s.should_exit = True
+        await asyncio.wait_for(task, 10)
+
+
+def test_a_missing_config_says_so(caplog):
+    """No `wuji.toml` (e.g. its mount is missing): one clear line and exit 1, no traceback."""
+    from wuji.__main__ import main
+
+    with caplog.at_level("ERROR"):
+        assert main(["serve", "--config", "/nonexistent/wuji.toml"]) == 1
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == [
+        "could not read /nonexistent/wuji.toml: [Errno 2] No such file or directory: '/nonexistent/wuji.toml'"]
