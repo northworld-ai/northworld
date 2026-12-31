@@ -3,9 +3,10 @@
 # Static checks for this folder that need no Docker daemon: compose.yaml
 # parses, the design's network and port rules hold, and the scripts, doors
 # and home page it mounts lint and run. Needs the docker CLI with the compose
-# plugin and python3; uses shellcheck, just, and a caddy built with caddy-l4
-# when they are on PATH. When a Docker daemon answers, it also starts Forgejo
-# from compose.yaml on new, throwaway volumes (NW_TEST_DOCKER=0 skips that).
+# plugin, python3 and the development environment (.venv: uv sync); uses
+# shellcheck, just, and a caddy built with caddy-l4 when they are on PATH.
+# When a Docker daemon answers, it also starts Forgejo from compose.yaml on
+# new, throwaway volumes (NW_TEST_DOCKER=0 skips that).
 #   ./test.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -319,6 +320,73 @@ assert cc["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "2223"
 assert cc["agent-door"]["environment"]["NW_SSH_PORT"] == "2223"
 assert cc["rookery"]["environment"]["FORGEJO_SSH_PORT"] == "2222", "agents' http:// URLs keep port 2222"
 print("ok: the web port and the SSH port on 127.0.0.1; agents see only their door and wuji; the socket, names and MLflow are where the design says")
+EOF
+
+# Every file the Rookery's and wuji's Dockerfiles copy gets through their
+# Dockerfile.dockerignore, so a missing font or source file fails here, not in a
+# live build. The rules are BuildKit's: the last pattern matching a path, or a
+# folder it is in, decides, and `!` lets it back in.
+python3 -I - "$tmp" <<'EOF'
+import os, re, shlex, sys
+
+def rules(path):
+    out = []
+    for line in open(path).read().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        pat, rx, i = os.path.normpath(line.lstrip("!").strip().lstrip("/")), "", 0
+        while i < len(pat):
+            if pat.startswith("**/", i):
+                rx, i = rx + "(?:.*/)?", i + 3
+            elif pat.startswith("**", i):
+                rx, i = rx + ".*", i + 2
+            else:
+                rx, i = rx + {"*": "[^/]*", "?": "[^/]"}.get(pat[i], re.escape(pat[i])), i + 1
+        out.append((line.startswith("!"), re.compile(rx + r"\Z")))
+    return out
+
+def let_in(path, rs):
+    parts = path.split("/")
+    ok = True
+    for back_in, rx in rs:
+        if any(rx.match("/".join(parts[:i])) for i in range(1, len(parts) + 1)):
+            ok = back_in
+    return ok
+
+def copied(dockerfile):
+    """What each COPY from the build context copies: (source, its files)."""
+    for line in open(dockerfile).read().replace("\\\n", " ").splitlines():
+        if line.split()[:1] != ["COPY"]:
+            continue
+        words = shlex.split(line)
+        if any(w.startswith("--from") for w in words):
+            continue
+        for src in [w for w in words[1:] if not w.startswith("--")][:-1]:
+            if os.path.isfile(src):
+                yield src, [src]
+                continue
+            found = []
+            for root, dirs, names in os.walk(src):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                found += [os.path.join(root, n) for n in names if not n.endswith(".pyc")]
+            yield src, found
+
+def left_out(dockerfile, ignore):
+    rs, out = rules(ignore), []
+    for src, found in copied(dockerfile):
+        out += [f for f in found if not let_in(os.path.normpath(f), rs)] or ([] if found else [f"{src} (not here)"])
+    return out
+
+for image in ("rookery", "wuji"):
+    gone = left_out(f"{image}/Dockerfile", f"{image}/Dockerfile.dockerignore")
+    assert not gone, f"{image}/Dockerfile copies what {image}/Dockerfile.dockerignore leaves out: {gone}"
+# The check itself: without its line in the ignore file, a font is left out.
+fewer = os.path.join(sys.argv[1], "rookery.dockerignore")
+with open(fewer, "w") as f:
+    f.write("".join(l for l in open("rookery/Dockerfile.dockerignore").readlines() if "ibm-plex-sans" not in l))
+assert left_out("rookery/Dockerfile", fewer) == ["theme/fonts/ibm-plex-sans.woff2"], left_out("rookery/Dockerfile", fewer)
+print("ok: every file the Rookery's and wuji's Dockerfiles copy gets through their Dockerfile.dockerignore")
 EOF
 
 # The provider table (providers/providers.toml) is valid, and its validator holds.
@@ -983,32 +1051,14 @@ fi
 echo "ok: backup.sh backs up .env and Northworld's volumes at rest, and recovers them (asking first), replacing what is there"
 # --- The Dreamers shipped in dreamers/ ------------------------------------------
 # Each is a folder with a compose.yaml in the subset the Rookery accepts (it refuses
-# anything else, and reads the file itself). With NW_ROOKERY pointing at a Rookery
-# checkout (and its .venv), its own parser checks them too.
-python3 - <<'EOF'
-import os, pathlib, sys
-try:
-    import yaml
-except ImportError:
-    print("skip: PyYAML not installed (the shipped Dreamers' compose files are checked by NW_ROOKERY only)")
-    sys.exit(0)
-allowed = {"image", "build", "command", "entrypoint", "working_dir", "environment"}
-for f in sorted(pathlib.Path("dreamers").glob("*/compose.yaml")):
-    doc = yaml.safe_load(f.read_text())
-    assert set(doc) <= {"x-dreamer", "services"} and "dreamer" in doc["services"], f
-    assert set(doc["x-dreamer"]) <= {"title", "about", "timeout", "model"} and doc["x-dreamer"].get("model") in (True, False), f
-    for name, svc in doc["services"].items():
-        assert set(svc) <= allowed, (f, name, set(svc) - allowed)
-        assert "$" not in f.read_text().replace("$$", ""), f
-        assert isinstance(svc.get("environment", {}), dict), f
-    if doc["x-dreamer"]["model"]:  # its model is the operator's to choose, in its compose file
-        assert not any(k.startswith("WUJI_") for k in svc.get("environment", {})), f
-print("ok: every Dreamer in dreamers/ keeps to the compose subset the Rookery accepts")
-EOF
-if [ -n "${NW_ROOKERY:-}" ]; then
-  AGENTHOST_TOKEN=$(printf 't%.0s' $(seq 32)) AGENTHOST_DREAMERS_DIR="$PWD/dreamers" PYTHONPATH="$NW_ROOKERY" \
-    WUJI_URL=http://wuji.invalid WUJI_ADMIN_TOKEN=unused AGENTHOST_STATE="$tmp/rookery/agents.json" \
-    "$NW_ROOKERY/.venv/bin/python" -c '
+# anything else, and reads the file itself): the Rookery's own parser, in rookery/,
+# reads them, in the development environment (.venv, which `just test` makes).
+if [ ! -x .venv/bin/python ]; then
+  echo "FAIL: no .venv here: run uv sync (just test does) for the Rookery's Dreamer parser"; exit 1
+fi
+AGENTHOST_TOKEN=$(printf 't%.0s' $(seq 32)) AGENTHOST_DREAMERS_DIR="$PWD/dreamers" PYTHONPATH="$PWD/rookery" \
+  WUJI_URL=http://wuji.invalid WUJI_ADMIN_TOKEN=unused AGENTHOST_STATE="$tmp/rookery/agents.json" \
+  .venv/bin/python -c '
 from unittest import mock
 import docker
 with mock.patch.object(docker, "from_env", lambda: mock.MagicMock()):
@@ -1018,9 +1068,6 @@ assert found and all(v["error"] is None for v in found.values()), {k: v["error"]
 assert "activity" in found and found["activity"]["timeout"] == 600, found
 assert found["summary"]["model"] is True and found["activity"]["model"] is False, found
 print("ok: the Rookery reads every Dreamer in dreamers/ (" + ", ".join(found) + ")")'
-else
-  echo "skip: NW_ROOKERY not set (the Rookery's own parser does not read dreamers/)"
-fi
 
 # The activity Dreamer counts a snapshot like the Rookery's: model calls, tokens in and out,
 # issues (multica.issue), tool calls by name; counts only, nothing copied from the traces.

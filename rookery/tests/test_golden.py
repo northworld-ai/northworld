@@ -13,8 +13,8 @@ tests/golden/:
 A golden changes only on purpose: `GOLDEN_UPDATE=1 pytest tests/test_golden.py` writes the files again from
 the code as it is; then read the diff before committing it.
 
-No Docker daemon: Docker is RecordingDocker below, and the rest is the fakes of test_setup.py, test_bedtime.py,
-test_dreamers.py and test_model_dreamers.py.
+No Docker daemon: Docker is RecordingDocker below, and the rest is conftest.py's fixtures: fakes.py's fakes, and
+wuji itself.
 """
 import base64
 import difflib
@@ -28,10 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from test_bedtime import T0, dream_now, dreamy  # noqa: F401
-from test_dreamers import dreamers, folder, turn_on  # noqa: F401
-from test_model_dreamers import SUMMARY, modelled  # noqa: F401
-from test_setup import H, TestClient, ah, wait_step, world  # noqa: F401
+from fakes import SUMMARY, T0, H, TestClient, ah, dream_now, folder, turn_on, wait_step
 
 GOLDEN = Path(__file__).parent / "golden"
 UPDATE = os.environ.get("GOLDEN_UPDATE") == "1"

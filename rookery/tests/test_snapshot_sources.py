@@ -3,8 +3,8 @@
 opened, and a listing of its home folder. Each is read with the agent's own credentials, each is optional (one
 that fails is named in bedtime.md and the dream carries on), and none of them holds a credential.
 
-No Docker daemon: Forgejo and Multica are test_setup.py's fakes (which refuse to answer these reads with any
-token but the agent's own), MLflow is test_bedtime.py's, and the home volume is a directory that AgentHost's own
+No Docker daemon: Forgejo and Multica are fakes.py's fakes (which refuse to answer these reads with any
+token but the agent's own), so is MLflow, and the home volume is a directory that AgentHost's own
 listing script walks. tests/test_forgejo_ssh.py checks the Forgejo source against a real Forgejo.
 """
 import io
@@ -18,8 +18,7 @@ from unittest import mock
 
 import pytest
 
-from test_bedtime import T0, add, dream_now, dreamy, recorded  # noqa: F401
-from test_setup import H, ah, world  # noqa: F401
+from fakes import T0, H, add, ah, dream_now, recorded
 
 N = "nw70"
 

@@ -1,27 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Integration tests against the local Docker daemon (uses the 'ahtest' prefix)."""
+"""Integration tests against the local Docker daemon (uses the 'ahtest' prefix). Forgejo and Multica are
+fakes.py's fakes, and wuji is wuji itself, in process (conftest.py's wuji fixture)."""
 import json
-import os
 import stat
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-os.environ.update(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
-                  AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
-                  AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024")
 docker = pytest.importorskip("docker")
-try:  # agenthost.app connects to Docker as it is imported
+try:  # agenthost.app (fakes.py imports it) connects to Docker as it is imported
     docker.from_env().ping()
 except docker.errors.DockerException as e:
     pytest.skip(f"needs a Docker daemon, and none answers: {e}", allow_module_level=True)
-from fastapi.testclient import TestClient  # noqa: E402
 
-from agenthost import app as ah  # noqa: E402
+from fakes import FakeCodeSource, FakeForgejo, FakeMultica, H, TestClient, ah, serve  # noqa: E402
 
-H = {"Authorization": "Bearer " + "t" * 32}
 SECRET = "sk-very-secret-value-123"
 
 
@@ -265,80 +258,37 @@ def test_delete(client):
     assert not ah.dk.volumes.list(filters={"name": "ahtest-a1-dreams"})
 
 
-class FakeForgejo(BaseHTTPRequestHandler):
-    """Just enough of the Forgejo API for forgejo_account(), ssh_key() and forgejo_retire(). The users
-    have no tokens to list; `patches` records each admin edit of a user."""
-    users: dict = {}
-    keys: list = []
-    calls: list = []
-    patches: list = []
-
-    def _reply(self, code, body=None):
-        self.send_response(code)
-        self.end_headers()
-        self.wfile.write(json.dumps(body).encode() if body is not None else b"")
-
-    def do_GET(self):
-        self.calls.append(("GET", self.path, self.headers["Authorization"]))
-        path, _, query = self.path.partition("?")
-        if path.endswith("/keys"):
-            return self._reply(200, list(self.keys) if "page=1" in query else [])
-        if path.endswith("/tokens"):
-            return self._reply(200, [])
-        u = self.users.get(path.rsplit("/", 1)[1])
-        self._reply(200, u) if u else self._reply(404, {"message": "not found"})
-
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.calls.append(("POST", self.path, self.headers["Authorization"]))
-        if self.path == "/api/v1/admin/users":
-            self.users[body["username"]] = body
-            self._reply(201, body)
-        elif self.path.endswith("/keys"):
-            self.keys.append({"id": len(self.keys) + 1, "key": body["key"]})
-            self._reply(201, self.keys[-1])
-        else:
-            self._reply(201, {"sha1": "fj-agent-token-xyz"})
-
-    def do_PATCH(self):
-        self.patches.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-        self.calls.append(("PATCH", self.path, self.headers["Authorization"]))
-        self._reply(200, {})
-
-    def do_DELETE(self):
-        self.calls.append(("DELETE", self.path, self.headers["Authorization"]))
-        self.keys[:] = [k for k in self.keys if not self.path.endswith(f"/keys/{k['id']}")]
-        self._reply(204)
-
-    def log_message(self, *a):
-        pass
+def auth(call) -> str | None:
+    """The Authorization header of a call a fake recorded."""
+    return call[2].get("Authorization")
 
 
 def test_forgejo_user_per_agent(client, monkeypatch):
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeForgejo)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    FakeForgejo.reset()
+    srv = serve(FakeForgejo)
     monkeypatch.setattr(ah, "FORGEJO_URL", f"http://127.0.0.1:{srv.server_port}")
     monkeypatch.setattr(ah, "FORGEJO_ADMIN_TOKEN", "fj-admin-token")
     try:
         r = client.post("/agents", json=spec("f1"), headers=H)
         assert r.status_code == 201, r.text
-        assert r.json()["forgejo_user"] == "ahtest-f1" and "fj-agent-token-xyz" not in r.text
+        assert r.json()["forgejo_user"] == "ahtest-f1" and "fj-agent-token-" not in r.text
         assert FakeForgejo.users["ahtest-f1"]["full_name"] == "AgentHost f1"
-        (_, _, a1), (_, _, a2), (_, path, a3), *key_calls = FakeForgejo.calls
-        assert a1 == a2 == "token fj-admin-token" and path == "/api/v1/users/ahtest-f1/tokens" and a3.startswith("Basic ")
+        c1, c2, c3, *key_calls = FakeForgejo.calls
+        assert auth(c1) == auth(c2) == "token fj-admin-token" and c3[1] == "/api/v1/users/ahtest-f1/tokens"
+        assert auth(c3).startswith("Basic ")
         # The SSH key pair is made in its home volume; its public key is registered with the admin token.
-        assert [(m, p.partition("?")[0]) for m, p, _ in key_calls] == [
+        assert [(m, p.partition("?")[0]) for m, p, _, _ in key_calls] == [
             ("GET", "/api/v1/users/ahtest-f1/keys"), ("POST", "/api/v1/admin/users/ahtest-f1/keys")]
-        assert all(a == "token fj-admin-token" for _, _, a in key_calls)
+        assert all(auth(c) == "token fj-admin-token" for c in key_calls)
         pub = ah.dk.containers.run(ah.IMAGE, entrypoint=["cat", "/home/node/.ssh/id_ed25519.pub"],
                                    volumes={"ahtest-f1-home": {"bind": "/home/node", "mode": "ro"}},
                                    remove=True).decode()
-        assert [k["key"] for k in FakeForgejo.keys] == [" ".join(pub.split()[:2])]
+        assert [k["key"] for k in FakeForgejo.keys["ahtest-f1"]] == [" ".join(pub.split()[:2])]
         assert "SSH key SHA256:" in r.json()["setup"]["steps"][0]["detail"]
         assert client.post("/agents/f1/restart", headers=H).status_code == 200
-        assert len(FakeForgejo.keys) == 1 and len([c for c in FakeForgejo.calls if c[0] == "POST"]) == 3
+        assert len(FakeForgejo.keys["ahtest-f1"]) == 1 and len([c for c in FakeForgejo.calls if c[0] == "POST"]) == 3
         env = ah.dk.api.inspect_container("ahtest-f1")["Config"]["Env"]
-        assert "FORGEJO_USER=ahtest-f1" in env and "FORGEJO_TOKEN=fj-agent-token-xyz" in env
+        assert "FORGEJO_USER=ahtest-f1" in env and "FORGEJO_TOKEN=fj-agent-token-1" in env
         assert not any("fj-admin-token" in e for e in env)  # the admin token never reaches an agent
         import time
         time.sleep(1)
@@ -346,14 +296,14 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         # Delete locks the user (it keeps its history) and takes its key off; recreating reclaims it,
         # and lets it sign in again. A user AgentHost didn't create is refused.
         assert client.delete("/agents/f1", headers=H).status_code == 204
-        assert FakeForgejo.keys == [] and FakeForgejo.patches[-1]["prohibit_login"] is True
+        assert FakeForgejo.keys["ahtest-f1"] == [] and FakeForgejo.users["ahtest-f1"]["prohibit_login"] is True
         n = len(FakeForgejo.calls)
         assert client.post("/agents", json=spec("f1"), headers=H).status_code == 201
         assert [m for m, *_ in FakeForgejo.calls[n:n + 5]] == ["GET", "PATCH", "GET", "GET", "POST"]
-        assert FakeForgejo.patches[-1]["prohibit_login"] is False
-        assert len(FakeForgejo.keys) == 1  # a new home, a new key
+        assert FakeForgejo.users["ahtest-f1"]["prohibit_login"] is False
+        assert len(FakeForgejo.keys["ahtest-f1"]) == 1  # a new home, a new key
         assert client.delete("/agents/f1", headers=H).status_code == 204
-        FakeForgejo.users["ahtest-f2"] = {"login": "ahtest-f2", "full_name": "A Human"}
+        FakeForgejo.users["ahtest-f2"] = {"full_name": "A Human", "password": "theirs", "prohibit_login": False}
         r = client.post("/agents", json=spec("f2"), headers=H)
         assert r.status_code == 502 and "not created by AgentHost" in r.text
         client.delete("/agents/f2", headers=H)
@@ -361,73 +311,45 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         srv.shutdown()
 
 
-class FakeWuji(BaseHTTPRequestHandler):
-    """Just enough of wuji's token API (POST /tokens, DELETE /tokens/<id>)."""
-    tokens: dict = {}
-    calls: list = []
-
-    def _reply(self, code, body=None):
-        self.send_response(code)
-        self.end_headers()
-        self.wfile.write(json.dumps(body).encode() if body is not None else b"")
-
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.calls.append(("POST", self.path, self.headers["Authorization"], body))
-        tid = f"id{len(self.calls)}"
-        self.tokens[tid] = body["name"]
-        self._reply(201, {"id": tid, "name": body["name"], "created_at": "now", "token": f"wuji_secret_{tid}"})
-
-    def do_DELETE(self):
-        self.calls.append(("DELETE", self.path, self.headers["Authorization"], None))
-        self._reply(204) if self.tokens.pop(self.path.rsplit("/", 1)[1], None) else self._reply(404, {"error": "x"})
-
-    def log_message(self, *a):
-        pass
-
-
 @pytest.fixture(autouse=True)
-def fake_wuji(monkeypatch):
-    """wuji is required, so every test runs against a fake one. Tests that need it unset monkeypatch it away."""
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeWuji)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    FakeWuji.tokens.clear()
-    FakeWuji.calls.clear()
-    monkeypatch.setattr(ah, "WUJI_URL", f"http://127.0.0.1:{srv.server_port}")
+def agents_wuji(wuji, monkeypatch):
+    """wuji is required, so every test runs against one: wuji itself. Tests that need it unset monkeypatch
+    it away."""
     monkeypatch.setattr(ah, "WUJI_AGENT_URL", "http://wuji:8080")
-    monkeypatch.setattr(ah, "WUJI_ADMIN_TOKEN", "wuji-admin-token")
     monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-rookery-login")
-    yield FakeWuji
-    srv.shutdown()
+    return wuji
 
 
 def container_env_of(name) -> dict:
     return dict(e.split("=", 1) for e in ah.dk.api.inspect_container(f"ahtest-{name}")["Config"]["Env"])
 
 
-def test_wuji_token_per_agent(client, fake_wuji):
+def test_wuji_token_per_agent(client, wuji):
     # All agents automatically get wuji tokens and env vars.
     r = client.post("/agents", json=spec("w1"), headers=H)
     assert r.status_code == 201, r.text
     assert "wuji_secret" not in r.text
-    (method, path, auth, body), = fake_wuji.calls
-    assert (method, path, auth, body) == ("POST", "/tokens", "Bearer wuji-admin-token", {"name": "w1"})
+    (method, path, headers, body), = wuji.calls
+    assert (method, path, headers["authorization"], body) == ("POST", "/tokens", f"Bearer {wuji.ADMIN}",
+                                                              {"name": "w1"})
+    assert wuji.tokens() == {"id1": "w1"}
     env = container_env_of("w1")
-    assert env["WUJI_URL"] == "http://wuji:8080" and env["WUJI_TOKEN"] == "wuji_secret_id1"
+    assert env["WUJI_URL"] == "http://wuji:8080" and env["WUJI_TOKEN"] == "wuji_secret1"
     assert env["ANTHROPIC_BASE_URL"] == "http://wuji:8080/gateway/anthropic"
-    assert env["ANTHROPIC_CUSTOM_HEADERS"] == "X-Wuji-Token: wuji_secret_id1\nX-Multica-Agent: w1"
+    assert env["ANTHROPIC_CUSTOM_HEADERS"] == "X-Wuji-Token: wuji_secret1\nX-Multica-Agent: w1"
     # No model names: Claude Code's own defaults work, and opencode asks wuji (entrypoint.sh).
     assert not any(k.startswith("ANTHROPIC_") and k.endswith("_MODEL") for k in env)
     assert "WUJI_OPENCODE_MODELS" not in env
     assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-rookery-login"
-    assert not any("wuji-admin-token" in v for v in env.values())  # the admin token never reaches an agent
+    assert not any(wuji.ADMIN in v for v in env.values())  # the admin token never reaches an agent
     assert "wuji_secret" not in client.get("/agents", headers=H).text
     # A restart keeps the same token; delete revokes it.
     assert client.post("/agents/w1/restart", headers=H).status_code == 200
-    assert len(fake_wuji.calls) == 1
+    assert len(wuji.calls) == 1
     assert client.delete("/agents/w1", headers=H).status_code == 204
-    assert fake_wuji.calls[-1][:3] == ("DELETE", "/tokens/id1", "Bearer wuji-admin-token")
-    assert not fake_wuji.tokens
+    method, path, headers, _ = wuji.calls[-1]
+    assert (method, path, headers["authorization"]) == ("DELETE", "/tokens/id1", f"Bearer {wuji.ADMIN}")
+    assert not wuji.tokens()
 
 
 def test_wuji_not_configured(client, monkeypatch):
@@ -436,111 +358,42 @@ def test_wuji_not_configured(client, monkeypatch):
     assert r.status_code == 422 and "WUJI_URL" in r.text and "w3" not in ah.state
 
 
-class FakeMultica(BaseHTTPRequestHandler):
-    """Just enough of Multica's API to provision a runtime account: one workspace, an
-    invitation, a sign-in code (delivered through a stubbed container-log source) and its
-    tokens. `pats` records each mint's body; `revoked` the tokens deleted again."""
-    calls: list = []
-    pats: list = []
-    revoked: set = set()
-    members: set = set()
-
-    def _reply(self, code, body=None):
-        self.send_response(code)
-        self.end_headers()
-        self.wfile.write(json.dumps(body).encode() if body is not None else b"")
-
-    def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        return json.loads(self.rfile.read(n)) if n else None
-
-    def _record(self, body=None):
-        self.calls.append((self.command, self.path, self.headers["Authorization"], body))
-
-    def do_GET(self):
-        self._record()
-        if self.path == "/api/workspaces":
-            self._reply(200, {"workspaces": [{"id": "ws-1", "slug": "northworld", "name": "Northworld"}]})
-        elif self.path == "/api/workspaces/ws-1/invitations":
-            self._reply(200, [])
-        elif self.path == "/api/agents":
-            self._reply(200, {"agents": []})
-        elif self.path == "/api/runtimes":
-            self._reply(200, {"runtimes": []})
-        else:
-            self._reply(404, {"error": "fake multica"})
-
-    def do_POST(self):
-        body = self._body()
-        self._record(body)
-        if self.path == "/api/workspaces/ws-1/members":
-            if body["email"] in self.members:
-                self._reply(409, {"error": "user is already a member"})
-            else:
-                self.members.add(body["email"])
-                self._reply(201, {"id": "inv-1", "invitee_email": body["email"], "status": "pending"})
-        elif self.path == "/auth/send-code":
-            self._reply(200, {"message": "Verification code sent"})
-        elif self.path == "/auth/verify-code":
-            assert body["code"] == "654321", body
-            self._reply(200, {"token": f"jwt-{body['email']}"})
-        elif self.path == "/api/invitations/inv-1/accept":
-            self._reply(200, {"user_id": "u", "role": "member"})
-        elif self.path == "/api/tokens":
-            self.pats.append(body)
-            self._reply(201, {"id": f"pat-{len(self.pats)}", "token": f"mul_runtime_{len(self.pats)}"})
-        else:
-            self._reply(404, {"error": "fake multica"})
-
-    def do_DELETE(self):
-        self._record()
-        self.revoked.add(self.path.rsplit("/", 1)[1])
-        self._reply(204)
-
-    def log_message(self, *a):
-        pass
-
-
 def test_multica_account_per_agent(client, monkeypatch):
     """Each agent's daemon gets its own runtime account's workspace-bound token; AgentHost's
     own token never enters the container, and delete revokes the account's token."""
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeMultica)
-
-    class Logs:  # the API container's logs, where Multica prints the sign-in code
-        def logs(self, since=None, tail=None):
-            return b"[DEV] Verification code for runtime-m1@noreply.multica.example: 654321\n"
+    FakeMultica.reset()
+    srv = serve(FakeMultica)
     monkeypatch.setattr(ah, "MULTICA_SERVER_URL", "http://multica.example")
     monkeypatch.setattr(ah, "MULTICA_API_URL", f"http://127.0.0.1:{srv.server_port}")
-    monkeypatch.setattr(ah, "MULTICA_TOKEN", "mul-rookery-token")
+    monkeypatch.setattr(ah, "MULTICA_TOKEN", "mul-token")  # FakeMultica's operator
     monkeypatch.setattr(ah, "MULTICA_WORKSPACE", "northworld")
     monkeypatch.setattr(ah, "MULTICA_POLL", 0.05)
     monkeypatch.setattr(ah, "MULTICA_CODE_WAIT", 1.0)
-    monkeypatch.setattr(ah, "multica_code_container", lambda: Logs())
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(ah, "multica_code_container", lambda: FakeCodeSource())
     try:
         r = client.post("/agents", json=spec("m1"), headers=H)
         assert r.status_code == 201, r.text
         body = r.json()
         assert body["multica_account"] == "runtime-m1@noreply.multica.example"
-        assert FakeMultica.pats == [{"name": "ahtest-m1", "workspace_id": "ws-1", "expires_in_days": 90}]
+        mints = [b for m, p, _, b in FakeMultica.calls if m == "POST" and p == "/api/tokens"]
+        assert mints == [{"name": "ahtest-m1", "workspace_id": "ws-1", "expires_in_days": 90}]
         env = container_env_of("m1")
         assert env["MULTICA_SERVER_URL"] == "http://multica.example" and env["MULTICA_TOKEN"] == "mul_runtime_1"
-        assert not any("mul-rookery-token" in v for v in env.values())  # AgentHost's token never reaches it
-        assert "mul_runtime_1" not in r.text and "mul-rookery-token" not in r.text
+        assert not any("mul-token" in v for v in env.values())  # AgentHost's token never reaches it
+        assert "mul_runtime_1" not in r.text and "mul-token" not in r.text
         # AgentHost's token does the inviting; the account's own session signs in and mints.
-        for method, path, auth, _ in FakeMultica.calls:
-            if path.startswith("/api/workspaces"):
-                assert auth == "Bearer mul-rookery-token", path
+        for call in FakeMultica.calls:
+            if call[1].startswith("/api/workspaces"):
+                assert auth(call) == "Bearer mul-token", call[1]
             else:
-                assert auth != "Bearer mul-rookery-token", path
+                assert auth(call) != "Bearer mul-token", call[1]
         assert client.delete("/agents/m1", headers=H).status_code == 204
         assert FakeMultica.revoked == {"pat-1"}  # revoked before the delete returns
     finally:
         srv.shutdown()
-        FakeMultica.calls, FakeMultica.pats, FakeMultica.revoked, FakeMultica.members = [], [], [], set()
 
 
-def test_wuji_unreachable(client, fake_wuji, monkeypatch):
+def test_wuji_unreachable(client, monkeypatch):
     monkeypatch.setattr(ah, "WUJI_URL", "http://127.0.0.1:9")
     r = client.post("/agents", json=spec("w4"), headers=H)
     assert r.status_code == 502 and "wuji: cannot reach" in r.text
@@ -659,16 +512,16 @@ def test_secret_like_names_still_allowed_in_env():
     ah.Spec(name="x", env={"MAX_THINKING_TOKENS": "1", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "2", "KEYBOARD": "us"})
 
 
-def test_ui_wuji(client, fake_wuji):
+def test_ui_wuji(client, wuji):
     ui = TestClient(ah.app, base_url="https://testserver")
     ui.post("/ui/login", data={"token": "t" * 32})
     page = ui.get("/ui/new").text
     assert "wuji" in page and "not configured" not in page
     r = ui.post("/ui/new", data={"name": "pw", "cpus": "0.5", "memory_mb": "256"})
     assert "Agent added." in r.text and "wuji → MLflow" in r.text and "wuji_secret" not in r.text
-    assert container_env_of("pw")["WUJI_TOKEN"].startswith("wuji_secret_")
+    assert container_env_of("pw")["WUJI_TOKEN"].startswith("wuji_secret")
     assert ui.post("/ui/agents/pw/delete", data={"confirm": "pw"}).status_code == 200
-    assert fake_wuji.calls[-1][0] == "DELETE"
+    assert wuji.calls[-1][0] == "DELETE"
 
 
 def test_parse_kv():

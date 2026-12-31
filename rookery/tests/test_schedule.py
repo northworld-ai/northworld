@@ -3,7 +3,7 @@
 now does, from AgentHost's own scheduler; a due time that finds a dream running is skipped, and AgentHost
 down across several due times makes one dream when it is back, not one for each.
 
-No Docker daemon: test_bedtime.py's `dreamy` world, with its clock. The scheduler's looks are called
+No Docker daemon: conftest.py's `dreamy` world, with its clock. The scheduler's looks are called
 directly (schedule_tick), at the clock's time; one test runs the scheduler thread itself.
 """
 import threading
@@ -12,8 +12,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from test_bedtime import T0, add, dreamy, recorded, wait_dream  # noqa: F401
-from test_setup import H, TestClient, ah, on_disk, world  # noqa: F401
+from fakes import T0, H, TestClient, add, ah, on_disk, recorded, wait_dream
 
 
 def at(s: str) -> datetime:

@@ -2,186 +2,26 @@
 """Bedtime: Dream now stops the agent safely, takes a snapshot of its model calls from MLflow, records the
 dream in its dreams repository and at /dreams, and starts it again.
 
-No Docker daemon: the container side, Forgejo and Multica are test_setup.py's fakes, MLflow is a small
-fake below that speaks the REST API MLflow 3.17 answers (MLFLOW_PYTHON, at the end, checks that against a
-real one). The snapshot volume is a directory, written with AgentHost's own script.
+No Docker daemon: conftest.py's `dreamy` world. The container side, Forgejo and Multica are fakes.py's fakes,
+and MLflow is FakeMLflow there, which speaks the REST API MLflow 3.17 answers (MLFLOW_PYTHON, at the end, checks
+that against a real one). The snapshot volume is a directory, written with AgentHost's own script.
 """
 import io
 import json
 import os
-import re
-import shutil
 import signal
 import socket
 import subprocess
-import sys
-import tempfile
 import tarfile
 import textwrap
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from test_setup import H, Fake, FakeMultica, TestClient, ah, files, on_disk, serve, world  # noqa: F401
-
-T0 = datetime(2026, 12, 31, 4, 12, 0, tzinfo=timezone.utc)
-
-
-def ms(t: datetime) -> int:
-    return int(t.timestamp() * 1000)
-
-
-def any_value(v):
-    """A Python value as an OpenTelemetry AnyValue, as MLflow sends span attributes."""
-    if isinstance(v, dict):
-        return {"kvlist_value": {"values": [{"key": k, "value": any_value(x)} for k, x in v.items()]}}
-    if isinstance(v, list):
-        return {"array_value": {"values": [any_value(x) for x in v]}}
-    if isinstance(v, bool):
-        return {"bool_value": v}
-    if isinstance(v, int):
-        return {"int_value": str(v)}  # int64s arrive as strings in proto JSON
-    return {"string_value": str(v)}
-
-
-class FakeMLflow(Fake):
-    """Experiments, and traces in them with their tags and spans. Search answers MLflow's filter syntax for
-    the one filter AgentHost sends, in small pages; batchGet returns the full traces."""
-    experiments = {"1": "gateway/praxis-claude-opus", "2": "gateway/praxis-small"}
-    traces: list = []
-    fail = None
-    PAGE = 2
-
-    @classmethod
-    def add(cls, token, at: datetime, tool="Bash", agent=None, issue="PRAX-7", text="hi", exp="1"):
-        tid = f"tr-{len(cls.traces):04d}"
-        tags = {"wuji.token": token, "wuji.call_id": tid, "mlflow.traceName": "/v1/messages",
-                **({"multica.agent": agent} if agent else {}), **({"multica.issue": issue} if issue else {})}
-        request = {"model": "praxis-claude-opus", "messages": [{"role": "user", "content": text}]}
-        response = {"content": [{"type": "tool_use", "name": tool, "input": {"command": "ls"}}],
-                    "usage": {"input_tokens": 10, "output_tokens": 5}}
-        cls.traces.append({"id": tid, "exp": exp, "ms": ms(at), "tags": tags, "request": request,
-                           "response": response})
-        return tid
-
-    @staticmethod
-    def info(t):
-        return {"trace_id": t["id"], "trace_location": {"type": "MLFLOW_EXPERIMENT",
-                                                        "mlflow_experiment": {"experiment_id": t["exp"]}},
-                "request_time": datetime.fromtimestamp(t["ms"] / 1000, timezone.utc).isoformat(
-                    timespec="milliseconds").replace("+00:00", "Z"),
-                "execution_duration": "1.5s", "state": "OK", "tags": t["tags"],
-                "trace_metadata": {"mlflow.trace_schema.version": "3",
-                                   "mlflow.traceInputs": json.dumps(t["request"])[:250],
-                                   "mlflow.traceOutputs": json.dumps(t["response"])[:250]}}
-
-    def answer(self):
-        method, raw, headers, body = self.calls[-1]
-        path, query = urlsplit(raw).path, parse_qs(urlsplit(raw).query)
-        if self.fail:
-            return (self.fail, {"error_code": "INTERNAL_ERROR", "message": "boom"})
-        if method == "POST" and path == "/api/2.0/mlflow/experiments/search":
-            ids = sorted(self.experiments)
-            start = int(body.get("page_token") or 0)
-            page = ids[start:start + 1]  # one per page: AgentHost must follow the pages
-            return (200, {"experiments": [{"experiment_id": i, "name": self.experiments[i]} for i in page],
-                          **({"next_page_token": str(start + 1)} if start + 1 < len(ids) else {})})
-        if method == "POST" and path == "/api/3.0/mlflow/traces/search":
-            m = re.fullmatch(r"tags\.`wuji\.token` = '([a-z0-9-]+)' AND trace\.timestamp_ms > (\d+) "
-                             r"AND trace\.timestamp_ms <= (\d+)", body["filter"])
-            assert m and body["order_by"] == ["timestamp_ms ASC"], body
-            exps = {loc["mlflow_experiment"]["experiment_id"] for loc in body["locations"]}
-            hits = sorted((t for t in self.traces if t["exp"] in exps and t["tags"].get("wuji.token") == m[1]
-                           and int(m[2]) < t["ms"] <= int(m[3])), key=lambda t: t["ms"])
-            start = int(body.get("page_token") or 0)
-            n = min(body["max_results"], self.PAGE)
-            return (200, {"traces": [self.info(t) for t in hits[start:start + n]],
-                          **({"next_page_token": str(start + n)} if start + n < len(hits) else {})})
-        if method == "GET" and path == "/api/3.0/mlflow/traces/batchGet":
-            by_id = {t["id"]: t for t in self.traces}
-            out = []
-            for tid in query["trace_ids"]:
-                t = by_id[tid]
-                start_ns = t["ms"] * 1_000_000
-                out.append({"trace_info": self.info(t), "spans": [{
-                    "trace_id": "x", "span_id": "y", "name": "/v1/messages", "start_time_unix_nano": str(start_ns),
-                    "end_time_unix_nano": str(start_ns + 1_500_000_000), "status": {"code": "STATUS_CODE_OK"},
-                    "attributes": [{"key": "mlflow.spanType", "value": any_value("LLM")},
-                                   {"key": "mlflow.spanInputs", "value": any_value(t["request"])},
-                                   {"key": "mlflow.spanOutputs", "value": any_value(t["response"])},
-                                   {"key": "mlflow.llm.model", "value": any_value("claude-opus-5-5")}]}]})
-            return (200, {"traces": out})
-        return (404, {"error_code": "ENDPOINT_NOT_FOUND", "message": f"fake mlflow: {method} {path}"})
-
-
-@pytest.fixture
-def dreamy(world, monkeypatch, tmp_path):
-    """`world`, with MLflow, fast bedtime timings, a clock AgentHost reads `now` from, and the snapshot
-    volume as a directory. `seen` keeps each snapshot's files as they were before bedtime removed them."""
-    FakeMLflow.calls, FakeMLflow.traces, FakeMLflow.fail = [], [], None
-    ml = serve(FakeMLflow)
-    clock = [T0]
-    seen, vols = {}, tmp_path / "snapshots"
-
-    def snapshot_write(n, root):
-        vol = vols / n
-        shutil.rmtree(vol, ignore_errors=True)
-        vol.mkdir(parents=True)
-        with tempfile.NamedTemporaryFile() as f:
-            ah.snapshot_tar(root, f)
-            f.flush()
-            subprocess.run(["sh", "-c", ah.SNAPSHOT_SCRIPT], check=True, capture_output=True,
-                           env={"SNAPSHOT": str(vol), "TARBALL": f.name, "PATH": "/usr/bin:/bin"})
-        seen.setdefault(n, []).append(files(vol))
-
-    def snapshot_remove(n):
-        shutil.rmtree(vols / n, ignore_errors=True)
-
-    def home_listing_raw(n):  # AgentHost's own listing script, on the directory standing in for the home volume
-        home = tmp_path / "homes" / n
-        if not home.is_dir():
-            raise ValueError(f"the agent has no home volume (ahtest-{n}-home)")
-        return subprocess.run([sys.executable, "-I", "-c", ah.LISTING_SCRIPT], check=True, capture_output=True,
-                              env={**ah.listing_env(str(home)), "PATH": "/usr/bin:/bin"}).stdout
-
-    for k, v in dict(MLFLOW_URL=f"http://127.0.0.1:{ml.server_port}", DREAM_SETTLE=0, DREAM_FREEZE=0,
-                     DREAM_POLL=0.01, DREAM_DEADLINE=30.0, now=lambda: clock[0],
-                     snapshot_write=snapshot_write, snapshot_remove=snapshot_remove,
-                     home_listing_raw=home_listing_raw).items():
-        monkeypatch.setattr(ah, k, v)
-    ah.dreaming.clear()
-    yield {**world, "mlflow": FakeMLflow, "clock": clock, "seen": seen, "vols": vols, "world_tmp": tmp_path}
-    for t in list(ah.dreaming.values()):
-        t.join(10)
-    ml.shutdown()
-
-
-def add(c, n):
-    r = c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H)
-    assert r.status_code == 201, r.text
-
-
-def wait_dream(n, seconds=10) -> dict:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if not ah.is_dreaming(n) and (ah.state[n].get("dream") or {}).get("last", {}).get("state") != "running":
-            return ah.state[n]["dream"]["last"]
-        time.sleep(0.01)
-    raise AssertionError(f"{n}: the dream is still running: {ah.state[n].get('dream')}")
-
-
-def dream_now(c, n) -> dict:
-    r = c.post(f"/agents/{n}/dream", headers=H)
-    assert r.status_code == 202, r.text
-    return wait_dream(n)
-
-
-def recorded(fj, n) -> dict:
-    return {p: v.decode() for p, v in fj.repos[n]["files"].items() if p.endswith("/bedtime.md")}
+from fakes import T0, FakeMultica, H, TestClient, add, ah, dream_now, files, on_disk, recorded, wait_dream
 
 
 def test_dream_now_on_an_idle_agent(dreamy):

@@ -25,20 +25,8 @@ from unittest import mock
 
 import pytest
 
-for k, v in dict(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
-                 AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
-                 AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024").items():
-    os.environ.setdefault(k, v)
-docker = pytest.importorskip("docker")
-from fastapi.testclient import TestClient  # noqa: E402
+from fakes import H, TestClient, ah, docker  # without a Docker daemon, only the FORGEJO_BIN mode can run
 
-try:
-    from agenthost import app as ah
-except docker.errors.DockerException:  # no Docker daemon: only the FORGEJO_BIN mode can run
-    with mock.patch.object(docker, "from_env", lambda: mock.MagicMock()):
-        from agenthost import app as ah
-
-H = {"Authorization": "Bearer " + "t" * 32}
 FORGEJO_IMAGE = os.environ.get("FORGEJO_IMAGE", "codeberg.org/forgejo/forgejo:15-rootless")
 ROOT_PASSWORD = "Root-" + secrets.token_hex(8)
 
