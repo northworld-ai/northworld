@@ -83,7 +83,7 @@ class Spec(BaseModel):
         if len(v) > 64:
             raise ValueError("too many variables")
         for k, val in v.items():
-            if not ENV_NAME.match(k) or ENV_DENY.match(k):
+            if not ENV_NAME.fullmatch(k) or ENV_DENY.match(k):
                 raise ValueError(f"variable not allowed: {k}")
             if len(val) > 8192 or "\0" in val:
                 raise ValueError(f"invalid value for {k}")

@@ -131,27 +131,27 @@ def problems(table: dict) -> list:
 
     for name, h in hs.items():
         where = f"harness.{name}"
-        if not NAME.match(name):
+        if not NAME.fullmatch(name):
             bad(f"{where}: the name is lowercase letters, digits and '-'")
         out.extend(_keys(where, h, HARNESS_KEYS))
-        if isinstance(h.get("model"), str) and not rules.MODEL_NAME.match(h["model"]):
+        if isinstance(h.get("model"), str) and not rules.MODEL_NAME.fullmatch(h["model"]):
             bad(f"{where}: model {h['model']!r} isn't a model name")
         mp = h.get("multica_provider")
-        if isinstance(mp, str) and not NAME.match(mp):
+        if isinstance(mp, str) and not NAME.fullmatch(mp):
             bad(f"{where}: multica_provider {mp!r} is lowercase letters, digits and '-'")
 
     secrets: dict = {}
     connections: dict = {}
     for name, p in ps.items():
         where = f"provider.{name}"
-        if not NAME.match(name):
+        if not NAME.fullmatch(name):
             bad(f"{where}: the name is lowercase letters, digits and '-'")
         out.extend(_keys(where, p, PROVIDER_KEYS))
         if p.get("harness") not in hs and isinstance(p.get("harness"), str):
             bad(f"{where}: harness {p['harness']!r} has no [harness.{p['harness']}] section")
         s = p.get("secret")
         if isinstance(s, str):
-            if not rules.SECRET_NAME.match(s):
+            if not rules.SECRET_NAME.fullmatch(s):
                 bad(f"{where}: secret {s!r} is an environment variable name (A-Z, 0-9, _)")
             elif not rules.SECRET_SHAPE.search(s):
                 bad(f"{where}: secret {s} must end in _KEY, _TOKEN or _SECRET, so the Rookery treats it as a credential")
@@ -175,7 +175,7 @@ def problems(table: dict) -> list:
             bad(f"{where}: expect_note without expect")
         wc = p.get("wuji_connection")
         if isinstance(wc, str):
-            if not NAME.match(wc):
+            if not NAME.fullmatch(wc):
                 bad(f"{where}: wuji_connection {wc!r} is lowercase letters, digits and '-'")
             if wc in connections:
                 bad(f"{where}: wuji_connection {wc} is already {connections[wc]}'s")

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+import asyncio
 import json
 
 import httpx
@@ -146,6 +147,64 @@ async def test_other_paths_are_not_forwarded(upstream, seen, path):
     r = await call(app, "POST", path, json={})
     assert r.status_code == 404
     assert seen == []
+
+
+async def raw_get(app, raw_path: bytes) -> int:
+    """A GET straight into the ASGI app, as uvicorn hands it over: no client tidies the path."""
+    from urllib.parse import unquote
+
+    path, _, query = raw_path.partition(b"?")
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+        "scheme": "http", "path": unquote(path.decode("latin-1")), "raw_path": path,
+        "query_string": query, "root_path": "", "server": ("wuji", 8080), "client": ("10.0.0.9", 4000),
+        "headers": [(b"host", b"wuji"), (b"x-wuji-token", AGENT_TOKEN.encode())],
+    }
+    started, asked = [], []
+
+    async def receive():
+        if not asked:  # the (empty) body once; after that the client just stays connected
+            asked.append(1)
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await asyncio.Event().wait()
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            started.append(message["status"])
+
+    await app(scope, receive, send)
+    return started[0]
+
+
+# Each would reach MLflow outside the two routes if it were normalised and forwarded (PRAX-137).
+ESCAPES = [
+    b"/gateway/openai/v1/../../../api/2.0/mlflow/experiments/search",
+    b"/gateway/openai/v1/%2e%2e/%2e%2e/%2e%2e/api/2.0/mlflow/experiments/search",
+    b"/gateway/openai/v1/%2E%2E/%2E%2E/%2E%2E/api/2.0/mlflow/traces",
+    b"/gateway/anthropic/..%2f..%2fapi/2.0/mlflow/experiments/search",
+    b"/gateway/anthropic/v1/%2f..%2f../api",
+    b"/gateway/anthropic/v1/messages/..",
+    b"/gateway/openai/v1/./chat/completions",
+    b"/gateway/openai/v1//chat/completions",
+    b"/gateway/openai/v1/..%5c..%5capi",
+    b"/gateway/openai/v1/..\\..\\api",
+    b"/gateway/openai/v1/.%2e/.%2e/.%2e/api/2.0/mlflow/experiments/search",
+    b"/gateway/openai/v1/chat/../../../api/2.0/mlflow/experiments/search?x=1",
+]
+
+
+@pytest.mark.parametrize("raw_path", ESCAPES)
+async def test_paths_that_could_leave_their_route_are_refused(upstream, seen, raw_path):
+    app = create_app(upstream, RecordingTagger())
+    assert await raw_get(app, raw_path) == 404
+    assert seen == []
+
+
+async def test_plain_paths_still_forward(upstream, seen):
+    app = create_app(upstream, RecordingTagger())
+    assert await raw_get(app, b"/gateway/openai/v1/chat/completions") == 200
+    assert await raw_get(app, b"/gateway/anthropic/v1/messages/") == 200
+    assert [r.url.path for r in seen] == ["/gateway/openai/v1/chat/completions", "/gateway/anthropic/v1/messages/"]
 
 
 async def test_untraced_paths_are_forwarded_but_not_tagged(upstream, seen):

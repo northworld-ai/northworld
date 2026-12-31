@@ -55,6 +55,22 @@ ANTHROPIC_PREFIX = "/gateway/anthropic"
 OPENAI_PREFIX = "/gateway/openai/v1"
 ROUTE_PREFIXES = (ANTHROPIC_PREFIX, OPENAI_PREFIX)
 
+
+def _plain_path(request: Request) -> bool:
+    """False for a path that could leave its route once forwarded: a `.` or `..` segment (also
+    percent-encoded), an empty segment (`//`), a backslash, or an encoded slash. Such a path is
+    refused, never normalised: the route is checked on exactly the path that goes upstream."""
+    raw = (request.scope.get("raw_path") or b"").lower()
+    if b"%2f" in raw or b"%5c" in raw:
+        return False
+    path = request.url.path
+    if "\\" in path:
+        return False
+    segments = path.split("/")[1:]
+    if any(s in (".", "..") for s in segments):
+        return False
+    return "" not in segments[:-1]  # a trailing slash is fine, `//` is not
+
 DUMMY_API_KEY = "wuji-passthrough"
 CALLER_HEADER = "x-mlflow-gateway-caller"
 TOKEN_HEADER = "x-wuji-token"
@@ -253,7 +269,7 @@ def create_app(
 
     async def forward(request: Request) -> Response:
         path = request.url.path
-        if not any(path == p or path.startswith(p + "/") for p in ROUTE_PREFIXES):
+        if not _plain_path(request) or not any(path == p or path.startswith(p + "/") for p in ROUTE_PREFIXES):
             return JSONResponse({"error": "not found"}, status_code=404)
 
         caller = check_token(request)
@@ -273,6 +289,8 @@ def create_app(
             return _with_model(body, entry.endpoint), entry.endpoint
 
         url = httpx.URL(path=path, query=request.url.query.encode())
+        if url.path != path:  # httpx would send another path than the one checked above
+            return JSONResponse({"error": "not found"}, status_code=404)
 
         async def send(content: bytes) -> httpx.Response:
             req = upstream.build_request(request.method, url, headers=headers, content=content)

@@ -160,6 +160,10 @@ def _listeners() -> tuple[str, int, str, int]:
     admin_port = int(os.environ.get("WUJI_ADMIN_PORT", "8081"))
     if admin_port == port:
         raise config_mod.ConfigError(f"WUJI_ADMIN_PORT must not be WUJI_PORT ({port})")
+    if admin_host.strip().strip("[]") in ("", "0.0.0.0", "::", "*"):
+        raise config_mod.ConfigError(
+            f"WUJI_ADMIN_HOST must name one address, not every one ({admin_host!r}): the token admin API "
+            "must not be reachable where agents are")
     return host, port, admin_host, admin_port
 
 
@@ -213,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     for noisy in ("httpx", "httpcore"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    cfg = None
     try:
         cfg = config_mod.load(args.config)
         if args.command == "serve":
@@ -225,7 +230,10 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", e)
         return 2
     except Exception as e:  # noqa: BLE001
-        log.error("could not configure MLflow at %s: %s", getattr(cfg, "mlflow_url", "?"), e)
+        if cfg is None:
+            log.error("could not read %s: %s", args.config, e)
+        else:
+            log.error("could not configure MLflow at %s: %s", cfg.mlflow_url, e)
         return 1
 
     if args.command == "reconcile":
