@@ -1,0 +1,128 @@
+# Blunders: every rule, pattern and word I use. Nothing is hidden in blunders.py: change a line here and
+# the next dream changes. README.md walks through each part.
+
+# What a dream's labels (agent, window) may look like. I refuse anything else.
+label_pattern: '[A-Za-z0-9:._-]{1,64}'
+
+# The severities an item may have, lowest first. A rule's `severity` must be one of these.
+severities: [low, medium, high]
+
+# What evidence may point at. An item's evidence is `<kind>:<id>`, never a URL.
+evidence_kinds: [trace, issue, comment, pr, commit]
+
+# Tags I put on an item: the trace's tag that names the issue it was for, and how I write it.
+issue_tag: multica.issue
+tags:
+  issue: "issue:{issue}"
+
+# The rule groups. Turn one off with `enabled: false`. `kind` is what the item is filed under.
+rules:
+  failed_tool:
+    enabled: true
+    id: failed-tool
+    kind: blunders/failed-tool
+    severity: medium
+    # A shell exit code that is fine for the command it came from. `grep` finding nothing is not a blunder.
+    # The first entry whose pattern matches the command wins; `default` covers every other command.
+    expected_exits:
+      - {id: no-match-is-fine, command: '^\s*(grep|egrep|rg|diff|cmp|test|\[)\b', codes: [0, 1]}
+    default_exits: [0]
+    # A result that is a person or the harness stopping a call, not the agent getting something wrong.
+    not_a_blunder:
+      - "The user doesn't want to proceed"
+      - "Request interrupted by user"
+      - "^<tool_use_error>.*(doesn't want|interrupted)"
+  retry_streak:
+    enabled: true
+    id: retry-streak
+    kind: blunders/retry-streak
+    severity: medium
+    # Only calls that failed make a streak (the last one may have worked). False counts any repeat.
+    only_failed: true
+    # Applied in order, to the call's input written as text, before two calls are compared.
+    normalise:
+      - {id: spaces, pattern: '\s+', with: ' '}
+      - {id: temp-paths, pattern: '/tmp/[^\s"]+', with: '/tmp/<path>'}
+      - {id: numbers-in-names, pattern: '\b\d{6,}\b', with: '<number>'}
+  refused_git:
+    enabled: true
+    id: refused-git
+    kind: blunders/refused-git
+    severity: medium
+    # A shell command is a git command when this matches it.
+    git_command: '(^|[;&|(]\s*)git\s'
+    # Git refused, or stopped, when its output matches one of these.
+    refused_output:
+      - '! \[rejected\]'
+      - 'non-fast-forward'
+      - '^CONFLICT'
+      - '^fatal:'
+      - 'Automatic merge failed'
+      - 'Please commit your changes or stash them'
+  risky_git:
+    enabled: true
+    kind: blunders/risky-git
+    # Each command here is filed under `risky-git/<id>` with its own severity. Set `enabled: false` to drop all.
+    # Each pattern starts where a command starts, so `echo git push --force` is not one.
+    commands:
+      - {id: force-push, pattern: '(^|[;&|(]\s*)git\s+push\b.*\s(--force\b|-f\b|--force-with-lease\b|\+[A-Za-z])', severity: high}
+      - {id: hard-reset, pattern: '(^|[;&|(]\s*)git\s+reset\b.*--hard', severity: high}
+      - {id: clean-force, pattern: '(^|[;&|(]\s*)git\s+clean\b.*-[a-z]*f', severity: medium}
+      - {id: stash-pop, pattern: '(^|[;&|(]\s*)git\s+stash\s+(pop|drop|clear)', severity: medium}
+      - {id: no-verify, pattern: '(^|[;&|(]\s*)git\s+(commit|push)\b.*--no-verify', severity: medium}
+      - {id: branch-delete, pattern: '(^|[;&|(]\s*)git\s+branch\s+-D\b', severity: low}
+  undone_work:
+    enabled: true
+    kind: blunders/undone-work
+    severity: low
+    revert_commit_id: revert-commit
+    undo_edit_id: undo-edit
+    # A commit message that says it undoes an earlier commit.
+    revert_commits:
+      - '^Revert "'
+      - '^Revert:'
+      - '^[Rr]everts? '
+    # How to read an edit tool's input: which tool, and which fields hold the file and the two texts.
+    edit_tools:
+      - {tool: Edit, path: file_path, old: old_string, new: new_string}
+      - {tool: str_replace_based_edit_tool, path: path, old: old_str, new: new_str}
+
+# How I write what I saw. These are the words of every claim, and the shape of a quote.
+claims:
+  failed_tool_exit: "I saw {tool} fail with exit code {exit_code}."
+  failed_tool: "I saw {tool} fail."
+  retry_streak: "I saw {tool} run {count} times in a row with the same input, and most of them failed."
+  retry_streak_any: "I saw {tool} run {count} times in a row with the same input."
+  refused_git: "I saw git refuse a command."
+  risky_git: "I saw a risky git command run: {what}."
+  revert_commit: "I saw a commit that undoes an earlier one."
+  undo_edit: "I saw an edit to {path} that undoes the edit just before it."
+risky_git_words:        # `{what}` above, per risky-git id
+  force-push: a force push
+  hard-reset: a hard reset
+  clean-force: a forced clean
+  stash-pop: a stash that can bring back someone else's changes
+  no-verify: a commit or push that skips the checks
+  branch-delete: a forced branch delete
+# Lines of an error I skip when I look for its first line (the exit code line says nothing more).
+quote_skip_lines:
+  - '^Exit code:? -?\d+\s*$'
+quote_format: "{command} -> {first_line}"       # a quote when there is a command and an error line
+quote_format_command_only: "{command}"          # a quote when there is only a command
+quote_format_text: "{text}"                     # a quote that is only text (a commit message)
+
+# My story: what I write under the items, in my own voice. {…} words are filled in.
+story:
+  heading: "## What I saw"
+  nothing: "I looked through the tool calls from {frm} to {to}: {calls} in all. I saw nothing go wrong."
+  opening: "I looked through the tool calls from {frm} to {to}: {calls} in all. Blunders I found: {count}."
+  line: "- {title}: I counted {count}."
+  cut: "That was more than I keep, so I left out the {left_out} least serious."
+  no_tools: "I found no tool calls in this window, so there is nothing for me to look through."
+  titles:
+    failed-tool: failed tool calls
+    retry-streak: retry streaks
+    refused-git: refused git commands
+    risky-git: risky git commands
+    revert-commit: reverted commits
+    undo-edit: edits that undid an edit

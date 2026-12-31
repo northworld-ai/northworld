@@ -1002,6 +1002,18 @@ else
   echo "skip: NW_ROOKERY not set (the Rookery's own parser does not read dreamers/)"
 fi
 
+# The Dreamers that use the kit (dreamer-kit/): the copies of its files match the source, and each
+# Dreamer's own tests pass (they build fake snapshots and run the Dreamer as the Rookery would).
+if python3 -c 'import yaml' 2>/dev/null; then
+  python3 dreamer-kit/sync.py --check
+  python3 -m unittest discover -s dreamer-kit >/dev/null
+  for d in dreamers/*/; do
+    ls "$d"test_*.py >/dev/null 2>&1 && python3 -m unittest discover -s "$d" >/dev/null
+  done
+  echo "ok: the Dreamers' copies of the kit match it, and the kit's and each Dreamer's tests pass"
+else
+  echo "skip: PyYAML not installed (the kit's and the Dreamers' tests need it)"
+fi
 # The activity Dreamer counts a snapshot like the Rookery's: model calls, tokens in and out,
 # issues (multica.issue), tool calls by name; counts only, nothing copied from the traces.
 mkdir -p "$tmp/act/snapshot/mlflow" "$tmp/act/out" "$tmp/act/empty/mlflow" "$tmp/act/out2"

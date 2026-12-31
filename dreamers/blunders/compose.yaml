@@ -1,0 +1,25 @@
+# Blunders: I list the window's failed tool calls and git mistakes, one item each. No model, no network.
+# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
+# Every rule, pattern and wording is in config.yaml. The numbers I turn on and off are below, and README.md
+# says what each one does.
+x-dreamer:
+  title: Blunders
+  about: Failed tool calls and git mistakes, one item each (rules only)
+  timeout: 10m
+  model: false
+services:
+  dreamer:
+    build: .
+    command: ["python", "-I", "/app/blunders.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # How many identical calls in a row make a retry streak.
+      BLUNDERS_RETRY_MIN: "3"
+      # How many tool calls apart two edits of one file can be for the second to count as undoing the first.
+      BLUNDERS_UNDO_WINDOW: "6"
+      # The most characters of a command or an error I copy into a `quote:`.
+      BLUNDERS_QUOTE_MAX: "200"
+      # The most characters of a tool result I read (the rest is cut before I look).
+      BLUNDERS_RESULT_MAX: "4000"
+      # The most items I write. Past it I keep the worst, and the story says how many I left out.
+      BLUNDERS_MAX_ITEMS: "200"
