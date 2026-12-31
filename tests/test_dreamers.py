@@ -20,7 +20,7 @@ import pytest
 import requests
 
 from test_bedtime import T0, add, dream_now, dreamy, recorded  # noqa: F401
-from test_setup import H, TestClient, ah, world  # noqa: F401
+from test_setup import H, TestClient, ah, on_disk, world  # noqa: F401
 
 DOCKERFILE = "FROM python:3.12-slim\nCOPY x.py /app/x.py\n"
 COMPOSE = """\
@@ -261,7 +261,7 @@ def test_changing_the_selection_never_recreates_the_container(world, tmp_path, m
     assert c.put("/agents/nw71/dreamers", json={"on": ["activity"]}, headers=H).status_code == 200
     assert ah.state["nw71"]["dreamers"] == ["activity"]
     assert dk.events == [] and ah.container_env("nw71") == env  # the config hash is made from env, image, limits
-    assert json.loads(ah.STATE.read_text())["nw71"]["dreamers"] == ["activity"]
+    assert on_disk("nw71")["dreamers"] == ["activity"]
 
 
 # --- The runner ---------------------------------------------------------------------

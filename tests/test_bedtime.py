@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from test_setup import H, Fake, FakeMultica, TestClient, ah, files, serve, world  # noqa: F401
+from test_setup import H, Fake, FakeMultica, TestClient, ah, files, on_disk, serve, world  # noqa: F401
 
 T0 = datetime(2026, 12, 31, 4, 12, 0, tzinfo=timezone.utc)
 
@@ -431,7 +431,7 @@ def test_a_dream_cut_short_by_a_restart_is_failed(dreamy):
     last = ah.state["nw61"]["dream"]["last"]
     assert last["state"] == "failed" and last["detail"] == "AgentHost stopped during this dream (at: snapshot)"
     assert not (dreamy["vols"] / "nw61").exists()
-    assert json.loads(ah.STATE.read_text())["nw61"]["dream"]["last"]["state"] == "failed"
+    assert on_disk("nw61")["dream"]["last"]["state"] == "failed"
 
 
 def test_ui_dream_now(dreamy):

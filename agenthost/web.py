@@ -722,7 +722,7 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
 
     words = [
         ("Dream", "One pass for one agent: bedtime, then every Dreamer turned on for it, then one commit. Started by "
-                  f"<b>Dream now</b>, <code>POST /agents/{{name}}/dream</code>, or the agent's schedule.", "the Rookery"),
+                  "<b>Dream now</b>, <code>POST /agents/{name}/dream</code>, or the agent's schedule.", "the Rookery"),
         ("Bedtime", "The routine that puts the agent down safely, takes the snapshot, runs the Dreamers and records "
                     "the dream. One list of steps (<code>BEDTIME</code> in <code>app.py</code>): "
                     + tts(t for t, _ in ah.BEDTIME) + ".", "the Rookery"),

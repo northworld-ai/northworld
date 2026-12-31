@@ -6,7 +6,6 @@ down across several due times makes one dream when it is back, not one for each.
 No Docker daemon: test_bedtime.py's `dreamy` world, with its clock. The scheduler's looks are called
 directly (schedule_tick), at the clock's time; one test runs the scheduler thread itself.
 """
-import json
 import threading
 import time
 from datetime import datetime, timedelta
@@ -14,7 +13,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from test_bedtime import T0, add, dreamy, recorded, wait_dream  # noqa: F401
-from test_setup import H, TestClient, ah, world  # noqa: F401
+from test_setup import H, TestClient, ah, on_disk, world  # noqa: F401
 
 
 def at(s: str) -> datetime:
@@ -94,7 +93,7 @@ def test_set_schedule_is_kept_out_of_the_container(dreamy):
     v = put(c, "nw70", {"every_hours": 6})["dream"]["schedule"]
     assert v == {"every_hours": 6, "since": "2026-12-31T04:12:00Z", "next": "2026-12-31T10:12:00Z",
                  "tz": "UTC", "text": "every 6 h (from 2026-12-31T04:12:00Z)"}
-    assert json.loads(ah.STATE.read_text())["nw70"]["schedule"]["next"] == "2026-12-31T10:12:00Z"
+    assert on_disk("nw70")["schedule"]["next"] == "2026-12-31T10:12:00Z"
     v = put(c, "nw70", {"daily_at": "03:00"})["dream"]["schedule"]
     assert v["next"] == "2027-01-01T03:00:00Z" and v["text"] == "daily at 03:00 UTC" and "since" not in v
     assert put(c, "nw70", {})["dream"]["schedule"] is None
@@ -203,7 +202,7 @@ def test_one_catch_up_after_being_down_and_none_after_a_restart(dreamy):
     tick(clock, T0 + timedelta(hours=31, minutes=1))
     assert not ah.is_dreaming("nw75")
     # Restart: the state is read again, and the scheduler looks straight away. Nothing is due.
-    saved = json.loads(ah.STATE.read_text())
+    saved = on_disk()
     ah.state.clear()
     ah.load()
     assert ah.state["nw75"]["schedule"] == saved["nw75"]["schedule"]
