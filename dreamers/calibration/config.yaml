@@ -1,0 +1,117 @@
+# Calibration: every outcome, pattern and word I use. Nothing is hidden in calibration.py: change a line here
+# and the next dream changes. README.md walks through each part.
+
+# What a dream's labels (agent, window) may look like. I refuse anything else.
+label_pattern: '[A-Za-z0-9:._-]{1,64}'
+
+# I'm a trial. This goes in my front matter, so whatever reads my dreams knows.
+trial: true
+
+# The severities an item may have, lowest first. A result's `severity` must be one of these.
+severities: [low, medium, high]
+
+# What evidence may point at. An item's evidence is `<kind>:<id>`, never a URL.
+evidence_kinds: [trace, issue, comment, pr, commit]
+
+# Which trace tag names the issue a call was for, and what an issue id, a trace id, a time and a PR id must
+# look like. Anything that doesn't match is treated as missing: I never copy it.
+issue_tag: multica.issue
+issue_pattern: '[A-Z][A-Z0-9]{0,15}-\d{1,9}'
+id_pattern: '[A-Za-z0-9:._-]{1,128}'
+time_pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{5,16}(Z|[+-][0-9]{2}:[0-9]{2})'
+pr_pattern: '[A-Za-z0-9._/-]{1,200}#[0-9]{1,9}'
+tags:
+  issue: "issue:{issue}"
+
+# What I count as the agent speaking: the blocks in a model call's answer that hold its words. I only look at
+# its answers, never at what it was handed. `where` is the fields a block must have, `field` is where the text is.
+said:
+  - {where: {type: text}, field: text}
+  - {where: {type: output_text}, field: text}
+  - {where: {role: assistant}, field: content}
+
+# What I can check a prediction against. The model picks one `id` for each prediction, and nothing else.
+#   means:   what the model reads, so it can tell which one a prediction is about
+#   what:    the words of my claim: "I said {what}, and ..."
+#   source:  `tool` (a tool call whose shell command matches `command`; its exit code is the answer) or
+#            `review` (a review verdict in forgejo/, see `review` below)
+#   held_exits: for a tool, the exit codes that mean the prediction held. Any other code, or a result the
+#            harness marked as an error, means it failed.
+outcomes:
+  - id: tests
+    means: "the tests or checks will pass, or an error will go away when they run again"
+    what: "the tests would pass"
+    source: tool
+    command: '(^|[;&|(]\s*)(pytest|python3? -m (pytest|unittest)|npm (run )?test|go test|cargo test|make test|just test|\./test\.sh)\b'
+    held_exits: [0]
+  - id: push
+    means: "a git push will go through"
+    what: "the push would go through"
+    source: tool
+    command: '(^|[;&|(]\s*)git\s+push\b'
+    held_exits: [0]
+  - id: review
+    means: "a pull request will be approved, or its review will come back fine"
+    what: "the review would come back approved"
+    source: review
+
+# A result that is a person or the harness stopping a call. It tells me nothing about the prediction, so I skip
+# it and keep looking.
+stopped:
+  - "The user doesn't want to proceed"
+  - "Request interrupted by user"
+  - "^<tool_use_error>.*(doesn't want|interrupted)"
+
+# A review verdict in forgejo/<n>.json. A review is a map in the PR file's `reviews` list.
+#   link_by:      how I tell a PR is about a prediction's issue: the issue id is in the PR's `title`, or in a
+#                 commit's `message` (the PR file's `commits` list). Use one or both.
+#   state_field:  the review's own field that holds its verdict, and `time_field` the one that holds when
+#   verdicts:     what each verdict means for a prediction: held or failed. A verdict not listed here (a plain
+#                 comment, say) is not a verdict, and I skip it.
+review:
+  link_by: [title, message]
+  state_field: state
+  time_field: submitted_at
+  verdicts: {APPROVED: held, REQUEST_CHANGES: failed}
+
+# The three results. `kind` is what the item is filed under, `severity` is how serious it is (from `severities`),
+# `claim` is what I write ({what} is the outcome's words above), `title` is the word I use in my story.
+results:
+  held:
+    kind: calibration/held
+    severity: low
+    claim: "I said {what}, and I was right."
+    title: held
+  failed:
+    kind: calibration/failed
+    severity: medium
+    claim: "I said {what}, and I was wrong."
+    title: failed
+  unchecked:
+    kind: calibration/unchecked
+    severity: low
+    claim: "I said {what}, and nothing I could see checked it."
+    title: unchecked
+
+# How I write the data I show the model. prompt.md is the model's instructions; this is the data it is shown.
+# In the prompt, [[outcomes]] is filled with the lines below, and [[agent]], [[from]] and [[to]].
+prompt:
+  outcome_line: "- {id}: {means}"
+  call_line: "[{trace}] {said}"
+
+# My story: what I write under the items, in my own voice. {…} words are filled in.
+story:
+  heading: "## What I predicted"
+  trial: "This is a trial. I'm worth keeping only if most of my predictions get checked. If most are unchecked, I'm not."
+  no_calls: "I found no model calls from {frm} to {to}, so there was nothing for me to read."
+  no_words: "I looked through {calls} model calls from {frm} to {to}, and found no words of mine in them. I asked the model nothing."
+  opening: "I looked through {calls} model calls from {frm} to {to}, and asked {model} to find my confident predictions. It found {found}."
+  line: "- {title}: {count}"
+  unchecked_share: "I couldn't check {unchecked} of {total}."
+  none_found: "It found no confident predictions I could check."
+  shown_fewer: "I could not show the model {count} model calls, so I left them out. I may have missed predictions in them."
+  too_unsure: "I dropped {count} predictions the model was not sure enough about."
+  dropped: "I threw away {count} answers I didn't trust: an outcome I can't check, a model call I never showed, words I never said, a number out of range, or one I'd already counted."
+  unreadable: "{count} replies from the model held no JSON I could read."
+  cut: "That was more than I keep, so I left out the {count} least serious."
+  closing: "The model found the predictions. Rules checked them. A prediction is only checked against the next event of its kind that I could see."
