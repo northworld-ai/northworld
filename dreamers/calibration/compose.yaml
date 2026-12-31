@@ -1,0 +1,45 @@
+# Calibration (a TRIAL): I find the confident predictions the agent made ("this should fix it", "the tests will
+# pass now") and check each one against the next thing that happened and can be checked: a test command's exit
+# code, a git push's, or a review verdict in Forgejo. A model finds the predictions. Rules do the checking.
+# `model: true`: the Rookery gives my `dreamer` service a wuji token of its own (dreamer:calibration), WUJI_URL
+# and WUJI_TOKEN. They come from the Rookery, never from this file.
+# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
+# Every outcome, pattern and word is in config.yaml and prompt.md. The numbers I turn are below, and README.md
+# says what each one does.
+x-dreamer:
+  title: Calibration (trial)
+  about: Confident predictions against what happened next (trial; predictions found by a model, checked by rules)
+  timeout: 10m
+  model: true
+services:
+  dreamer:
+    build: .
+    command: ["python", "-I", "/app/calibration.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # The model I ask. A cheap one wuji serves with a gateway-held key (not a Claude model: those need the
+      # Claude login, which only agent containers hold). A model wuji doesn't serve fails me.
+      CALIBRATION_MODEL: "gpt-oss:20b"
+      # How many tool calls after a prediction I look through for something that checks it. Past that, it's unchecked.
+      CALIBRATION_HORIZON_CALLS: "10"
+      # How many hours after a prediction a review verdict in Forgejo still counts as checking it.
+      CALIBRATION_REVIEW_HOURS: "24"
+      # The least the model must be sure that it found a real prediction of that kind. Below it I drop it.
+      CALIBRATION_MIN_CONFIDENCE: "0.5"
+      # The most characters of a quote and of a prediction I keep.
+      CALIBRATION_QUOTE_MAX: "200"
+      CALIBRATION_PREDICTION_MAX: "160"
+      # The most characters of what I said in one model call that the model is shown.
+      CALIBRATION_SAID_MAX: "1500"
+      # The most characters in one question to the model, and the most questions I ask. What doesn't fit isn't shown,
+      # and the story says how many calls I left out.
+      CALIBRATION_INPUT_MAX: "24000"
+      CALIBRATION_MAX_ASKS: "5"
+      # The most items I write. Past it I keep the most serious, and the story says how many I left out.
+      CALIBRATION_MAX_ITEMS: "200"
+      # The most characters of a tool result I read (the rest is cut before I look).
+      CALIBRATION_RESULT_MAX: "4000"
+      # The model's patience: seconds for one answer, how many tries in all, seconds between tries.
+      CALIBRATION_TIMEOUT: "300"
+      CALIBRATION_TRIES: "2"
+      CALIBRATION_WAIT: "5"
