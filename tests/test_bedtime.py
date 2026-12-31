@@ -14,6 +14,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import tarfile
 import textwrap
@@ -140,12 +141,20 @@ def dreamy(world, monkeypatch, tmp_path):
     def snapshot_remove(n):
         shutil.rmtree(vols / n, ignore_errors=True)
 
+    def home_listing_raw(n):  # AgentHost's own listing script, on the directory standing in for the home volume
+        home = tmp_path / "homes" / n
+        if not home.is_dir():
+            raise ValueError(f"the agent has no home volume (ahtest-{n}-home)")
+        return subprocess.run([sys.executable, "-I", "-c", ah.LISTING_SCRIPT], check=True, capture_output=True,
+                              env={**ah.listing_env(str(home)), "PATH": "/usr/bin:/bin"}).stdout
+
     for k, v in dict(MLFLOW_URL=f"http://127.0.0.1:{ml.server_port}", DREAM_SETTLE=0, DREAM_FREEZE=0,
                      DREAM_POLL=0.01, DREAM_DEADLINE=30.0, now=lambda: clock[0],
-                     snapshot_write=snapshot_write, snapshot_remove=snapshot_remove).items():
+                     snapshot_write=snapshot_write, snapshot_remove=snapshot_remove,
+                     home_listing_raw=home_listing_raw).items():
         monkeypatch.setattr(ah, k, v)
     ah.dreaming.clear()
-    yield {**world, "mlflow": FakeMLflow, "clock": clock, "seen": seen, "vols": vols}
+    yield {**world, "mlflow": FakeMLflow, "clock": clock, "seen": seen, "vols": vols, "world_tmp": tmp_path}
     for t in list(ah.dreaming.values()):
         t.join(10)
     ml.shutdown()
@@ -210,7 +219,8 @@ def test_dream_now_on_an_idle_agent(dreamy):
     (snap,) = dreamy["seen"]["nw50"]
     # The snapshot's bedtime.md is the record's without its Dreamers' outcomes (written before they run).
     assert "## Dreamers\n\nNone is turned on for this agent.\n" in md
-    assert set(snap) == {"bedtime.md", "mlflow/traces.jsonl"}
+    assert set(snap) == {"bedtime.md", "mlflow/traces.jsonl", "multica/index.json", "forgejo/index.json",
+                         "home/listing.txt"}  # the other sources are tests/test_snapshot_sources.py's
     assert snap["bedtime.md"].decode() == md.replace("## Dreamers\n\nNone is turned on for this agent.\n\n", "")
     lines = [json.loads(x) for x in snap["mlflow/traces.jsonl"].decode().splitlines()]
     assert [x["trace_id"] for x in lines] == ["tr-0000", "tr-0001", "tr-0002"]  # oldest first

@@ -40,8 +40,10 @@ H = {"Authorization": "Bearer " + "t" * 32}
 
 class Fake(BaseHTTPRequestHandler):
     """Records every call; subclasses answer them."""
-    def _reply(self, code, body=None):
+    def _reply(self, code, body=None, headers=None):
         self.send_response(code)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else b"")
 
@@ -143,6 +145,57 @@ class FakeForgejo(Fake):
             return (200, out.getvalue())
         return (404, {"message": f"fake forgejo: {method} {'/'.join(parts)}"})
 
+    # PRs, for the snapshot's forgejo source: {"repo": "owner/name", "number", "title", "author" (a login),
+    # "updated" (as AgentHost writes times), "body", "commits", "reviews" (each with its "comments"),
+    # "comments"}. Read with an agent's own token only (Forgejo's issue search needs a signed-in user).
+    pulls: list = []
+    fail_pulls = None  # an HTTP status every PR call answers with
+
+    def token_user(self, headers) -> str | None:
+        token = (headers.get("Authorization") or "").removeprefix("token ")
+        return next((u for u, mine in self.tokens.items() if token in mine.values()), None)
+
+    def pulls_api(self, method, parts, query, headers):
+        if self.fail_pulls:
+            return (self.fail_pulls, {"message": "boom"})
+        if not (user := self.token_user(headers)):
+            return (401, {"message": "token is required"})
+        assert method == "GET", "the snapshot only reads"
+        if parts == ["repos", "issues", "search"]:
+            assert query["type"] == ["pulls"] and query["created"] == ["true"] and query["state"] == ["all"], query
+            limit, page = int(query["limit"][0]), int(query.get("page", ["1"])[0])
+            hits = [p for p in self.pulls if p["author"] == user and p["updated"] > query["since"][0]]
+            return (200, [{"number": p["number"], "title": p["title"], "pull_request": {"merged": False},
+                           "repository": {"full_name": p["repo"], "name": p["repo"].split("/")[1]}}
+                          for p in hits[(page - 1) * limit:page * limit]])
+        repo, rest = "/".join(parts[1:3]), parts[3:]
+        kind = rest[0] if rest else None
+        pr = next((p for p in self.pulls if p["repo"] == repo and rest[1:2] == [str(p["number"])]), None)
+        if pr is None or kind not in ("pulls", "issues"):
+            return (404, {"message": "not found"})
+        if kind == "pulls" and rest[2:] == []:
+            return (200, {"number": pr["number"], "title": pr["title"], "state": "open", "merged": False,
+                          "user": {"login": pr["author"], "email": "x@example"}, "body": pr["body"],
+                          "head": {"ref": "dream-5", "sha": "abc123", "repo": {"full_name": repo}},
+                          "base": {"ref": "main"}, "created_at": pr["updated"], "updated_at": pr["updated"],
+                          "html_url": f"http://forgejo/{repo}/pulls/{pr['number']}", "diff_url": "x"})
+        page = int(query.get("page", ["1"])[0])
+        if kind == "pulls" and rest[2:] == ["commits"]:
+            return (200, [{"sha": f"c{i}", "author": {"login": pr["author"]}, "url": "http://forgejo/x",
+                           "commit": {"message": m, "author": {"name": pr["author"], "date": pr["updated"]}}}
+                          for i, m in enumerate(pr["commits"])] if page == 1 else [])
+        if kind == "pulls" and rest[2:] == ["reviews"]:
+            return (200, [{"id": r["id"], "user": {"login": r["user"]}, "state": r["state"], "body": r["body"],
+                           "submitted_at": pr["updated"], "comments_count": len(r["comments"])}
+                          for r in pr["reviews"]] if page == 1 else [])
+        if kind == "pulls" and rest[2] == "reviews" and rest[4:] == ["comments"]:
+            r = next(r for r in pr["reviews"] if str(r["id"]) == rest[3])
+            return (200, [{"path": "app.py", "position": 3, "user": {"login": r["user"]}, "body": c,
+                           "created_at": pr["updated"], "diff_hunk": "@@ -1 +1 @@"} for c in r["comments"]])
+        if kind == "issues" and rest[2:] == ["comments"]:
+            return (200, [{"user": {"login": u}, "body": c, "created_at": pr["updated"]} for u, c in pr["comments"]])
+        return (404, {"message": f"fake forgejo: {'/'.join(parts)}"})
+
     def repo_view(self, name):
         r = self.repos[name]
         return {"name": name, "full_name": f"dreams/{name}", "private": r["private"], "archived": r["archived"],
@@ -160,6 +213,8 @@ class FakeForgejo(Fake):
         parts = path.strip("/").split("/")
         if parts[:2] in (["repos", "dreams"], ["orgs", "dreams"]):
             return self.dreams(method, parts, headers, body)
+        if parts[0] == "repos":
+            return self.pulls_api(method, parts, parse_qs(urlsplit(self.calls[-1][1]).query), headers)
         user = (parts[1] if parts[0] == "users" else
                 parts[2] if parts[:2] == ["admin", "users"] and len(parts) > 2 else None)
         if user and user not in self.users:
@@ -236,6 +291,38 @@ class FakeMultica(Fake):
     fail_mint = False
     shared: dict = {}  # runtime id -> the users it is shared with
     tasks = []  # the active tasks Multica's snapshot lists, or a function returning them
+    # Issues and their comments, for the snapshot's multica source: an issue is a dict with at least "id",
+    # "identifier", "title" and "last_activity_at"; comments[issue id] its comments, oldest first. The
+    # runtime accounts can't see the issues in `hidden` (a private project's), as in Multica.
+    issues: list = []
+    comments: dict = {}
+    hidden: set = set()
+
+    def issue_api(self, user, path, query):
+        if user == self.OPERATOR:
+            raise AssertionError("the snapshot reads Multica as the agent's runtime account, never as AgentHost")
+        seen = [i for i in self.issues if i["id"] not in self.hidden]
+        if path == "/api/issues":
+            assert query["sort"] == ["last_activity"] and query["direction"] == ["desc"], query
+            hits = sorted(seen, key=lambda i: i["last_activity_at"], reverse=True)
+            offset, limit = int(query.get("offset", ["0"])[0]), min(int(query["limit"][0]), 100)
+            return (200, {"issues": [{k: v for k, v in i.items() if k != "description"}
+                                     for i in hits[offset:offset + limit]], "total": len(hits)})
+        key, rest = path.split("/")[3], path.split("/")[4:]
+        issue = next((i for i in seen if key in (i["id"], i["identifier"])), None)
+        if issue is None:
+            return (404, {"error": "issue not found"})
+        if not rest:
+            return (200, issue)
+        if rest == ["comments"]:
+            got = list(self.comments.get(issue["id"], []))
+            if "since" in query:
+                got = [c for c in got if c["created_at"] >= query["since"][0]]
+            if query.get("summary") == ["true"]:
+                got = [{**c, "content": c["content"][:100]} for c in got]
+            limit = int(query.get("limit", ["200"])[0])
+            return (200, got[-limit:], {"X-Comments-Truncated": "true"} if len(got) > limit else {})
+        return (404, {"error": "fake multica"})
 
     @staticmethod
     def runtime_owner(daemon: str) -> str:
@@ -314,6 +401,8 @@ class FakeMultica(Fake):
                 return (400, {"error": "workspace required"})
             tasks = type(self).tasks  # a function, or a list
             return (200, list(tasks() if callable(tasks) else tasks))
+        if method == "GET" and (path == "/api/issues" or path.startswith("/api/issues/")):
+            return self.issue_api(user, path, query)
         if method == "GET" and path == "/api/runtimes":
             mine = query.get("owner") == ["me"]
             return (200, {"runtimes": [r for r in self.runtimes_view() if r["owner_id"] == user
@@ -445,6 +534,8 @@ def world(monkeypatch, tmp_path):
     FakeForgejo.calls, FakeForgejo.members, FakeForgejo.fail_keys = [], set(), None
     FakeForgejo.users, FakeForgejo.tokens, FakeForgejo.keys, FakeForgejo.minted = {}, {}, {}, 0
     FakeForgejo.repos, FakeForgejo.fail_dreams = {}, None
+    FakeForgejo.pulls, FakeForgejo.fail_pulls = [], None
+    FakeMultica.issues, FakeMultica.comments, FakeMultica.hidden = [], {}, set()
     FakeMultica.calls, FakeMultica.agents, FakeMultica.runtimes, FakeMultica.fail = [], [], [], False
     FakeMultica.members, FakeMultica.pending, FakeMultica.pats = set(), [], []
     FakeMultica.revoked, FakeMultica.requested, FakeMultica.fail_mint = set(), "", False

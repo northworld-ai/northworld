@@ -131,6 +131,26 @@ def test_bedtime_freezes_stops_snapshots_and_restores(client, monkeypatch, tmp_p
     assert c.status == "running" and not ah.state["a1"].get("stopped")
 
 
+def test_home_listing_names_only_from_a_stopped_agent(client, tmp_path):
+    """On a real daemon: the snapshot's home listing (5/7) runs the agent image as uid 1000 on the home volume,
+    read-only, with no network, and lists names, sizes and times: the checkout's path, never a file's contents,
+    and caches shown but not walked."""
+    c = ah.dk.containers.get("ahtest-a1")
+    c.exec_run(["sh", "-c", "mkdir -p ~/src/repo/.git ~/node_modules/pkg && echo SECRET-CONTENT > ~/src/repo/app.py "
+                            "&& touch ~/node_modules/pkg/index.js ~/src/repo/.git/HEAD"], user="node")
+    c.stop(timeout=10)
+    try:
+        got = ah.snapshot_home("a1", {}, tmp_path)
+    finally:
+        c.start()
+    assert got["lines"] > 3 and not got["truncated"], got
+    raw = (tmp_path / "home" / "listing.txt").read_text()
+    rows = {r.split("\t")[2]: r for r in raw.splitlines() if not r.startswith("#")}
+    assert "src/repo/" in rows and rows["src/repo/app.py"].split("\t")[1] == "15", rows
+    assert rows["node_modules/"].endswith("(not listed: caches and dependencies)") and "node_modules/pkg/" not in rows
+    assert "src/repo/.git/" in rows and "src/repo/.git/HEAD" not in rows and "SECRET-CONTENT" not in raw
+
+
 DREAMER_SCRIPT = ('{ echo "uid $$(id -u)"; touch /x 2>/dev/null && echo "root writable" || echo "root read-only"; '
                   'echo "snapshot $$(cat /snapshot/bedtime.md)"; touch /snapshot/x 2>/dev/null && echo "snapshot writable"; '
                   'nslookup helper >/dev/null 2>&1 && echo "helper resolves"; '

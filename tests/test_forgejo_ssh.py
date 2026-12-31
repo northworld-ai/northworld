@@ -437,11 +437,10 @@ def test_dream_is_recorded_as_one_commit(forgejo, agenthost, monkeypatch, tmp_pa
     monkeypatch.setattr(ah, "dreams_copy", dreams_copy)
     assert c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
     before = api(forgejo.url, "GET", f"/repos/dreams/{n}/commits?limit=50", forgejo.token)
-    root = tmp_path / "snapshot"
-    root.mkdir()
-    (root / "bedtime.md").write_text("---\ndream: 2026-12-31T041200Z\n---\nthe manifest\n")
     d = {"id": "2026-12-31T041200Z", "from": datetime(2026, 12, 30, 4, 12, tzinfo=timezone.utc),
-         "to": datetime(2026, 12, 31, 4, 12, tzinfo=timezone.utc), "root": root, "problems": []}
+         "to": datetime(2026, 12, 31, 4, 12, tzinfo=timezone.utc), "stop": "it was idle", "sources": {},
+         "dreamers": {}, "outputs": {}, "problems": []}
+    md = ah.manifest(n, d)  # what bedtime_record commits (since 3/7 it is written there, with the Dreamers)
     ah.bedtime_record(n, d)
     assert d["recorded"] and d["problems"] == [] and ah.state[n]["dream"]["to"] == "2026-12-31T04:12:00Z"
     after = api(forgejo.url, "GET", f"/repos/dreams/{n}/commits?limit=50", forgejo.token)
@@ -449,8 +448,53 @@ def test_dream_is_recorded_as_one_commit(forgejo, agenthost, monkeypatch, tmp_pa
     assert after[0]["commit"]["message"].strip() == ("Dream 2026-12-31T041200Z of it-sleeper: 2026-12-30T04:12:00Z "
                                                      "to 2026-12-31T04:12:00Z")
     got = api(forgejo.url, "GET", f"/repos/dreams/{n}/contents/2026-12-31T041200Z/bedtime.md", forgejo.token)
-    assert base64.b64decode(got["content"]).decode() == (root / "bedtime.md").read_text()
-    assert (copies / n / "2026-12-31T041200Z" / "bedtime.md").read_text() == (root / "bedtime.md").read_text()
+    assert base64.b64decode(got["content"]).decode() == md and "dream: 2026-12-31T041200Z" in md
+    assert (copies / n / "2026-12-31T041200Z" / "bedtime.md").read_text() == md
     with pytest.raises(ValueError, match=r"recording it in dreams/it-sleeper: forgejo: 422"):
         ah.bedtime_record(n, {**d, "problems": []})
+    assert c.delete(f"/agents/{n}", headers=H).status_code == 204
+
+
+def test_snapshot_takes_the_agents_prs_with_its_own_token(forgejo, agenthost, tmp_path):
+    """The snapshot's forgejo source (5/7) on a real Forgejo: with the agent's own token, the PR it opened, with
+    its commit, a review and its comment, and the conversation; not a PR someone else opened; and the
+    agent's token, which its PR's description holds, replaced."""
+    from datetime import datetime, timedelta, timezone
+    c, n = agenthost, "it-pr"
+    assert c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    user, token = ah.state[n]["forgejo"]["user"], ah.state[n]["forgejo"]["token"]
+    frm = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=1)
+
+    def pull(who, owner, repo, title, body):
+        api(forgejo.url, "POST", "/user/repos", who, {"name": repo, "auto_init": True, "private": True})
+        api(forgejo.url, "POST", f"/repos/{owner}/{repo}/contents/notes.txt", who,
+            {"content": base64.b64encode(b"hello\n").decode(), "message": f"{title}: add notes", "new_branch": "feature"})
+        return api(forgejo.url, "POST", f"/repos/{owner}/{repo}/pulls", who,
+                   {"title": title, "head": "feature", "base": "main", "body": body})
+    mine = pull(token, user, "work", "Add notes", f"Pushed as {token}.")
+    pull(forgejo.token, "root", "roots", "Root's own", "")
+    api(forgejo.url, "POST", f"/repos/{user}/work/pulls/{mine['number']}/reviews", forgejo.token,
+        {"body": "One thing", "event": "REQUEST_CHANGES",
+         "comments": [{"path": "notes.txt", "body": "Say more", "new_position": 1}]})
+    api(forgejo.url, "POST", f"/repos/{user}/work/issues/{mine['number']}/comments", forgejo.token, {"body": "Thanks"})
+    calls = []
+    real = ah.forgejo
+
+    def recording(method, path, body=None, auth=None):
+        calls.append((method, auth))
+        return real(method, path, body, auth)
+    with mock.patch.object(ah, "forgejo", recording):
+        got = ah.snapshot_forgejo(n, {"from": frm, "to": frm + timedelta(minutes=10)}, tmp_path / "snap")
+    assert got["pulls"] == 1 and got["commits"] == 1 and got["reviews"] == 1 and got["redacted"] == 1, got
+    assert set(calls) == {("GET", f"token {token}")}  # read calls only, as the agent
+    index = json.loads((tmp_path / "snap" / "forgejo" / "index.json").read_text())
+    assert [x["pull"] for x in index["pulls"]] == [f"{user}/work#{mine['number']}"]
+    pr = json.loads((tmp_path / "snap" / "forgejo" / user / "work" / f"{mine['number']}.json").read_text())
+    assert pr["title"] == "Add notes" and pr["author"] == user and pr["body"] == "Pushed as [REDACTED]."
+    assert pr["head"]["ref"] == "feature" and pr["base"]["ref"] == "main"
+    assert [x["message"].strip() for x in pr["commits"]] == ["Add notes: add notes"]
+    (review,) = pr["reviews"]
+    assert review["reviewer"] == "root" and review["state"] == "REQUEST_CHANGES" and review["body"] == "One thing"
+    assert [(x["path"], x["body"]) for x in review["comments"]] == [("notes.txt", "Say more")]
+    assert [(x["author"], x["body"]) for x in pr["comments"]] == [("root", "Thanks")]
     assert c.delete(f"/agents/{n}", headers=H).status_code == 204
