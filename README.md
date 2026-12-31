@@ -20,10 +20,10 @@ One `docker compose` project, behind a home page at `http://northworld.internal`
 |---|---|---|
 | **Control** | [Multica](https://github.com/multica-ai/multica) | Assign work to agents and track it. |
 | **Output** | [Forgejo](https://forgejo.org) | Agents push branches and open pull requests. |
-| **Fabrication** | [Rookery](https://github.com/northworld-ai/rookery) | Adds, starts, stops and repairs the agents. |
+| **Fabrication** | [Rookery](rookery/) | Adds, starts, stops and repairs the agents. |
 | **Telemetry** | [MLflow](https://mlflow.org) | Model gateway: provider keys, every call and its cost. |
 
-Each agent calls models through [wuji](https://github.com/northworld-ai/wuji), with its own token.
+Each agent calls models through [wuji](wuji/), with its own token.
 
 ## Install
 
@@ -50,6 +50,8 @@ A first start leaves one ready: `northworld/starter` has a typo in its README, a
 - [Using](docs/using.md): repositories, issues, adding agents, addresses, signing in, day to day, updating.
 - [Field guide](docs/field-guide.pdf) ([HTML](docs/field-guide.html), with arrow-key slides): what Northworld is, how it sets up, the boundaries, and the things worth knowing.
 - [Security](docs/security.md): how it stays safe, and what it doesn't protect against.
+- [The Rookery](docs/rookery.md) and [wuji](docs/wuji.md): the reference for each.
+- [Architecture](docs/architecture.md): the Rookery's four roles.
 - [Design](docs/design.md): Cradle, the look every system wears.
 - [Development](docs/development.md): what's where, and testing.
 

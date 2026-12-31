@@ -54,11 +54,11 @@ MULTICA_API_CONTAINER = E.get("MULTICA_API_CONTAINER", "")
 FORGEJO_URL = E.get("FORGEJO_URL", "").rstrip("/")
 FORGEJO_ADMIN_TOKEN = E.get("FORGEJO_ADMIN_TOKEN", "")
 FORGEJO_SSH_PORT = E.get("FORGEJO_SSH_PORT", "22")
-# Optional: "<org>/<team>". Every agent's Forgejo user joins this team, so it can work where the team
+# "<org>/<team>". Every agent's Forgejo user joins this team, so it can work where the team
 # can. The team token needs write:organization; it defaults to the admin token, if that has it.
 FORGEJO_TEAM = E.get("FORGEJO_TEAM", "").strip("/")
 FORGEJO_TEAM_TOKEN = E.get("FORGEJO_TEAM_TOKEN", "") or FORGEJO_ADMIN_TOKEN
-# Optional: each agent's dreams repository, <FORGEJO_DREAMS_ORG>/<name>, which only AgentHost writes to.
+# Each agent's dreams repository, <FORGEJO_DREAMS_ORG>/<name>, which only AgentHost writes to.
 # FORGEJO_DREAMS_TOKEN belongs to a Forgejo user of its own that owns that private organisation and
 # nothing else (no teams in it, no agent a member), with write:organization (to create the
 # repositories) and write:repository. Never the admin token: that one would reach every repository.
@@ -66,8 +66,8 @@ FORGEJO_DREAMS_ORG = E.get("FORGEJO_DREAMS_ORG", "dreams").strip("/")
 FORGEJO_DREAMS_TOKEN = E.get("FORGEJO_DREAMS_TOKEN", "")
 # The most a dreams repository may hold for its copy at /dreams (compressed, as Forgejo sends it).
 DREAMS_MAX_MB = int(E.get("AGENTHOST_DREAMS_MAX_MB", "256"))
-# Dreams (see "Bedtime" below): MLflow, where wuji's traces of every model call are. AgentHost only
-# reads it, for the snapshot of an agent's own calls. Dream now needs it and the dreams repository.
+# Dreams (see "Bedtime" in dreams/bedtime.py): MLflow, where wuji's traces of every model call are.
+# AgentHost only reads it, for the snapshot of an agent's own calls. Without it, dreams are off.
 MLFLOW_URL = E.get("MLFLOW_URL", "").rstrip("/")
 # How long bedtime waits for a busy agent to finish its task before it skips the dream (minutes).
 DREAM_DEADLINE = float(E.get("AGENTHOST_DREAM_DEADLINE_MIN", "30")) * 60
@@ -77,8 +77,8 @@ DREAM_SETTLE = float(E.get("AGENTHOST_DREAM_SETTLE", "60"))
 DREAM_FIRST_HOURS = float(E.get("AGENTHOST_DREAM_FIRST_HOURS", "24"))
 # The most mlflow/traces.jsonl may hold; past it the snapshot keeps the window's first calls, and says so.
 DREAM_TRACES_MAX_MB = int(E.get("AGENTHOST_DREAM_TRACES_MAX_MB", "128"))
-# The snapshot's other sources, each optional (see "More snapshot sources" below), and the most each may hold:
-# past it a source keeps what came first, and says so.
+# The snapshot's other sources (each role's SOURCES, in board.py and forge.py; the home listing in
+# dreams/snapshot.py), and the most each may hold: past it a source keeps what came first, and says so.
 DREAM_MULTICA_MAX_MB = int(E.get("AGENTHOST_DREAM_MULTICA_MAX_MB", "16"))  # multica/: issues and comments
 DREAM_FORGEJO_MAX_MB = int(E.get("AGENTHOST_DREAM_FORGEJO_MAX_MB", "16"))  # forgejo/: PRs, commits, reviews
 DREAM_LISTING_MAX_LINES = int(E.get("AGENTHOST_DREAM_LISTING_MAX_LINES", "20000"))  # home/listing.txt
@@ -88,12 +88,12 @@ DREAM_MULTICA_ISSUES = 200  # the most issues taken
 DREAM_FORGEJO_PULLS = 200  # the most PRs looked at
 DREAM_POLL = 5.0  # how often bedtime looks whether the agent is still busy
 DREAM_FREEZE = 5.0  # how long the agent is kept paused before the last look (see bedtime_stop)
-# Scheduled dreams (see "Schedules" below): the time zone a daily schedule's time is in, an IANA name
+# Scheduled dreams (see "Schedules" in dreams/schedules.py): the time zone a daily schedule's time is in, an IANA name
 # (e.g. Europe/Berlin; default UTC), and how often the scheduler looks whether an agent's dream is due.
 DREAM_TZ_NAME = E.get("AGENTHOST_DREAM_TZ", "").strip() or "UTC"
 DREAM_SCHEDULE_POLL = 30.0  # seconds
 DREAM_EVERY_MAX_HOURS = 168  # "every N hours": N is 1 to a week
-# Dreamers (see "Dreamers" below): one folder each, with a compose.yaml, in this directory, which
+# Dreamers (see "Dreamers" in dreams/dreamers.py): one folder each, with a compose.yaml, in this directory, which
 # AgentHost only reads (Northworld mounts it read-only). Read when AgentHost starts and on Reload dreamers.
 DREAMERS_DIR = Path(E.get("AGENTHOST_DREAMERS_DIR", "/dreamers"))
 # How many of an agent's Dreamers run at once, and the limits of each Dreamer's every container.
@@ -105,7 +105,7 @@ DREAMER_TIMEOUT = 600  # a Dreamer's time limit when its x-dreamer.timeout gives
 DREAMER_MAX_TIMEOUT = 3600  # the longest x-dreamer.timeout may be: the agent sleeps while its Dreamers run
 # The most a Dreamer's one output file, /out/dream.md, may hold.
 DREAMER_OUTPUT_MAX_KB = int(E.get("AGENTHOST_DREAMER_OUTPUT_MAX_KB", "256"))
-# Optional: the slug of a Multica workspace. Adding an agent also registers it in Multica there: it
+# The slug of the Multica workspace. Adding an agent also registers it in Multica there: it
 # creates the assignable Multica agent (named like the agent, capitalised) on the runtime its container
 # registers, with the agent's harness and model. It uses the agent's own runtime account's token (the
 # runtime is that account's, and private), never MULTICA_TOKEN, at MULTICA_API_URL (default:
@@ -139,7 +139,7 @@ CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
 # `ready` says whether this AgentHost can run it. AGENTHOST_HARNESSES, when set (Northworld sets it,
 # from which model credentials exist), lists the ready ones; when unset, Claude Code is ready with a
 # Claude login and every other harness is. A new harness also needs its CLI in the image and its wiring
-# in this file, by name (see wuji_env and run()).
+# by name, in gateway.py (wuji_env) and the image's entrypoint.sh.
 PROVIDERS_FILE = E.get("AGENTHOST_PROVIDERS_FILE", "")
 ENABLED_HARNESSES = E.get("AGENTHOST_HARNESSES")  # None: unset
 # Which providers have their secret set, by name (Northworld sets it; no values, only names), and the

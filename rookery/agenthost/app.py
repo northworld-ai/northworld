@@ -222,7 +222,7 @@ def stop_agent(name: str):
 
 @app.post("/agents/{name}/dream", status_code=202)
 def dream_agent(name: str):
-    """Dream now: run bedtime for the agent, in the background ("Bedtime" above). `dream.last` in the
+    """Dream now: run bedtime for the agent, in the background ("Bedtime" in dreams/bedtime.py). `dream.last` in the
     agent's view shows its progress and then its outcome. 409 while one is running (one per agent)."""
     with lock:
         a = get(name)
@@ -238,7 +238,7 @@ def dream_agent(name: str):
 @app.put("/agents/{name}/schedule")
 def set_schedule(name: str, body: Schedule):
     """The agent's schedule: `{"every_hours": 6}`, `{"daily_at": "03:00"}` (in AGENTHOST_DREAM_TZ), or `{}`
-    for none ("Schedules" above). Kept in its record and out of its container's config, so it never
+    for none ("Schedules" in dreams/schedules.py). Kept in its record and out of its container's config, so it never
     recreates the container. Its next dream is due at the schedule's first time from now."""
     with lock:
         a = get(name)

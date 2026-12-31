@@ -77,7 +77,7 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     is left alone): the agent is started again afterwards if it was running, and
     one you stopped stays stopped. The snapshot it takes, the agent's own model
     calls from MLflow (MLFLOW_URL, which has no login: AgentHost only reads it),
-    and, each optional, the Multica issues it took part in, the Forgejo PRs it
+    and the Multica issues it took part in, the Forgejo PRs it
     opened and a listing of its home folder (names only), goes on a volume of its
     own (`<prefix>-<name>-snapshot`) that no agent container mounts, and is deleted
     when the dream ends. Each source is read with the agent's own credentials
