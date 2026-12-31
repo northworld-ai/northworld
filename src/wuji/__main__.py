@@ -46,13 +46,18 @@ UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=120.0, pool=30.
 API_TIMEOUT = httpx.Timeout(60.0)
 
 
-async def _reconcile_with_retry(cfg, attempts: int = 10, dry_run: bool = False):
-    async with httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT) as c:
+async def _reconcile_with_retry(cfg, attempts: int = 10, dry_run: bool = False, client=None):
+    """Reconcile with retry, then say which MLflow it talked to: wuji matches one
+    version's REST shape (mlflow_api.py), so the log answers "which was that".
+    `client` (tests) is used instead of a fresh one to the same address."""
+    own = client is None
+    c = client or httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT)
+    try:
         api = MlflowApi(c)
         delay = 1.0
         for i in range(1, attempts + 1):
             try:
-                return await reconcile(api, cfg, dry_run=dry_run)
+                plan = await reconcile(api, cfg, dry_run=dry_run)
             except ReconcileError:
                 raise
             except (httpx.HTTPError, OSError, MlflowError) as e:
@@ -66,6 +71,18 @@ async def _reconcile_with_retry(cfg, attempts: int = 10, dry_run: bool = False):
                 log.warning("MLflow call failed (%s), retrying in %.0fs", e, delay)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 30)
+            else:
+                try:
+                    r = await c.get("/version")
+                    data = r.json() if r.status_code == 200 else {}
+                    version = data.get("version", "unknown") if isinstance(data, dict) else "unknown"
+                except (httpx.HTTPError, ValueError):
+                    version = "unknown"
+                log.info("MLflow at %s: version %s", cfg.mlflow_url, version)
+                return plan
+    finally:
+        if own:
+            await c.aclose()
 
 
 MIN_ADMIN_TOKEN_LEN = 32

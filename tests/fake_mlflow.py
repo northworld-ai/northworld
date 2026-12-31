@@ -29,6 +29,8 @@ class FakeMlflow:
         body = json.loads(request.content) if request.content else {}
         if request.method != "GET":
             self.writes.append(p)
+        if p == "/version":  # MLflow's own version endpoint, outside the gateway prefix
+            return httpx.Response(200, json={"version": "3.17.0"})
         if p == "secrets/list":
             return httpx.Response(200, json={"secrets": list(self.secrets.values())})
         if p == "secrets/create":
