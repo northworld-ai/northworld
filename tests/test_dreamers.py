@@ -164,7 +164,7 @@ def test_missing_dreamer_service_and_invalid_yaml(tmp_path):
 def test_x_dreamer_is_checked(tmp_path):
     base = "services: {dreamer: {image: 'python:3.12-slim'}}\nx-dreamer: "
     assert refused(tmp_path, base + "{title: T, colour: red}").startswith("x-dreamer.colour: not allowed")
-    assert "not supported by this Rookery yet" in refused(tmp_path, base + "{model: true}")
+    assert parse(tmp_path, base + "{model: false}")["model"] is False
     assert "must be true or false" in refused(tmp_path, base + "{model: maybe}")
     assert "not a duration" in refused(tmp_path, base + "{timeout: soon}")
     assert "at most 60m" in refused(tmp_path, base + "{timeout: 2h}")
@@ -271,7 +271,7 @@ class FakeDreamerDocker:
     until it is killed."""
     def __init__(self, parts):
         self.parts, self.created, self.nets, self.vols, self.built, self.pulled = parts, [], [], [], [], []
-        self.removed, self.killed, self.started, self.images_here = [], [], [], set()
+        self.removed, self.killed, self.started, self.images_here, self.connected = [], [], [], set(), []
         self.active = self.most = 0
         self.mu = threading.Lock()
         fake = self
@@ -301,9 +301,20 @@ class FakeDreamerDocker:
             def list(self, **kw):
                 return []
 
+        class Network:
+            def __init__(self, name):
+                self.name = name
+
+            def connect(self, c, **kw):
+                assert not kw and not c.up  # joined before it starts, with no options
+                fake.connected.append((self.name, c.kw["name"]))
+
         class Networks:
             def create(self, name, **kw):
                 fake.nets.append((name, kw))
+
+            def get(self, name):
+                return Network(name)
 
             def list(self, **kw):
                 return []
@@ -326,11 +337,12 @@ class FakeDreamerDocker:
 class FakeDreamerContainer:
     def __init__(self, fake, image, kw):
         self.fake, self.image, self.kw, self.files, self.code = fake, image, kw, {}, 0
-        self.svc = kw["hostname"]
+        self.svc, self.up = kw["hostname"], False
         self.dreamer = kw["labels"]["ahtest.dreamer"]
         self.gone = threading.Event()
 
     def start(self):
+        self.up = True
         self.fake.started.append(self.kw["name"])
         if self.svc != "dreamer":
             return
@@ -392,8 +404,12 @@ def dreamers(dreamy, tmp_path, monkeypatch):
     monkeypatch.setattr(ah, "volume_job", lambda n, job, volume, mount, script, env, tarball, size, labels=None:
                         prepared.append((job, volume, mount, script, env, tarball, labels)))
     ah.dreamer_registry.clear()
+    ah.dreamer_tokens.clear()
+    ah.dreamer_token_trouble.clear()
     yield {**dreamy, "root": root, "parts": parts, "fake": fake, "prepared": prepared}
     ah.dreamer_registry.clear()
+    ah.dreamer_tokens.clear()
+    ah.dreamer_token_trouble.clear()
 
 
 def turn_on(c, n, names):
@@ -566,6 +582,7 @@ def test_the_template_is_applied_to_every_service(dreamers):
                                   f"{run}_out": {"bind": "/out", "mode": "rw"}}
     assert main.kw["command"] == ["python", "/app/x.py"] and main.kw["environment"]["CLASSIFIER"] == "http://helper:80"
     assert "DREAM_AGENT" not in helper.kw["environment"]
+    assert fake.connected == [] and not any(k.startswith("WUJI_") for k in main.kw["environment"])  # no model: no wuji
 
 
 def test_ui_dreamers_page_and_toggle(dreamers):
