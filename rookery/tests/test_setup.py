@@ -302,10 +302,10 @@ def test_runtime_share_failure_fails_the_step(world, monkeypatch):
     mu.runtimes.append(("agenthost-nw35", "claude"))
     real = ah.multica
 
-    def refuse(method, path, body=None, *, token):
+    def refuse(method, path, body=None, **kw):
         if method == "PATCH":
             raise ValueError('multica: 403 Forbidden: {"code": "feature_locked"}')
-        return real(method, path, body, token=token)
+        return real(method, path, body, **kw)
     monkeypatch.setattr(ah, "multica", refuse)
     c.post("/agents", json={"name": "nw35", "cpus": 0.5, "memory_mb": 256}, headers=H)
     s = wait_step("nw35", "multica_agent", "failed")

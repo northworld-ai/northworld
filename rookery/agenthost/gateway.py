@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """wuji, the model gateway: each agent's and each model Dreamer's token, and the reads of MLflow, where wuji's traces
 are."""
-import json
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 
+from agenthost.client import gone_is_fine, json_call
 from agenthost.config import CLAUDE_CODE_OAUTH_TOKEN, MLFLOW_URL, WUJI_ADMIN_TOKEN, WUJI_AGENT_URL, WUJI_URL
 from agenthost.state import (
     audit, dreamer_registry, dreamer_token_trouble, dreamer_tokens, lock, log, save_dreamer_tokens, state,
@@ -19,17 +17,14 @@ def wuji_configured() -> bool:
 
 
 def wuji(method: str, path: str, body=None):
-    """Call wuji's admin API. Errors become ValueError("wuji: ...") so they land in last_error."""
-    req = urllib.request.Request(
-        f"{WUJI_URL}{path}", method=method, data=None if body is None else json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {WUJI_ADMIN_TOKEN}"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read() or b"null")
-    except urllib.error.HTTPError as e:
-        raise ValueError(f"wuji: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}") from None
-    except (urllib.error.URLError, OSError) as e:
-        raise ValueError(f"wuji: cannot reach {WUJI_URL}: {getattr(e, 'reason', e)}") from None
+    """Call wuji's admin API. Errors become ApiError("wuji: ...") so they land in last_error."""
+    return json_call("wuji", WUJI_URL, path, method, body, {"Authorization": f"Bearer {WUJI_ADMIN_TOKEN}"})
+
+
+def wuji_revoke_token(token_id: str):
+    """Revoke wuji token `token_id`. One already gone is fine."""
+    with gone_is_fine():
+        wuji("DELETE", f"/tokens/{urllib.parse.quote(token_id)}")
 
 
 def wuji_token(n: str) -> dict:
@@ -42,11 +37,7 @@ def wuji_token(n: str) -> dict:
 
 def wuji_revoke(n: str, a: dict):
     """Revoke the agent's wuji token on delete. Raises when it can't (the agent is then kept)."""
-    try:
-        wuji("DELETE", f"/tokens/{urllib.parse.quote(a['wuji']['id'])}")
-    except ValueError as e:
-        if not str(e).startswith("wuji: 404"):  # already gone
-            raise
+    wuji_revoke_token(a["wuji"]["id"])
 
 
 def wuji_env(n: str, a: dict) -> dict:
@@ -118,11 +109,7 @@ def dreamer_tokens_sync() -> list[str]:
             if dr is not None and (dr.get("error") or dr.get("model")):
                 continue
             try:
-                try:
-                    wuji("DELETE", f"/tokens/{urllib.parse.quote(t['id'])}")
-                except ValueError as e:
-                    if not str(e).startswith("wuji: 404"):  # already gone
-                        raise
+                wuji_revoke_token(t["id"])
             except ValueError as e:
                 dreamer_token_trouble[k] = (f"its wuji token {t['name']} could not be revoked "
                                             f"({'gone from the folder' if dr is None else 'no longer uses a model'}): {e}")
@@ -137,18 +124,12 @@ def dreamer_tokens_sync() -> list[str]:
     for p in problems:
         log.warning("dreamer %s", p)
     return problems
+
+
 def mlflow_api(method: str, path: str, body=None, query: list | None = None):
-    """One call to MLflow's REST API (it has no login). Errors become ValueError("mlflow: ...")."""
-    url = f"{MLFLOW_URL}{path}" + (f"?{urllib.parse.urlencode(query)}" if query else "")
-    req = urllib.request.Request(url, method=method, data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read() or b"null")
-    except urllib.error.HTTPError as e:
-        raise ValueError(f"mlflow: {e.code} {e.reason}: {e.read()[:500].decode(errors='replace')}") from None
-    except (urllib.error.URLError, OSError) as e:
-        raise ValueError(f"mlflow: cannot reach {MLFLOW_URL}: {getattr(e, 'reason', e)}") from None
+    """One call to MLflow's REST API (it has no login). Errors become ApiError("mlflow: ...")."""
+    return json_call("mlflow", MLFLOW_URL, path + (f"?{urllib.parse.urlencode(query)}" if query else ""), method, body,
+                     {"Accept": "application/json"}, timeout=60)
 
 
 def mlflow_experiments() -> dict[str, str]:
