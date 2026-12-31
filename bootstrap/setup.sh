@@ -4,6 +4,11 @@
 #
 #   init   create every internal secret once (kept in /secrets/setup, which only
 #          this container mounts), then give each service only its own share.
+#          The model credentials come from .env (compose passes them to this
+#          container alone) and go where providers/providers.toml says: a
+#          gateway-held one to wuji's share, an agent-held one to the Rookery's.
+#   providers
+#          only the model credentials step of init, for a scratch directory (test.sh).
 #   show   print the addresses, your login and your sign-in link.
 #   signin-link
 #          print only the sign-in link: opened once in a browser, it makes
@@ -42,6 +47,70 @@ share() {
 }
 # env file line, single-quoted so `.` can source it (values never contain ').
 kv() { printf "%s='%s'\n" "$1" "$2"; }
+
+# --- The provider table (providers/providers.toml, docs/providers.md) -------------
+# TOML written one `key = "text"` per line, so awk reads it. Same readers as install.sh.
+PROVIDERS=${NW_PROVIDERS_FILE:-/northworld/providers.toml}
+
+# table_names KIND: the NAMEs of the [KIND.NAME] sections, in file order.
+table_names() {
+  awk -v kind="$1" '/^\[/ { s = $0; sub(/^\[/, "", s); sub(/\].*$/, "", s); n = index(s, ".")
+                           if (n && substr(s, 1, n - 1) == kind) print substr(s, n + 1) }' "$PROVIDERS"
+}
+
+# table_get KIND.NAME KEY: that setting's text, or nothing.
+table_get() {
+  awk -v want="$1" -v key="$2" '
+    /^\[/ { cur = $0; sub(/^\[/, "", cur); sub(/\].*$/, "", cur); next }
+    cur == want {
+      i = index($0, "="); if (!i) next
+      k = substr($0, 1, i - 1); gsub(/[ \t]/, "", k)
+      if (k != key) next
+      v = substr($0, i + 1); sub(/^[ \t]*/, "", v)
+      if (substr(v, 1, 1) == "\"") { v = substr(v, 2); v = substr(v, 1, index(v, "\"") - 1) }
+      else sub(/[ \t]*(#.*)?$/, "", v)
+      print v; exit
+    }' "$PROVIDERS"
+}
+
+# Gives each provider's secret to whoever holds it. The values come from this
+# container's environment (compose's env_file, which only this service has) and are
+# written to files only; nothing is printed.
+#   gateway  wuji's share (providers.env). An unset one is `not-set`: wuji writes it
+#            into MLflow's connection, whose routes then answer 401.
+#   agent    the Rookery's share (providers.env), empty when unset. The Rookery hands
+#            it to every agent it creates.
+# The Rookery's share also lists the enabled harnesses: those whose provider has its
+# secret set, and the names of the providers that are on (for the home page's view of
+# which credentials are switched on). Neither is a secret, so the Rookery needn't hold
+# a gateway secret to know a harness is usable.
+providers() {
+  [ -s "$PROVIDERS" ] || { echo "setup: no provider table at $PROVIDERS" >&2; exit 1; }
+  gateway='' agent='' enabled='' on=''
+  for p in $(table_names provider); do
+    secret=$(table_get "provider.$p" secret)
+    held=$(table_get "provider.$p" held_by)
+    harness=$(table_get "provider.$p" harness)
+    case $secret in "" | *[!A-Z0-9_]*) echo "setup: provider $p: bad secret name in the table" >&2; exit 1 ;; esac
+    eval "value=\${$secret:-}"
+    case $value in
+      *"'"* | *[[:cntrl:]]*) echo "setup: $secret must not contain ' or control characters" >&2; exit 1 ;;
+    esac
+    if [ -n "$value" ]; then
+      on="$on${on:+,}$p"
+      case ",$enabled," in *",$harness,"*) ;; *) enabled="$enabled${enabled:+,}$harness" ;; esac
+    fi
+    case $held in
+      gateway) gateway="$gateway$(kv "$secret" "${value:-not-set}")
+" ;;
+      agent) agent="$agent$(kv "$secret" "$value")
+" ;;
+      *) echo "setup: provider $p: held_by is gateway or agent" >&2; exit 1 ;;
+    esac
+  done
+  printf '%s' "$gateway" | share wuji providers.env
+  { printf '%s' "$agent"; kv AGENTHOST_HARNESSES "$enabled"; kv AGENTHOST_PROVIDERS_ON "$on"; } | share rookery providers.env
+}
 
 names() {
   for n in "$NW_DOMAIN" "multica.$NW_DOMAIN" "git.$NW_DOMAIN" "rookery.$NW_DOMAIN" \
@@ -110,6 +179,8 @@ init() {
   # wuji, and the Rookery (which also gets the Forgejo and Multica tokens below).
   kv WUJI_ADMIN_TOKEN "$(val wuji_admin_token)" | share wuji wuji.env
   { kv AGENTHOST_TOKEN "$(val agenthost_token)"; kv WUJI_ADMIN_TOKEN "$(val wuji_admin_token)"; } | share rookery rookery.env
+  # The model credentials, by who holds them (see providers above).
+  providers
   # agents-init adds the starting agents through the Rookery's API.
   kv AGENTHOST_TOKEN "$(val agenthost_token)" | share agents-init rookery.env
   # Written later by forgejo-init (uid 1000) and multica-init.
@@ -172,9 +243,10 @@ hosts() {
 
 case "${1:-init}" in
   init) init ;;
+  providers) providers ;;
   show) show ;;
   hosts) hosts ;;
   signin-code) signin_code "${2:-}" ;;
   signin-link) signin_link ;;
-  *) echo "usage: setup [init|show|hosts|signin-code CODE|signin-link]" >&2; exit 2 ;;
+  *) echo "usage: setup [init|providers|show|hosts|signin-code CODE|signin-link]" >&2; exit 2 ;;
 esac

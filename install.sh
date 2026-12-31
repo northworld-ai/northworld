@@ -158,14 +158,64 @@ valid_key() {
   case $1 in *[[:space:]\'\"]*) echo "no spaces or quotes; paste only the key"; return 1 ;; esac
 }
 
-# Starting agents: comma-separated NAME=HARNESS:MODEL. The harness runs its tasks in Multica;
-# the model is the provider's own name (wuji serves them all). Defaults, for a NAME alone:
-default_harness() { if [ -n "$1" ]; then echo claude; else echo opencode; fi; }  # $1: the Claude login
-default_model() {
-  case $1 in claude) echo claude-sonnet-5-5 ;; opencode) echo wuji/glm-5.3 ;; esac
+# --- The provider table ----------------------------------------------------------
+# providers/providers.toml lists every way Northworld can get a model, and the
+# harnesses they enable (docs/providers.md). It is TOML written one `key = "text"`
+# per line so awk can read it here, without Python.
+PROVIDERS_FILE=${NW_PROVIDERS_FILE:-providers/providers.toml}
+
+# table_names KIND: the NAMEs of the [KIND.NAME] sections, in file order.
+table_names() {
+  awk -v kind="$1" '/^\[/ { s = $0; sub(/^\[/, "", s); sub(/\].*$/, "", s); n = index(s, ".")
+                           if (n && substr(s, 1, n - 1) == kind) print substr(s, n + 1) }' "$PROVIDERS_FILE"
 }
 
-# normalize_agents LIST CLAUDE_LOGIN: every entry as name=harness:model, the defaults filled in.
+# table_get KIND.NAME KEY: that setting's text, or nothing.
+table_get() {
+  awk -v want="$1" -v key="$2" '
+    /^\[/ { cur = $0; sub(/^\[/, "", cur); sub(/\].*$/, "", cur); next }
+    cur == want {
+      i = index($0, "="); if (!i) next
+      k = substr($0, 1, i - 1); gsub(/[ \t]/, "", k)
+      if (k != key) next
+      v = substr($0, i + 1); sub(/^[ \t]*/, "", v)
+      if (substr(v, 1, 1) == "\"") { v = substr(v, 2); v = substr(v, 1, index(v, "\"") - 1) }
+      else sub(/[ \t]*(#.*)?$/, "", v)
+      print v; exit
+    }' "$PROVIDERS_FILE"
+}
+
+# join_or: the lines on stdin as "a", "a or b", "a, b or c".
+join_or() {
+  awk '{ a[NR] = $0 } END { for (i = 1; i <= NR; i++) { printf "%s", a[i]
+         if (i < NR - 1) printf ", "; else if (i == NR - 1) printf " or " } }'
+}
+
+# The secrets the wizard holds while it asks live in K_<SECRET>. provider_value
+# NAME is the one for provider NAME: empty when it isn't set.
+provider_value() { local v; v="K_$(table_get "provider.$1" secret)"; printf '%s' "${!v:-}"; }
+
+# provider_of_harness HARNESS: the first provider that enables it.
+provider_of_harness() {
+  local p
+  for p in $(table_names provider); do
+    if [ "$(table_get "provider.$p" harness)" = "$1" ]; then printf '%s' "$p"; return 0; fi
+  done
+}
+
+# Starting agents: comma-separated NAME=HARNESS:MODEL. The harness runs its tasks in Multica;
+# the model is the provider's own name (wuji serves them all). Defaults, for a NAME alone:
+# the harness of the first provider, in the table's order, whose secret is set, and its model.
+default_harness() {
+  local p
+  for p in $(table_names provider); do
+    if [ -n "$(provider_value "$p")" ]; then table_get "provider.$p" harness; return 0; fi
+  done
+  table_get "provider.$(table_names provider | sed -n 1p)" harness
+}
+default_model() { table_get "harness.$1" model; }
+
+# normalize_agents LIST: every entry as name=harness:model, the defaults filled in.
 normalize_agents() {
   local item name rest harness model out=''
   for item in $(printf '%s' "$1" | tr ',' ' '); do
@@ -174,28 +224,38 @@ normalize_agents() {
     harness=${rest%%:*}
     case $rest in *:*) model=${rest#*:} ;; esac
     name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
-    harness=$(printf '%s' "${harness:-$(default_harness "$2")}" | tr '[:upper:]' '[:lower:]')
+    harness=$(printf '%s' "${harness:-$(default_harness)}" | tr '[:upper:]' '[:lower:]')
     [ -n "$model" ] || model=$(default_model "$harness")
     out="$out${out:+,}$name=$harness:$model"
   done
   printf '%s' "$out"
 }
 
-# valid_agents LIST CLAUDE_LOGIN (LIST normalized)
+# valid_agents LIST (LIST normalized): each harness must be in the table, and its
+# provider's secret must be set.
 valid_agents() {
-  local item name rest harness model
+  local item name rest harness model p h other examples
   for item in $(printf '%s' "$1" | tr ',' ' '); do
     name=${item%%=*} rest=${item#*=}
     harness=${rest%%:*} model=${rest#*:}
     printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,30}$' ||
       { echo "'$name': agent names are lowercase letters, digits and '-' (up to 31)"; return 1; }
-    case $harness in
-      claude) [ -n "$2" ] || { echo "'$name': Claude Code needs the Claude Code login above (or use $name=opencode)"; return 1; } ;;
-      opencode) ;;
-      *) echo "'$name': the harness is claude or opencode, not '$harness'"; return 1 ;;
-    esac
+    table_names harness | grep -qx -- "$harness" ||
+      { echo "'$name': the harness is $(table_names harness | join_or), not '$harness'"; return 1; }
+    p=$(provider_of_harness "$harness")
+    if [ -z "$p" ] || [ -z "$(provider_value "$p")" ]; then
+      other=''
+      for h in $(table_names harness); do
+        [ "$h" != "$harness" ] || continue
+        p=$(provider_of_harness "$h")
+        if [ -n "$p" ] && [ -n "$(provider_value "$p")" ]; then other=$h; break; fi
+      done
+      p=$(provider_of_harness "$harness")
+      echo "'$name': $(table_get "harness.$harness" title) needs the $(table_get "provider.$p" prompt) above${other:+ (or use $name=$other)}"
+      return 1
+    fi
     printf '%s' "$model" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$' ||
-      { echo "'$name': '$model' isn't a model name (e.g. claude-sonnet-5-5, wuji/glm-5.3)"; return 1; }
+      { echo "'$name': '$model' isn't a model name (e.g. $(for h in $(table_names harness); do table_get "harness.$h" model; done | paste -sd, - | sed 's/,/, /g'))"; return 1; }
   done
 }
 
@@ -574,7 +634,7 @@ open_browser() {
 # --- The steps ---------------------------------------------------------------------------
 
 settings_step() {
-  local user email pw pw2 claude ollama agents prefix repos domain port ssh_port def why pwnote
+  local user email pw pw2 agents prefix repos domain port ssh_port def why pwnote p secret cur any names models h
   ORG=$(setting NORTHWORLD_ORG northworld)
 
   say "  Enter keeps the value in [brackets]. Everything here ends up in .env, which only you can read."
@@ -612,45 +672,53 @@ settings_step() {
 
   say ""
   say "  ${B}Models${N}: agents need at least one."
-  hint "Claude Code: run \`claude setup-token\` (any machine with Claude Code) and paste the token."
-  hint "Ollama Cloud: an API key from https://ollama.com/settings/keys, for OpenCode."
-  claude=$(setting CLAUDE_CODE_OAUTH_TOKEN '')
-  ollama=$(setting OLLAMA_API_KEY '')
+  for p in $(table_names provider); do
+    hint "$(table_get "provider.$p" hint)"
+    secret=$(table_get "provider.$p" secret)
+    printf -v "K_$secret" '%s' "$(setting "$secret" '')"
+  done
+  hint "Where each one is held and what a leak costs: docs/credentials.md, and /credentials.html on the home page."
   while :; do
     if [ "$YES" = 0 ]; then
-      if [ -n "$claude" ]; then ask_secret "Claude Code login (set; Enter keeps it, - removes it)"
-      else ask_secret "Claude Code login (Enter: none)"
-      fi
-      case $REPLY in "") ;; -) claude='' ;; *)
-        if why=$(valid_key "$REPLY"); then claude=$REPLY
-          case $claude in sk-ant-*) ;; *) warn "that doesn't look like a \`claude setup-token\` login (sk-ant-oat…); using it anyway" ;; esac
-        else hint "$why"; continue
-        fi ;;
-      esac
-      if [ -n "$ollama" ]; then ask_secret "Ollama Cloud key (set; Enter keeps it, - removes it)"
-      else ask_secret "Ollama Cloud key (Enter: none)"
-      fi
-      case $REPLY in "") ;; -) ollama='' ;; *)
-        if why=$(valid_key "$REPLY"); then ollama=$REPLY; else hint "$why"; continue; fi ;;
-      esac
+      for p in $(table_names provider); do
+        secret=$(table_get "provider.$p" secret)
+        cur=$(provider_value "$p")
+        if [ -n "$cur" ]; then ask_secret "$(table_get "provider.$p" prompt) (set; Enter keeps it, - removes it)"
+        else ask_secret "$(table_get "provider.$p" prompt) (Enter: none)"
+        fi
+        case $REPLY in "") ;; -) printf -v "K_$secret" '%s' '' ;; *)
+          if why=$(valid_key "$REPLY"); then
+            printf -v "K_$secret" '%s' "$REPLY"
+            cur=$(table_get "provider.$p" expect)
+            if [ -n "$cur" ] && ! printf '%s' "$REPLY" | grep -Eq -- "$cur"; then warn "$(table_get "provider.$p" expect_note)"; fi
+            # A credential every agent holds is the one to be careful with: say so, in the table's words.
+            if [ "$(table_get "provider.$p" held_by)" = agent ]; then warn "$(table_get "provider.$p" risk)"; fi
+          else hint "$why"; continue 2
+          fi ;;
+        esac
+      done
     fi
-    why=$(valid_key "$claude") || die "CLAUDE_CODE_OAUTH_TOKEN: $why"
-    why=$(valid_key "$ollama") || die "OLLAMA_API_KEY: $why"
-    [ -z "$claude$ollama" ] || break
-    [ "$YES" = 0 ] || die "No model key: set CLAUDE_CODE_OAUTH_TOKEN or OLLAMA_API_KEY in .env."
-    hint "Northworld needs at least one of the two."
+    any='' names=''
+    for p in $(table_names provider); do
+      secret=$(table_get "provider.$p" secret)
+      why=$(valid_key "$(provider_value "$p")") || die "$secret: $why"
+      any=$any$(provider_value "$p")
+      names=$names$secret$'\n'
+    done
+    [ -z "$any" ] || break
+    [ "$YES" = 0 ] || die "No model key: set $(printf '%s' "$names" | join_or) in .env."
+    hint "Northworld needs at least one of them."
   done
 
-  say ""
   say "  ${B}Agents${N} to add on the first start (more later, here or in the Rookery). 'none' for none."
-  hint "Each is name=harness:model. Harnesses: claude (Claude Code), opencode (OpenCode). Models by their own"
-  hint "names, e.g. claude-sonnet-5-5, claude-opus-5-5, wuji/glm-5.3. A name alone gets $(default_harness "$claude"):$(default_model "$(default_harness "$claude")")."
+  hint "Each is name=harness:model. Harnesses: $(for h in $(table_names harness); do printf '%s (%s)\n' "$h" "$(table_get "harness.$h" title)"; done | paste -sd, - | sed 's/,/, /g'). Models by their own"
+  hint "names, e.g. $(for h in $(table_names harness); do table_get "harness.$h" model; done | paste -sd, - | sed 's/,/, /g'). A name alone gets $(default_harness):$(default_model "$(default_harness)")."
   while :; do
-    ask "Starting agents, comma-separated" "$(normalize_agents "$(setting NORTHWORLD_AGENTS richard)" "$claude")"
+    ask "Starting agents, comma-separated" "$(normalize_agents "$(setting NORTHWORLD_AGENTS richard)")"
     agents=$(printf '%s' "$REPLY" | tr -d ' ')
     case $agents in none | NONE | None) agents='' ;; esac
-    agents=$(normalize_agents "$agents" "$claude")
-    why=$(valid_agents "$agents" "$claude") && break
+    agents=$(normalize_agents "$agents")
+    why=$(valid_agents "$agents") && break
     [ "$YES" = 0 ] || die "NORTHWORLD_AGENTS: $why"
     hint "$why"
   done
@@ -701,7 +769,11 @@ settings_step() {
   say ""
   say "  ${B}Ready${N}:"
   say "    You        $user <$email>, password $pwnote"
-  say "    Models     Claude Code login: $([ -n "$claude" ] && echo set || echo none); Ollama Cloud key: $([ -n "$ollama" ] && echo set || echo none)"
+  models=''
+  for p in $(table_names provider); do
+    models="$models${models:+; }$(table_get "provider.$p" title): $([ -n "$(provider_value "$p")" ] && echo set || echo none)"
+  done
+  say "    Models     $models"
   say "    Agents     $(printf '%s' "${agents:-none}" | sed 's/,/, /g')"
   say "    Multica    issues $prefix-1, $prefix-2, ..."
   say "    Repos      $(printf '%s' "${repos:-none}" | sed 's/,/, /g')"
@@ -713,8 +785,7 @@ settings_step() {
   env_set NORTHWORLD_USER "$user"
   env_set NORTHWORLD_EMAIL "$email"
   env_set NORTHWORLD_PASSWORD "$pw"
-  env_set CLAUDE_CODE_OAUTH_TOKEN "$claude"
-  env_set OLLAMA_API_KEY "$ollama"
+  for p in $(table_names provider); do env_set "$(table_get "provider.$p" secret)" "$(provider_value "$p")"; done
   env_set NORTHWORLD_AGENTS "$agents"
   env_set NORTHWORLD_ISSUE_PREFIX "$prefix"
   env_set NORTHWORLD_REPOS "$repos"

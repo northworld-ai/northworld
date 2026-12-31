@@ -39,7 +39,8 @@
 #                agents-init.py: the first-start steps, safe to re-run
 #   doors/       front-door.Caddyfile (yours) and agent-door.Caddyfile (the
 #                agents'): what each door lets through
-#   home/        index.html, the home page the front door serves
+#   home/        index.html, the home page the front door serves, and credentials.html
+#                (generated from providers/providers.toml: where model credentials live)
 #   theme/       the Northworld look ("Cradle"): northworld-tokens.css (the design
 #                tokens, shared by the home page and Forgejo's theme), its fonts
 #                (fonts/, served next to it), the Forgejo theme and logo, the
@@ -109,9 +110,16 @@ services:
       NW_EMAIL: *email
       NW_ORG: *org
       NW_PASSWORD: ${NORTHWORLD_PASSWORD:-}
+    # The model credentials: setup alone reads .env, and gives each secret to the
+    # service providers/providers.toml says holds it (wuji's share or the
+    # Rookery's). No key is named in this file. Without a .env there are none.
+    env_file:
+      - {path: .env, required: false}
     configs:
       - source: setup.sh
         target: /northworld/setup.sh
+      - source: providers.toml
+        target: /northworld/providers.toml
     volumes:
       - secrets:/secrets
 
@@ -141,6 +149,8 @@ services:
         target: /etc/caddy/Caddyfile
       - source: index.html
         target: /srv/northworld/index.html
+      - source: credentials.html
+        target: /srv/northworld/credentials.html
       - source: northworld-tokens.css
         target: /srv/northworld/northworld-tokens.css
       - source: mlflow-theme.css
@@ -428,12 +438,11 @@ services:
       mlflow: {condition: service_healthy}
     entrypoint: *with-secrets
     command: [wuji, serve]
+    # Its gateway-held model keys (e.g. OLLAMA_API_KEY, which wuji writes into
+    # MLflow's connection; `not-set` when there is none, and then that provider's
+    # routes answer 401) arrive in its share of the secrets volume.
     environment:
       WUJI_MLFLOW_URL: http://mlflow:5000
-      # wuji writes this into MLflow's ollama-cloud connection. Without a real
-      # key OpenCode's routes answer 401, and Claude Code (which brings its own
-      # login) still works.
-      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-not-set}
     volumes:
       - wuji-data:/data
       - {type: volume, source: secrets, target: /run/northworld/wuji, read_only: true, volume: {subpath: wuji}}
@@ -480,8 +489,13 @@ services:
       AGENTHOST_MAX_CPUS: ${AGENTHOST_MAX_CPUS:-4}
       AGENTHOST_MAX_MEMORY_MB: ${AGENTHOST_MAX_MEMORY_MB:-8192}
       AGENTHOST_PIDS_LIMIT: ${AGENTHOST_PIDS_LIMIT:-1024}
-      # The Claude subscription login (`claude setup-token`) every agent's Claude Code uses.
-      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      # The model credentials every agent holds (the Claude Code login) and the list
+      # of harnesses they enable (AGENTHOST_HARNESSES) arrive in its share of the
+      # secrets volume. The harnesses themselves come from the provider table.
+      AGENTHOST_PROVIDERS_FILE: /northworld/providers.toml
+    configs:
+      - source: providers.toml
+        target: /northworld/providers.toml
     volumes:
       # The Rookery is the only container that gets the Docker socket.
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
@@ -548,6 +562,8 @@ volumes:
 configs:
   setup.sh:
     file: ./bootstrap/setup.sh
+  providers.toml:
+    file: ./providers/providers.toml
   forgejo-init.sh:
     file: ./bootstrap/forgejo-init.sh
   multica-init.py:
@@ -560,6 +576,8 @@ configs:
     file: ./doors/agent-door.Caddyfile
   index.html:
     file: ./home/index.html
+  credentials.html:
+    file: ./home/credentials.html
   northworld-tokens.css:
     file: ./theme/northworld-tokens.css
   ibm-plex-sans.woff2:

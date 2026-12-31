@@ -144,6 +144,7 @@
   .row { display: flex; align-items: flex-start; gap: 16px; padding: 12px 18px; }
   .row + .row { border-top: 1px solid var(--nw-line-faint); }
   .row .k { flex: none; width: 72px; padding-top: 3px; color: var(--nw-fg-3); }
+  .row[hidden] { display: none; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px 18px; min-height: 22px; }
   .chip { display: inline-flex; align-items: center; gap: 7px; color: var(--nw-fg-2); font: 12px/22px var(--nw-font-mono); }
   .chip::before { content: "["; color: var(--nw-fg-4); }
@@ -263,6 +264,7 @@
       </div>
       <div class="row"><span class="k label">Systems</span><div id="hb-services" class="chips"></div></div>
       <div class="row"><span class="k label">Agents</span><div id="hb-agents" class="chips"></div></div>
+      <div class="row" id="hb-creds-row" hidden><span class="k label">Keys</span><div id="hb-creds" class="chips"></div></div>
       <noscript><p class="note">Enable JavaScript for live diagnostics, or open the Rookery.</p></noscript>
     </section>
 
@@ -291,6 +293,8 @@
             <dd><code>{{$email}}</code>, sign-in code via <code>just show</code></dd>
             <dt class="label">Rookery</dt>
             <dd>Token via <code>just show</code>; starting agents from <code>NORTHWORLD_AGENTS</code></dd>
+            <dt class="label">Model credentials</dt>
+            <dd>Which ones are on, and who holds each: <a href="/credentials.html">Where model credentials live</a></dd>
           </dl>
         </div>
       </section>
@@ -311,6 +315,7 @@
   var line = document.getElementById("hb-line");
   var services = document.getElementById("hb-services");
   var agents = document.getElementById("hb-agents");
+  var creds = document.getElementById("hb-creds");
 
   function chip(parent, kind, label, title) {
     var c = document.createElement("span");
@@ -359,6 +364,15 @@
       hb.agents.forEach(function (a) {
         chip(agents, agentKind(a), a.name + (a.error ? " ⚠" : ""), "status: " + a.status + (a.error ? ", its page shows an error" : ""));
       });
+      // Which model credentials are switched on, and who holds each (names only; /credentials.html explains).
+      if (hb.providers) {
+        document.getElementById("hb-creds-row").hidden = false;
+        creds.textContent = "";
+        hb.providers.forEach(function (p) {
+          chip(creds, p.on ? "ok" : "", p.title + " · " + p.held_by,
+               (p.on ? "on" : "off: no secret set") + "; held by " + (p.held_by === "agent" ? "every agent" : "the gateway only"));
+        });
+      }
     }).catch(function () {
       line.className = "down";
       line.textContent = "No signal from the Rookery";

@@ -37,7 +37,8 @@ In the Rookery (`http://rookery.northworld.internal`), press **Add agent**, give
 | Harness | | Default model | Needs |
 |---|---|---|---|
 | `claude` | Claude Code | `claude-sonnet-5-5` | the Claude login |
-| `opencode` | OpenCode | `wuji/glm-5.3` | |
+| `opencode` | OpenCode | `wuji/glm-5.3` | the Ollama Cloud key |
+| `codex` | Codex | `gpt-5.5` | the OpenAI API key |
 
 Models go by the provider's own names (`claude-opus-5-5`, `wuji/gpt-oss:20b`, …): wuji serves every model its providers offer. An agent keeps the harness and model it was added with; change the model later on the agent in Multica.
 

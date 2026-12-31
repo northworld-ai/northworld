@@ -18,7 +18,7 @@ trap 'rm -rf "$tmp"' EXIT
 unset NORTHWORLD_USER NORTHWORLD_EMAIL NORTHWORLD_PASSWORD NORTHWORLD_DOMAIN \
       NORTHWORLD_PORT NORTHWORLD_SSH_PORT NORTHWORLD_BIND NORTHWORLD_ORG NORTHWORLD_AGENTS \
       NORTHWORLD_ISSUE_PREFIX NORTHWORLD_REPOS \
-      CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY DOCKER_SOCKET \
+      CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY OPENAI_API_KEY DOCKER_SOCKET \
       MULTICA_VERSION MLFLOW_VERSION || true
 
 : > "$tmp/empty.env"
@@ -34,10 +34,10 @@ import json, os, re, sys
 d = sys.argv[1]
 c = json.load(open(os.path.join(d, "config.json")))
 # Every program and page a service runs is a file in this folder, mounted as is.
-sources = {"setup.sh": "bootstrap/setup.sh", "forgejo-init.sh": "bootstrap/forgejo-init.sh",
+sources = {"setup.sh": "bootstrap/setup.sh", "providers.toml": "providers/providers.toml", "forgejo-init.sh": "bootstrap/forgejo-init.sh",
            "multica-init.py": "bootstrap/multica-init.py", "agents-init.py": "bootstrap/agents-init.py",
            "front-door.Caddyfile": "doors/front-door.Caddyfile", "agent-door.Caddyfile": "doors/agent-door.Caddyfile",
-           "index.html": "home/index.html", "northworld-tokens.css": "theme/northworld-tokens.css",
+           "index.html": "home/index.html", "credentials.html": "home/credentials.html", "northworld-tokens.css": "theme/northworld-tokens.css",
            "forgejo-theme.css": "theme/forgejo-theme.css", "forgejo-logo.svg": "theme/forgejo-logo.svg",
            "forgejo-favicon.svg": "theme/forgejo-favicon.svg", "mlflow-theme.css": "theme/mlflow-theme.css",
            "forgejo-extra-links.tmpl": "theme/forgejo-extra-links.tmpl",
@@ -79,7 +79,6 @@ assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
 mt = sorted(n for n, s in svc.items() for v in s.get("volumes", [])
             if (v.get("volume") or {}).get("subpath") == "multica-token")
 assert mt == ["agents-init", "multica-init", "rookery"], mt
-assert "NW_HAS_CLAUDE_LOGIN" not in svc["agents-init"]["environment"] or not svc["agents-init"]["environment"]["NW_HAS_CLAUDE_LOGIN"]
 # Add agent is one operation, in the Rookery: it does the team and the Multica agent too, so it
 # holds the team token. agents-init calls the Rookery, and Multica only for the starter task.
 assert env["FORGEJO_TEAM"] == "northworld/agents" and env["MULTICA_WORKSPACE"] == "northworld", env
@@ -91,6 +90,37 @@ assert sorted(svc["agents-init"]["environment"]) == ["NW_AGENTS", "NW_GIT_URL", 
 team = sorted(n for n in svc if "forgejo-team" in shares(n))
 assert team == ["forgejo-init", "rookery"], team
 assert [v.get("read_only") for v in svc["rookery"]["volumes"] if (v.get("volume") or {}).get("subpath") == "forgejo-team"] == [True]
+# Model credentials. The provider table says who holds each one; these checks read the
+# table, so a new provider needs no new line here. No service is given a secret by name
+# in compose.yaml except through setup, the only service with .env; setup writes it to
+# its holder's share (checked below, by running setup.sh), and each of those shares is
+# mounted by its own service alone.
+import importlib.util
+spec = importlib.util.spec_from_file_location("providers", "providers/providers.py")
+pv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pv)
+table = pv.load("providers/providers.toml")
+assert not pv.problems(table), pv.problems(table)
+# (`docker compose config` folds env_file into environment, so read the file itself.)
+compose_text = open("compose.yaml").read()
+env_files = [(re.findall(r"(?m)^  ([a-z][a-z0-9-]*):\s*$", compose_text[:m.start()])[-1], m.group(0))
+             for m in re.finditer(r"(?m)^    env_file:\n(?:      - .*\n)+", compose_text)]
+assert [n for n, _ in env_files] == ["setup"], f"only setup reads .env: {env_files}"
+assert re.search(r"path: \.env, required: false", env_files[0][1]), "a missing .env is fine: setup gets no keys"
+for pname, prov in pv.providers(table).items():
+    named = sorted(n for n, s in svc.items() if prov["secret"] in (s.get("environment") or {}))
+    assert named in ([], ["setup"]), f"{prov['secret']} ({pname}) is named in {named}: only setup may have it, from .env"
+holder = {"gateway": "wuji", "agent": "rookery"}  # the service whose share each kind goes to
+assert sorted(set(holder.values())) == ["rookery", "wuji"]
+for share_name in holder.values():
+    mounted = sorted(n for n in svc if share_name in shares(n))
+    assert mounted == [share_name], f"the {share_name} share is mounted by {mounted}"
+assert "agents" not in nets["rookery"], "an agent-held secret reaches agents only through the Rookery"
+# The Rookery reads its harnesses from the same table (a read-only config), and which are ready from its share.
+assert svc["rookery"]["environment"]["AGENTHOST_PROVIDERS_FILE"] == "/northworld/providers.toml"
+assert [c["target"] for c in svc["rookery"]["configs"]] == ["/northworld/providers.toml"], svc["rookery"]["configs"]
+print("ok: no compose service names a provider secret except setup (from .env); the wuji and Rookery shares are mounted by their own service alone")
+
 home = read("index.html")
 init = read("multica-init.py")
 # The home page is a Caddy template; the front door hands it every value it shows.
@@ -101,6 +131,14 @@ assert set(re.findall(r'env "(\w+)"', home)) == set(page_env), "the page reads e
 assert "${" not in home, "the home page is not interpolated by Compose"
 assert "http://git.{{$domain}}{{$port}}/" in home
 assert 'fetch("/heartbeat"' in home and "hb-services" in home and "hb-agents" in home
+assert "hb.providers" in home and 'id="hb-creds"' in home, "the home page shows which credentials are on, from the heartbeat"
+# The credentials page (generated from the provider table) is served by the front door and linked from Access.
+assert 'href="/credentials.html"' in home, "the home page's Access panel links the credentials page"
+assert any(c["source"] == "credentials.html" and c["target"] == "/srv/northworld/credentials.html"
+           for c in svc["front-door"]["configs"]), svc["front-door"]["configs"]
+cred = read("credentials.html")
+assert "{{" not in cred, "the credentials page is not a Caddy template"
+assert 'href="/"' in cred and "/northworld-tokens.css" in cred and 'fetch("/heartbeat"' in cred
 caddy = read("front-door.Caddyfile")
 assert re.search(r"root \* /srv/northworld\s+templates\s+file_server", caddy), "the front door renders the home page"
 assert re.search(r"handle\s+/heartbeat\s*\{[^}]*reverse_proxy rookery:8000", caddy), "the front door must proxy /heartbeat to the Rookery"
@@ -254,6 +292,13 @@ assert cc["agent-door"]["environment"]["NW_SSH_PORT"] == "2223"
 assert cc["rookery"]["environment"]["FORGEJO_SSH_PORT"] == "2222", "agents' http:// URLs keep port 2222"
 print("ok: the web port and the SSH port on 127.0.0.1; agents see only their door and wuji; the socket, names and MLflow are where the design says")
 EOF
+
+# The provider table (providers/providers.toml) is valid, and its validator holds.
+python3 -I providers/providers.py check
+python3 -I providers/test_providers.py
+python3 -I providers/test_render.py
+python3 -I providers/render.py check
+echo "ok: the provider table validates, and so does its validator"
 
 PYTHONPYCACHEPREFIX=$tmp/pycache python3 -m py_compile bootstrap/multica-init.py bootstrap/agents-init.py
 if command -v shellcheck >/dev/null; then
@@ -439,10 +484,74 @@ EOF
 kill "$fspid" 2>/dev/null || true
 echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privately, reports one that fails, and carries on"
 
+# The wizard reads the provider table, not a list of its own: its functions on the
+# real table, then on a copy with a third provider added, which needs no change to
+# install.sh to be asked about, validated and chosen.
+(
+  set -euo pipefail
+  eval "$(sed -n '/^# --- The provider table/,/^# Multica.s issue prefix/p' install.sh | sed '$d')"
+  [ "$(table_names provider | paste -sd' ' -)" = "claude-login ollama-key codex-key" ]
+  [ "$(table_get provider.ollama-key secret)" = OLLAMA_API_KEY ]
+  [ "$(table_get provider.claude-login hint | cut -c1-12)" = "Claude Code:" ]
+  [ "$(default_harness)" = claude ] && [ "$(default_model opencode)" = wuji/glm-5.3 ]
+  K_OLLAMA_API_KEY=x
+  [ "$(default_harness)" = opencode ]
+  [ "$(normalize_agents 'Richard,gil=claude:m')" = "richard=opencode:wuji/glm-5.3,gil=claude:m" ]
+  valid_agents "a=opencode:wuji/glm-5.3" > /dev/null
+  why=$(valid_agents "a=claude:claude-sonnet-5-5" || true)
+  [ "$why" = "'a': Claude Code needs the Claude Code login above (or use a=opencode)" ] || { echo "$why"; exit 1; }
+  K_OLLAMA_API_KEY=''
+  why=$(valid_agents "a=opencode:wuji/glm-5.3" || true)
+  [ "$why" = "'a': OpenCode needs the Ollama Cloud key above" ] || { echo "$why"; exit 1; }
+  K_CLAUDE_CODE_OAUTH_TOKEN=x
+  why=$(valid_agents "a=opencode:wuji/glm-5.3" || true)
+  [ "$why" = "'a': OpenCode needs the Ollama Cloud key above (or use a=claude)" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "a=codex:m" || true)
+  [ "$why" = "'a': Codex needs the OpenAI API key above (or use a=claude)" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "a=vim:m" || true)
+  [ "$why" = "'a': the harness is claude, opencode or codex, not 'vim'" ] || { echo "$why"; exit 1; }
+  K_OPENAI_API_KEY=x
+  valid_agents "a=codex:gpt-5.5" > /dev/null
+  [ "$(default_harness)" = claude ]
+  K_OPENAI_API_KEY=''
+  # A fourth provider, in a copy of the table.
+  cp providers/providers.toml "$tmp/table.toml"
+  cat >> "$tmp/table.toml" <<'T'
+
+[harness.demo]
+title = "Demo CLI"
+multica_provider = "demo"
+model = "demo-model-1"
+
+[provider.demo-key]
+title = "Demo key"
+harness = "demo"
+secret = "DEMO_API_KEY"
+held_by = "gateway"
+prompt = "Demo key"
+hint = "Demo: a key from the demo site."
+risk = "Held by the gateway."
+leak = "Someone could use the demo account."
+revoke = "Delete it on the demo site."
+wuji_connection = "demo-connection"
+T
+  python3 -I providers/providers.py check "$tmp/table.toml" > /dev/null
+  PROVIDERS_FILE=$tmp/table.toml
+  [ "$(table_names provider | paste -sd' ' -)" = "claude-login ollama-key codex-key demo-key" ]
+  K_CLAUDE_CODE_OAUTH_TOKEN=''
+  K_DEMO_API_KEY=x
+  [ "$(default_harness)" = demo ] && [ "$(default_model demo)" = demo-model-1 ]
+  [ "$(normalize_agents zed)" = "zed=demo:demo-model-1" ]
+  valid_agents "zed=demo:demo-model-1" > /dev/null
+  why=$(valid_agents "a=vim:m" || true)
+  [ "$why" = "'a': the harness is claude, opencode, codex or demo, not 'vim'" ] || { echo "$why"; exit 1; }
+) || { echo "FAIL: the wizard's reading of the provider table"; exit 1; }
+echo "ok: the wizard reads the provider table, and a third provider needs no change to install.sh"
+
 # The wizard, end to end, against a stand-in for Docker: answers on stdin, the
 # names go to a scratch hosts file, and port 80 is taken by "another program".
 mkdir -p "$tmp/wizard" "$tmp/bin"
-cp -R install.sh compose.yaml .env.example bootstrap doors home theme "$tmp/wizard/"
+cp -R install.sh compose.yaml .env.example bootstrap doors home providers theme "$tmp/wizard/"
 real_docker=$(command -v docker)
 cat > "$tmp/bin/docker" <<EOF
 #!/bin/sh
@@ -498,17 +607,21 @@ while True:
 ' "$ssh_port" & ssh_pid=$!
 # shellcheck disable=SC2064
 trap "kill $ssh_pid 2>/dev/null; rm -rf '$tmp'" EXIT
-# username (reserved, then fine), email, password twice, Claude login, no Ollama
-# key, agents, issue prefix (too long, then lowercase), repositories (not a URL,
+# username (reserved, then fine), email, password twice, Claude login, Ollama
+# key, OpenAI key, agents, issue prefix (too long, then lowercase), repositories (not a URL,
 # two with one name, then two), domain, web port (80 is taken: the offered 8080),
 # SSH port (2222 is taken, 2223 is offered; the web port is refused, then
 # $ssh_port), save, add the names.
 printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse $b#1' \
-  sk-ant-oat01-test '' 'Richard, gilfoyle=opencode' ELEVENCHARS ab 'not a repo' \
+  sk-ant-oat01-test ollama-test-key sk-openai-test 'Richard, gilfoyle=opencode' ELEVENCHARS ab 'not a repo' \
   'https://github.com/a/wuji,https://code.example/b/wuji.git' 'https://github.com/northworld-ai/wuji.git, https://code.example/x/rookery' \
   '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
+# A credential every agent holds is warned about, in the table's words; a gateway-held one is not.
+grep -q "so every agent container holds this one" "$tmp/wizard.out"
+grep -q "never enters an agent" "$tmp/wizard.out" && { echo "FAIL: the wizard warned about a gateway-held key"; exit 1; }
+grep -q "/credentials.html on the home page" "$tmp/wizard.out"
 grep -q "1 to 10 letters or digits" "$tmp/wizard.out"
 grep -q "'notarepo' isn't a git URL" "$tmp/wizard.out"
 grep -q "two repositories would be northworld/wuji" "$tmp/wizard.out"
@@ -540,7 +653,13 @@ import json, sys
 s = json.load(open(sys.argv[1]))["services"]
 assert s["setup"]["environment"]["NW_USER"] == "kaleb", s["setup"]["environment"]
 assert s["setup"]["environment"]["NW_PASSWORD"].replace("$$", "$") == "correct horse $b#1"
-assert s["rookery"]["environment"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test"
+# The keys the wizard wrote reach setup alone, from .env; setup hands them on.
+given = {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-test", "OLLAMA_API_KEY": "ollama-test-key", "OPENAI_API_KEY": "sk-openai-test"}
+for k, v in given.items():
+    assert s["setup"]["environment"][k] == v, k
+for n, svc_ in s.items():
+    if n != "setup":
+        assert not set(given) & set(svc_.get("environment") or {}), n
 assert s["agents-init"]["environment"]["NW_AGENTS"] == "richard=claude:claude-sonnet-5-5,gilfoyle=opencode:wuji/glm-5.3"
 assert s["agents-init"]["environment"]["NW_GIT_URL"] == "http://git.northworld.internal:8080/"
 assert s["multica-init"]["environment"]["NW_ISSUE_PREFIX"] == "AB"
@@ -562,7 +681,7 @@ mv "$tmp/wizard/home" "$tmp/home.away"
 if wizard check > "$tmp/wizard.out" 2>&1; then echo "FAIL: the wizard ran without home/index.html"; exit 1; fi
 grep -q "home/index.html isn't here" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no word on the missing file"; exit 1; }
 mv "$tmp/home.away" "$tmp/wizard/home"
-sed -i.bak '/^CLAUDE_CODE_OAUTH_TOKEN=/d' "$tmp/wizard/.env"
+sed -i.bak -e '/^CLAUDE_CODE_OAUTH_TOKEN=/d' -e '/^OLLAMA_API_KEY=/d' -e '/^OPENAI_API_KEY=/d' "$tmp/wizard/.env"
 if wizard --yes > "$tmp/wizard.out" 2>&1; then echo "FAIL: --yes started without a model key"; exit 1; fi
 grep -q "No model key" "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: no model key, but no 'No model key'"; exit 1; }
 kill "$ssh_pid" 2>/dev/null || true
@@ -813,6 +932,70 @@ EOF
   echo "ok: the front door serves MLflow's theme, tokens and fonts on MLflow's name, to you only"
   echo "ok: the agents' door passes git over SSH on both its SSH ports; the web port doesn't"
 }
+
+# setup.sh gives every provider secret to its holder and to no one else. Run it on a
+# scratch directory with a distinct value for every secret in the table (no caddy
+# needed: only the providers step runs). Nothing here names a provider.
+python3 -I - "$tmp" <<'EOF'
+import importlib.util, os, subprocess, sys
+tmp = os.path.join(sys.argv[1], "provider-shares")
+os.mkdir(tmp)
+spec = importlib.util.spec_from_file_location("providers", "providers/providers.py")
+pv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pv)
+table = pv.load("providers/providers.toml")
+provs = pv.providers(table)
+holder = {"gateway": "wuji", "agent": "rookery"}  # whose share each kind goes to
+count = 0
+
+def run(env):
+    global count
+    count += 1
+    d = os.path.join(tmp, str(count))
+    os.mkdir(d)
+    e = {"PATH": os.environ["PATH"], "NW_SECRETS_DIR": d, "NW_PROVIDERS_FILE": "providers/providers.toml", **env}
+    r = subprocess.run(["sh", "bootstrap/setup.sh", "providers"], env=e, capture_output=True, text=True)
+    return r, {f"{sd}/{f}": open(os.path.join(d, sd, f)).read() for sd in os.listdir(d) for f in os.listdir(os.path.join(d, sd))}
+
+# Every secret set: each value is in its holder's providers.env, in no other file, and
+# never in what setup prints.
+values = {p["secret"]: f"value-{i}-of-{n}" for i, (n, p) in enumerate(provs.items())}
+r, files = run(values)
+assert r.returncode == 0, r.stderr
+assert sorted(files) == ["rookery/providers.env", "wuji/providers.env"], sorted(files)
+for n, p in provs.items():
+    v = values[p["secret"]]
+    where = sorted(f for f, text in files.items() if v in text)
+    assert where == [f"{holder[p['held_by']]}/providers.env"], f"{n} ({p['held_by']}) is in {where}"
+    assert v not in r.stdout + r.stderr, f"setup printed {p['secret']}"
+enabled = [h for h in pv.harnesses(table) if any(p["harness"] == h for p in provs.values())]
+assert f"AGENTHOST_PROVIDERS_ON='{','.join(provs)}'" in files["rookery/providers.env"].split("\n"), files["rookery/providers.env"]
+assert files["rookery/providers.env"].count("AGENTHOST_HARNESSES='") == 1
+assert f"AGENTHOST_HARNESSES='{','.join(enabled)}'" in files["rookery/providers.env"].split("\n"), files["rookery/providers.env"]
+
+# None set: a gateway secret is the not-set placeholder, an agent secret is empty, and
+# no harness is enabled.
+r, files = run({})
+assert r.returncode == 0, r.stderr
+for p in provs.values():
+    want = f"{p['secret']}='{'not-set' if p['held_by'] == 'gateway' else ''}'"
+    assert want in files[f"{holder[p['held_by']]}/providers.env"].split("\n"), (want, files)
+assert "AGENTHOST_HARNESSES=''" in files["rookery/providers.env"].split("\n")
+assert "AGENTHOST_PROVIDERS_ON=''" in files["rookery/providers.env"].split("\n")
+
+# One set: only its harness is enabled.
+for n, p in provs.items():
+    r, files = run({p["secret"]: "x"})
+    assert r.returncode == 0, r.stderr
+    assert f"AGENTHOST_HARNESSES='{p['harness']}'" in files["rookery/providers.env"].split("\n"), (n, files)
+    assert f"AGENTHOST_PROVIDERS_ON='{n}'" in files["rookery/providers.env"].split("\n"), (n, files)
+
+# A value a share can't hold safely is refused, naming the variable and not the value.
+for bad in ("a'b", "a\nb"):
+    r, _ = run({next(iter(provs.values()))["secret"]: bad})
+    assert r.returncode != 0 and "must not contain" in r.stderr and bad not in r.stderr, r.stderr
+print("ok: setup.sh gives each provider secret to its holder's share only, not-set for an unset gateway secret, and lists the enabled harnesses")
+EOF
 
 if command -v caddy >/dev/null; then
   mkdir "$tmp/secrets"

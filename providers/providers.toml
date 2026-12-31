@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The provider table: every way Northworld can get a model, in one place. The
+# install wizard, secret distribution, the Rookery, wuji, the security docs and
+# test.sh read it, so switching a provider on is one secret in .env plus (when
+# you want one) a harness in NORTHWORLD_AGENTS. docs/providers.md explains the
+# fields; `python3 -I providers/providers.py check` validates this file.
+#
+# Written so the shell, awk and Python all read it the same way: one setting per
+# line, strings in double quotes with no backslash or quote inside. The file
+# order is the order the wizard asks in, and the first provider with its secret
+# set decides the harness an agent gets when it is added by name alone.
+
+schema = 1
+
+# --- Harnesses: the CLIs an agent can run its tasks with ---------------------------
+# multica_provider is the runtime name the agent's daemon registers under in
+# Multica. model is the default for an agent added without one: the provider's
+# own model name, which wuji serves.
+
+[harness.claude]
+title = "Claude Code"
+multica_provider = "claude"
+model = "claude-sonnet-5-5"
+
+[harness.opencode]
+title = "OpenCode"
+multica_provider = "opencode"
+model = "wuji/glm-5.3"
+
+# Codex's default is the model Codex itself ships as current; check it against what
+# `GET /gateway/openai/v1/models` lists for your key, and change it here if it differs.
+[harness.codex]
+title = "Codex"
+multica_provider = "codex"
+model = "gpt-5.5"
+
+# --- Providers: one per way of getting a model --------------------------------------
+# held_by says where the secret lives, and is the one fact the docs, the wizard's
+# warning and test.sh all rely on:
+#   gateway  only wuji and MLflow hold it; an agent never sees it
+#   agent    every agent container holds it
+# A provider enables its harness: the harness is usable once the secret is set.
+
+[provider.claude-login]
+title = "Claude Code login"
+harness = "claude"
+secret = "CLAUDE_CODE_OAUTH_TOKEN"
+held_by = "agent"
+prompt = "Claude Code login"
+hint = "Claude Code: run `claude setup-token` (any machine with Claude Code) and paste the token."
+expect = "^sk-ant-"
+expect_note = "that doesn't look like a `claude setup-token` login (sk-ant-oat…); using it anyway"
+risk = "MLflow cannot hold a subscription login, so every agent container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it."
+leak = "Whoever has the token can use your Claude subscription until you revoke it."
+revoke = "Revoke it in your Claude account, make a new one with `claude setup-token`, put it in `.env` and run `just up`. Every agent then uses the new one."
+wuji_connection = "anthropic-placeholder"
+
+[provider.ollama-key]
+title = "Ollama Cloud key"
+harness = "opencode"
+secret = "OLLAMA_API_KEY"
+held_by = "gateway"
+prompt = "Ollama Cloud key"
+hint = "Ollama Cloud: an API key from https://ollama.com/settings/keys, for OpenCode."
+risk = "Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded."
+leak = "Whoever has the key can run Ollama Cloud models on your account until you revoke it."
+revoke = "Delete the key at https://ollama.com/settings/keys, make another, put it in `.env` and run `just up`."
+wuji_connection = "ollama-cloud"
+
+[provider.codex-key]
+title = "OpenAI API key"
+harness = "codex"
+secret = "OPENAI_API_KEY"
+held_by = "gateway"
+prompt = "OpenAI API key"
+hint = "OpenAI: an API key from https://platform.openai.com/api-keys, for Codex. Calls are billed to your OpenAI account."
+expect = "^sk-"
+expect_note = "that doesn't look like an OpenAI API key (sk-…); using it anyway"
+risk = "Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded. Every call is billed to your OpenAI account."
+leak = "Whoever has the key can use your OpenAI account's API, and be billed to it, until you revoke it. A spend limit in OpenAI's dashboard caps what a leaked or runaway key costs."
+revoke = "Delete the key in OpenAI's dashboard (https://platform.openai.com/api-keys), make another, put it in `.env` and run `just up`."
+wuji_connection = "openai"
