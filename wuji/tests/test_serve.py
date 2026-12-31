@@ -156,3 +156,53 @@ def test_a_missing_config_says_so(caplog):
         assert main(["serve", "--config", "/nonexistent/wuji.toml"]) == 1
     assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == [
         "could not read /nonexistent/wuji.toml: [Errno 2] No such file or directory: '/nonexistent/wuji.toml'"]
+
+
+# `wuji serve` with no MLflow behind it: no models to sync, and the gateway's lifespan says when
+# its shutdown runs (Tagger.drain is the last thing before the clients close).
+_SERVE_WITHOUT_MLFLOW = """
+import asyncio, sys
+import wuji.__main__ as m
+from wuji.reconcile import Plan
+
+async def plan(cfg, dry_run=False):
+    return Plan()
+
+async def sync_forever(self):
+    await asyncio.Event().wait()
+
+async def drain(self):
+    print("gateway lifespan shut down", flush=True)
+
+m._reconcile_with_retry = plan
+m.Syncer.run_forever = sync_forever
+m.Tagger.drain = drain
+sys.exit(m.main(["serve", "--config", sys.argv[1]]))
+"""
+
+
+@pytest.mark.parametrize("listen, error", [
+    # A name that doesn't resolve, and an address that isn't this machine's (TEST-NET-1).
+    (("127.0.0.1", "0", "wuji-admin.invalid", "8081"), "token admin API cannot listen on wuji-admin.invalid:8081: "),
+    (("127.0.0.1", "0", "192.0.2.1", "8081"), "token admin API cannot listen on 192.0.2.1:8081: "),
+    (("192.0.2.1", "8080", "127.0.0.1", "0"), "gateway cannot listen on 192.0.2.1:8080: "),
+])
+def test_a_listener_that_cannot_bind_stops_both(tmp_path, listen, error):
+    """Either listener failing to bind stops the other through its normal shutdown (the gateway's
+    lifespan runs its end), then one clear line and exit 1: no traceback, nothing left serving."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    host, port, admin_host, admin_port = listen
+    env = {**os.environ, "WUJI_ADMIN_TOKEN": ADMIN, "WUJI_MLFLOW_URL": "http://mlflow.invalid",
+           "OLLAMA_API_KEY": "k", "WUJI_TOKEN_FILE": str(tmp_path / "tokens.json"), "WUJI_LOG_LEVEL": "INFO",
+           "WUJI_HOST": host, "WUJI_PORT": port, "WUJI_ADMIN_HOST": admin_host, "WUJI_ADMIN_PORT": admin_port}
+    config = Path(__file__).resolve().parent.parent / "wuji.toml"
+    p = subprocess.run([sys.executable, "-c", _SERVE_WITHOUT_MLFLOW, str(config)], env=env,
+                       capture_output=True, text=True, timeout=30)
+    assert p.returncode == 1, p.stderr
+    assert p.stdout == "gateway lifespan shut down\n", p.stderr
+    errors = [line for line in p.stderr.splitlines() if "ERROR" in line or "Traceback" in line]
+    assert len(errors) == 1, p.stderr
+    assert errors[0].partition(" ERROR wuji: ")[2].startswith(error), p.stderr
