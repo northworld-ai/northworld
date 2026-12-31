@@ -1,0 +1,33 @@
+# Runs wuji next to the rookery. No ports are published: containers reach it by
+# name at http://wuji:8080 on two networks:
+#
+#   agents   the agents' network: agent containers send their model calls here.
+#   control  the private control plane shared with the rookery: the rookery asks
+#            wuji for tokens here, and never joins the agents' network.
+#
+# Start the rookery's compose first: it creates `control`, and the rookery
+# creates the agents' network. Both are external here.
+services:
+  wuji:
+    build: .
+    container_name: wuji
+    restart: unless-stopped
+    env_file: .env          # WUJI_MLFLOW_URL=..., WUJI_ADMIN_TOKEN=..., OLLAMA_API_KEY=...  (never commit this file)
+    volumes:
+      - wuji-data:/data     # issued agent tokens (hashed)
+    networks: [agents, control]
+    # If the rookery runs on the host rather than in a container, it cannot join
+    # `control`: publish wuji on loopback and set WUJI_URL=http://127.0.0.1:18080.
+    # ports:
+    #   - "127.0.0.1:18080:8080"
+
+volumes:
+  wuji-data:
+
+networks:
+  agents:
+    external: true
+    name: ${WUJI_AGENT_NETWORK:-agenthost}
+  control:
+    external: true
+    name: ${WUJI_CONTROL_NETWORK:-agenthost-control}
