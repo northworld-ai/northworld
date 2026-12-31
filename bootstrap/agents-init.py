@@ -57,7 +57,7 @@ STEPS = {"rookery": "container and credentials", "forgejo_team": "Forgejo team",
 # an agent's hostname (its name) would take over on the agents' network.
 AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 RESERVED_AGENT_NAMES = frozenset({
-    "agent-door", "agents-init", "forgejo", "forgejo-init", "forgejo-volume", "front-door",
+    "agent-door", "agents-init", "dreamers", "forgejo", "forgejo-init", "forgejo-volume", "front-door",
     "mlflow", "multica-api", "multica-init", "multica-web", "postgres", "rookery", "setup",
     "wuji", "wuji-admin", "northworld-agent-door-1", "northworld-wuji-1",
 })

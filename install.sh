@@ -238,7 +238,7 @@ normalize_agents() {
 # an agent's hostname (its name) would take over on the agents' network.
 AGENT_NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
 MODEL_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'
-RESERVED_AGENT_NAMES='agent-door agents-init forgejo forgejo-init forgejo-volume front-door mlflow multica-api multica-init multica-web postgres rookery setup wuji wuji-admin northworld-agent-door-1 northworld-wuji-1'
+RESERVED_AGENT_NAMES='agent-door agents-init dreamers forgejo forgejo-init forgejo-volume front-door mlflow multica-api multica-init multica-web postgres rookery setup wuji wuji-admin northworld-agent-door-1 northworld-wuji-1'
 # CONTAINER_PREFIX: the Rookery's default; each agent's container is <prefix>-<name>, so an
 # agent called <prefix>-richard would take agent richard's container name on that network.
 CONTAINER_PREFIX='agenthost'

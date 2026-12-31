@@ -46,9 +46,10 @@
 #                (fonts/, served next to it), the Forgejo theme and logo, the
 #                link from Forgejo's top bar back to the home page, the MLflow
 #                theme, and the Multica theme (multica/, imported in Multica)
-#   dreamers/    the Dreamers a dream can run (activity, summary), one folder each with
-#                a compose.yaml the Rookery reads itself; mounted read-only into
-#                the Rookery, or your own folder (NORTHWORLD_DREAMERS_DIR)
+#   dreamers/    the Dreamers a dream can run, one folder each with a compose.yaml
+#                the Rookery reads itself; mounted read-only into the Rookery, or
+#                your own folder (NORTHWORLD_DREAMERS_DIR). Most share one image,
+#                built by the `dreamers` service
 #
 # How it keeps the rules of the field guide (docs/field-guide.pdf; docs/security.md
 # says what enforces each):
@@ -478,6 +479,19 @@ services:
         aliases: [wuji-admin]
       models: {}
 
+  # --- The Dreamers' image ------------------------------------------------------
+  # One image for the Dreamers in dreamers/ that write items (blunders, ledger,
+  # ...): each one's compose.yaml names it, so the Rookery finds it here and
+  # builds nothing. It runs nothing. `up` builds it once; after a change to
+  # dreamers/, `docker compose build dreamers`. Built from the repository's root,
+  # as the Rookery and wuji are (dreamers/Dockerfile.dockerignore).
+  dreamers:
+    build: {context: ., dockerfile: dreamers/Dockerfile}
+    image: northworld/dreamers:local
+    command: ["true"]
+    restart: "no"
+    network_mode: none
+
   # --- The Rookery: creates and supervises the agents -------------------------
   rookery:
     # Built from this repository, as wuji is (rookery/Dockerfile.dockerignore).
@@ -549,7 +563,7 @@ services:
       # The Rookery is the only container that gets the Docker socket.
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       - rookery-data:/data
-      # The Dreamers: dreamers/ here (activity, summary), or your own folder of them
+      # The Dreamers: dreamers/ here, or your own folder of them
       # (NORTHWORLD_DREAMERS_DIR in .env). Read-only: the Rookery only reads it.
       - {type: bind, source: "${NORTHWORLD_DREAMERS_DIR:-./dreamers}", target: /dreamers, read_only: true}
       - {type: volume, source: secrets, target: /run/northworld/rookery, read_only: true, volume: {subpath: rookery}}

@@ -60,10 +60,11 @@ More about dreams, step by step, is in [the Rookery](rookery.md#dreams-bedtime-a
 
 ### Dreamers
 
-**Dreamers** read a dream's snapshot and each write one file next to `bedtime.md`. Northworld ships two:
+**Dreamers** read a dream's snapshot and each write one file next to `bedtime.md`. Northworld ships eleven ([dreamers/README.md](../dreamers/README.md) is the map):
 
 - `activity` counts the model calls in the window, the tokens in and out, the issues the agent worked on and its tool calls by tool name, and, from the snapshot's Multica and Forgejo sources, the issues it took part in (and why) and the PRs it opened (commits, reviews, comments). Counts only, no text copied from the snapshot.
 - `summary` asks a cheap model, through wuji, for a short plain-language account of what the agent worked on and what went wrong. Its model is `SUMMARY_MODEL` in `dreamers/summary/compose.yaml` (`gpt-oss:20b`, from Ollama Cloud): set it to one your keys serve (`GET /gateway/openai/v1/models` on wuji lists them). It needs a gateway-held key, Ollama Cloud's or OpenAI's; the Claude login is held by agents only, so Claude models won't work for it. Its calls are made with a wuji token of its own (`dreamer:summary`), so in MLflow they, and their cost, are the Dreamer's, not the agent's, and the agent's next dream doesn't see them.
+- Nine more write **items**, one claim each with its evidence as ids, then a short story in the first person: `blunders` (failed tool calls), `ledger` (cost per issue) and `habits` (repeated tool sequences) use rules only; `loose-ends`, `weather`, `doubt`, `calibration`, `corrections` and `lexicon` also ask a model, set by the `<NAME>_MODEL` in their `compose.yaml` (the same kind of model as `SUMMARY_MODEL`). They share one image, `northworld/dreamers:local`, which `docker compose build dreamers` builds again after a change to `dreamers/`.
 
 Turn Dreamers on for an agent with the checkboxes in the Dreams section of its page (or `PUT /agents/{name}/dreamers`); the next dream runs them, all at once (at most `AGENTHOST_DREAMERS_PARALLEL`, 4, at a time; none sees another's output). Changing the choice is kept in the agent's record, not in its container's config, so it never touches the agent's container. The Rookery's **Dreamers** page lists every Dreamer it found; one it can't use is listed with the reason, and can't be turned on. A Dreamer that is turned on and then disappears from the folder is shown as missing.
 

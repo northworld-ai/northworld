@@ -1,0 +1,13 @@
+# Blunders: I list the window's failed tool calls, one item each. See README.md.
+x-dreamer:
+  title: Blunders
+  about: Failed tool calls, one item each (rules only)
+  timeout: 10m
+  model: false
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/blunders/blunders.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      BLUNDERS_MAX_ITEMS: "200"  # past this, I keep the first ones

@@ -1,0 +1,14 @@
+# Corrections: where a person corrected me, as an observation, never a rule. See README.md.
+x-dreamer:
+  title: Corrections
+  about: Where a person corrected the agent, as observations only (rules find, a model labels)
+  timeout: 10m
+  model: true
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/corrections/corrections.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CORRECTIONS_MODEL: "gpt-oss:20b"     # a model wuji serves with a gateway-held key (not a Claude one)
+      CORRECTIONS_MAX_CANDIDATES: "60"     # the most comments I show the model

@@ -23,7 +23,7 @@ AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 # there too, so each service on that network has an explicit container_name (compose's
 # default, northworld-<service>-1), listed here. test.sh keeps this equal to compose.yaml.
 RESERVED_AGENT_NAMES = frozenset({
-    "agent-door", "agents-init", "forgejo", "forgejo-init", "forgejo-volume", "front-door",
+    "agent-door", "agents-init", "dreamers", "forgejo", "forgejo-init", "forgejo-volume", "front-door",
     "mlflow", "multica-api", "multica-init", "multica-web", "postgres", "rookery", "setup",
     "wuji", "wuji-admin", "northworld-agent-door-1", "northworld-wuji-1",
 })

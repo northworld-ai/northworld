@@ -82,12 +82,14 @@ assert admin_port != "8080", "the admin API has a port of its own, not the gatew
 assert renv["WUJI_ADMIN_URL"] == f"http://{admin_host}:{admin_port}", renv
 assert renv["WUJI_URL"] == "http://wuji:8080" and "WUJI_AGENT_URL" not in renv, renv
 print(f"ok: wuji's token admin API listens on its control network address alone ({admin_host}:{admin_port}), where the Rookery calls it")
-# The Rookery and wuji build from their folders here (from the repository's root, which
-# each one's Dockerfile.dockerignore narrows), nothing builds from elsewhere, and wuji
+# The Rookery, wuji and the Dreamers' image build from their folders here (from the
+# repository's root, which each one's Dockerfile.dockerignore narrows), nothing builds
+# from elsewhere, and wuji
 # uses the bundled MLflow, with no settings at all.
 builds = {n: (os.path.relpath(b["context"]), b.get("dockerfile"))
           for n, s in svc.items() if "build" in s and "dockerfile_inline" not in (b := s["build"])}
-assert builds == {"rookery": (".", "rookery/Dockerfile"), "wuji": (".", "wuji/Dockerfile")}, builds
+assert builds == {"rookery": (".", "rookery/Dockerfile"), "wuji": (".", "wuji/Dockerfile"),
+                  "dreamers": (".", "dreamers/Dockerfile")}, builds
 assert not [n for n, s in svc.items() if "://" in str(s.get("build", {}).get("context", ""))], "a build from elsewhere"
 assert svc["wuji"]["environment"]["WUJI_MLFLOW_URL"] == "http://mlflow:5000", svc["wuji"]["environment"]
 # wuji's configuration is the repository's, mounted beside the provider table at the path
@@ -343,7 +345,7 @@ assert cc["rookery"]["environment"]["FORGEJO_SSH_PORT"] == "2222", "agents' http
 print("ok: the web port and the SSH port on 127.0.0.1; agents see only their door and wuji; the socket, names and MLflow are where the design says")
 EOF
 
-# Every file the Rookery's and wuji's Dockerfiles copy gets through their
+# Every file the Rookery's, wuji's and the Dreamers' Dockerfiles copy gets through their
 # Dockerfile.dockerignore, so a missing font or source file fails here, not in a
 # live build. The rules are BuildKit's: the last pattern matching a path, or a
 # folder it is in, decides, and `!` lets it back in.
@@ -399,7 +401,7 @@ def left_out(dockerfile, ignore):
         out += [f for f in found if not let_in(os.path.normpath(f), rs)] or ([] if found else [f"{src} (not here)"])
     return out
 
-for image in ("rookery", "wuji"):
+for image in ("rookery", "wuji", "dreamers"):
     gone = left_out(f"{image}/Dockerfile", f"{image}/Dockerfile.dockerignore")
     assert not gone, f"{image}/Dockerfile copies what {image}/Dockerfile.dockerignore leaves out: {gone}"
 # The check itself: without its line in the ignore file, a font is left out.
@@ -407,7 +409,7 @@ fewer = os.path.join(sys.argv[1], "rookery.dockerignore")
 with open(fewer, "w") as f:
     f.write("".join(l for l in open("rookery/Dockerfile.dockerignore").readlines() if "ibm-plex-sans" not in l))
 assert left_out("rookery/Dockerfile", fewer) == ["theme/fonts/ibm-plex-sans.woff2"], left_out("rookery/Dockerfile", fewer)
-print("ok: every file the Rookery's and wuji's Dockerfiles copy gets through their Dockerfile.dockerignore")
+print("ok: every file the Rookery's, wuji's and the Dreamers' Dockerfiles copy gets through their Dockerfile.dockerignore")
 EOF
 
 # The provider table (providers/providers.toml) is valid, and its validator holds.
@@ -1187,6 +1189,15 @@ assert found and all(v["error"] is None for v in found.values()), {k: v["error"]
 assert "activity" in found and found["activity"]["timeout"] == 600, found
 assert found["summary"]["model"] is True and found["activity"]["model"] is False, found
 print("ok: the Rookery reads every Dreamer in dreamers/ (" + ", ".join(found) + ")")'
+
+# The Dreamers that write items: each one's tests, on the one fixture in dreamers/testkit.py, run each
+# as the Rookery would (a model Dreamer against a stand-in for wuji). Standard library only.
+for d in dreamers/*/; do
+  if ls "$d"test_*.py >/dev/null 2>&1; then
+    out=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$d" 2>&1) || { echo "$out"; echo "FAIL: $d"; exit 1; }
+  fi
+done
+echo "ok: each Dreamer's tests pass"
 
 # The activity Dreamer counts a snapshot like the Rookery's: model calls, tokens in and out,
 # issues (multica.issue), tool calls by name; counts only, nothing copied from the traces.

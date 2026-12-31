@@ -1,0 +1,15 @@
+# Calibration (a trial): my confident predictions, checked against what happened. See README.md.
+x-dreamer:
+  title: Calibration (trial)
+  about: Confident predictions against what happened (a model finds them, rules check them)
+  timeout: 10m
+  model: true
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/calibration/calibration.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CALIBRATION_MODEL: "gpt-oss:20b"     # a model wuji serves with a gateway-held key (not a Claude one)
+      CALIBRATION_HORIZON_CALLS: "10"      # how many tool calls later a test run or push still checks a prediction
+      CALIBRATION_MIN_CONFIDENCE: "0.5"    # predictions the model is less sure of are dropped

@@ -1,0 +1,15 @@
+# Doubt: where I was unsure and went ahead anyway. Rules find, a model fills in. See README.md.
+x-dreamer:
+  title: Doubt
+  about: Where the agent was unsure and went ahead, and whether it checked (rules, and a model)
+  timeout: 10m
+  model: true
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/doubt/doubt.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      DOUBT_MODEL: "gpt-oss:20b"    # a model wuji serves with a gateway-held key (not a Claude one)
+      DOUBT_VERIFY_CALLS: "5"       # how many of my next tool calls may count as checking a doubt
+      DOUBT_MAX_CANDIDATES: "40"    # the most hedged sentences I show the model

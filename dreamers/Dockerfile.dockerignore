@@ -1,0 +1,5 @@
+# The build context is the repository root (compose.yaml): only what Dockerfile copies.
+*
+!dreamers
+**/__pycache__
+**/*.pyc

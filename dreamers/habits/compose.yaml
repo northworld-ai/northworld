@@ -1,0 +1,15 @@
+# Habits: the runs of tool calls I keep repeating, as candidates for new tools. See README.md.
+x-dreamer:
+  title: Habits
+  about: Tool sequences the agent keeps repeating (rules only)
+  timeout: 10m
+  model: false
+services:
+  dreamer:
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/habits/habits.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HABITS_MIN_COUNT: "3"   # times a sequence must repeat
+      HABITS_MIN_ISSUES: "2"  # in at least this many issues
+      HABITS_TOP: "10"        # the most habits I write
