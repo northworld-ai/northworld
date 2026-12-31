@@ -303,12 +303,12 @@ echo "ok: the provider table validates, and so does its validator"
 PYTHONPYCACHEPREFIX=$tmp/pycache python3 -m py_compile bootstrap/multica-init.py bootstrap/agents-init.py
 if command -v shellcheck >/dev/null; then
   shellcheck -s sh bootstrap/setup.sh
-  shellcheck -s bash bootstrap/forgejo-init.sh install.sh
+  shellcheck -s bash bootstrap/forgejo-init.sh install.sh backup.sh
 else
-  sh -n bootstrap/setup.sh; bash -n bootstrap/forgejo-init.sh; bash -n install.sh
+  sh -n bootstrap/setup.sh; bash -n bootstrap/forgejo-init.sh; bash -n install.sh; bash -n backup.sh
 fi
 command -v just >/dev/null && just --list >/dev/null
-echo "ok: the bootstrap scripts, install.sh (and the Justfile) lint"
+echo "ok: the bootstrap scripts, install.sh, backup.sh (and the Justfile) lint"
 
 # agents-init runs outside Compose too: it checks its list before it needs any service.
 out=$(NW_ORG=northworld NW_AGENTS='' python3 -I bootstrap/agents-init.py)
@@ -774,6 +774,164 @@ kill "$rookery_pid" 2>/dev/null || true
 case $out in *"gilfoyle: stopped in the Rookery, so left stopped"*) ;; *) echo "$out"; echo "FAIL: agents-init, stopped agent"; exit 1 ;; esac
 case $out in *"richard: ready"*) ;; *) echo "$out"; echo "FAIL: agents-init, running agent"; exit 1 ;; esac
 echo "ok: agents-init brings back the agents and leaves one stopped in the Rookery stopped, without waiting on it"
+
+# Backing up and recovering (backup.sh), against a stand-in for Docker whose
+# volumes are folders and whose containers run on this machine's tar. A backup
+# stops a running Northworld first and starts it again after; it holds .env and
+# the volumes of the compose project and of Northworld's agents, nothing else.
+# Recovering asks first, replaces those volumes (labels and modes too) and .env,
+# keeps the old .env, and leaves Northworld stopped. Not a backup is refused.
+bk=$tmp/bk D=$tmp/bk/docker
+mkdir -p "$bk/repo" "$bk/bin" "$bk/out" "$D/vol" "$D/agents" "$D/others" "$D/running"
+cp backup.sh "$bk/repo/"
+cat > "$bk/bin/docker" <<'EOF'
+#!/bin/sh
+# Volumes: vol/<name>/ and vol/<name>.labels. Agents: agents/<id> (the volumes it
+# mounts), and running/<id> while it runs; others/<id>: another Rookery's agents.
+# The services run while compose-up exists.
+D=$NW_FAKE_DOCKER
+echo "$*" >> "$D/calls"
+run() {
+  shift
+  r=$(mktemp -d "$D/root.XXXXXX") m='' w=/
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --rm | -i) shift ;;
+      --network) shift 2 ;;
+      -w) w=$2; shift 2 ;;
+      -v) m="$m $2"; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  shift # the image
+  for spec in $m; do
+    src=${spec%%:*} rest=${spec#*:}
+    case $src in /*) ;; *) src=$D/vol/$src ;; esac
+    mkdir -p "$r${rest%%:*}" && cp -a "$src/." "$r${rest%%:*}/"
+  done
+  mkdir -p "$r$w"
+  (cd "$r$w" && "$@") || { rm -rf "$r"; return 1; }
+  for spec in $m; do
+    src=${spec%%:*} rest=${spec#*:}
+    case $src:$rest in /* | *:ro) continue ;; esac
+    rm -rf "${D:?}/vol/$src" && mkdir "$D/vol/$src" && cp -a "$r${rest%%:*}/." "$D/vol/$src/"
+  done
+  rm -rf "$r"
+}
+case "$*" in
+  info) ;;
+  "compose ps -q") [ ! -f "$D/compose-up" ] || echo service ;;
+  "ps -aq --filter label=agenthost.managed=true --filter network=northworld-agents") ls "$D/agents" ;;
+  "ps -q --filter label=agenthost.managed=true --filter network=northworld-agents") ls "$D/running" ;;
+  "ps -aq --filter label=agenthost.managed=true") ls "$D/agents" "$D/others" | grep -v -e : -e '^$' ;;
+  "inspect --format "*) shift 3; for id in "$@"; do cat "$D/agents/$id" 2>/dev/null || cat "$D/others/$id"; done ;;
+  "volume ls -q --filter label=com.docker.compose.project=northworld")
+    for f in "$D"/vol/*.labels; do grep -qx com.docker.compose.project=northworld "$f" && basename "$f" .labels; done; true ;;
+  "volume ls -q --filter label=agenthost.managed=true")
+    for f in "$D"/vol/*.labels; do grep -qx agenthost.managed=true "$f" && basename "$f" .labels; done; true ;;
+  "volume inspect --format "*) cat "$D/vol/$5.labels" ;;
+  "volume inspect "*) [ -d "$D/vol/$3" ] ;;
+  "volume rm "*) ! grep -qx "$3" "$D"/agents/* "$D"/others/* 2>/dev/null || { echo "volume $3 is in use" >&2; exit 1; }
+    rm -rf "${D:?}/vol/$3" "$D/vol/$3.labels" ;;
+  "volume create "*) shift 2; : > "$D/labels.new"
+    while [ $# -gt 1 ]; do echo "$2" >> "$D/labels.new"; shift 2; done
+    mkdir "$D/vol/$1" && mv "$D/labels.new" "$D/vol/$1.labels" ;;
+  "rm -f "*) shift 2; for id in "$@"; do rm -f "$D/agents/$id" "$D/running/$id"; done ;;
+  "compose down --remove-orphans") rm -f "$D/compose-up" ;;
+  "compose up -d") touch "$D/compose-up"; for a in "$D"/agents/*; do [ ! -f "$a" ] || touch "$D/running/${a##*/}"; done ;;
+  "run "*) run "$@" ;;
+  *) echo "fake docker: unexpected: $*" >&2; exit 1 ;;
+esac
+EOF
+cat > "$bk/bin/just" <<'EOF'
+#!/bin/sh
+echo "just $*" >> "$NW_FAKE_DOCKER/calls"
+[ "$*" = stop ] && rm -f "$NW_FAKE_DOCKER/compose-up" "$NW_FAKE_DOCKER"/running/*
+EOF
+chmod +x "$bk/bin/docker" "$bk/bin/just"
+volume() { # NAME LABEL...: an empty volume with those labels
+  local v=$1; shift
+  mkdir -p "$D/vol/$v"; printf '%s\n' "$@" > "$D/vol/$v.labels"
+}
+volume northworld_secrets com.docker.compose.project=northworld com.docker.compose.volume=secrets
+mkdir "$D/vol/northworld_secrets/rookery"; echo "AGENTHOST_TOKEN=one" > "$D/vol/northworld_secrets/rookery/rookery.env"
+chmod 600 "$D/vol/northworld_secrets/rookery/rookery.env"
+volume northworld_postgres-data com.docker.compose.project=northworld com.docker.compose.volume=postgres-data
+echo 17 > "$D/vol/northworld_postgres-data/PG_VERSION"
+volume agenthost-richard-home agenthost.managed=true
+mkdir "$D/vol/agenthost-richard-home/.ssh"; echo key-richard > "$D/vol/agenthost-richard-home/.ssh/id_ed25519"
+echo agenthost-richard-home > "$D/agents/richard"; touch "$D/running/richard" "$D/compose-up"
+volume other_data com.docker.compose.project=other; echo keep > "$D/vol/other_data/keep"
+volume agenthost-dinesh-home agenthost.managed=true; echo keep > "$D/vol/agenthost-dinesh-home/keep"
+echo agenthost-dinesh-home > "$D/others/dinesh"  # another Rookery's agent
+echo NORTHWORLD_USER=kaleb > "$bk/repo/.env"
+cp "$D/vol/northworld_secrets.labels" "$tmp/secrets.labels"
+bks() { (cd "$bk/out" && PATH="$bk/bin:$PATH" NW_FAKE_DOCKER="$D" NO_COLOR=1 "$bk/repo/backup.sh" "$@"); }
+fail() { cat "$bk/out.txt"; echo "FAIL: backup.sh: $*"; exit 1; }
+: > "$D/calls"
+bks backup nw.tar.gz > "$bk/out.txt" 2>&1 || fail "backup"
+[ "$(ls -l "$bk/out/nw.tar.gz" | cut -c1-10)" = "-rw-------" ] || fail "the backup is readable by others"
+[ "$(ls -A "$bk/out")" = nw.tar.gz ] || fail "left files behind: $(ls -A "$bk/out")"
+[ "$(grep -x -e 'just stop' -e 'run .*' -e 'compose up -d' "$D/calls" | awk '{print $1}' | paste -sd' ' -)" = "just run compose" ] ||
+  fail "stopped, backed up and started again, in that order: $(cat "$D/calls")"
+[ -f "$D/compose-up" ] && [ -f "$D/running/richard" ] || fail "Northworld didn't run again"
+tar -tzf "$bk/out/nw.tar.gz" > "$bk/list"
+for f in manifest dotenv labels/northworld_secrets volumes/northworld_secrets/rookery/rookery.env \
+         volumes/northworld_postgres-data/PG_VERSION volumes/agenthost-richard-home/.ssh/id_ed25519; do
+  grep -qx "northworld-backup/$f" "$bk/list" || fail "the backup has no $f"
+done
+grep -q -e other_data -e dinesh "$bk/list" && fail "the backup has another project's volume"
+grep -q "Backed up Northworld to $bk/out/nw.tar.gz" "$bk/out.txt" || fail "no word on the file"
+bks backup nw.tar.gz > "$bk/out.txt" 2>&1 && fail "overwrote a file"
+grep -q "already exists" "$bk/out.txt" || fail "no word on the file that exists"
+
+# Things change: a database file, a lost secret, a new agent, another .env.
+echo 18 > "$D/vol/northworld_postgres-data/PG_VERSION"
+rm "$D/vol/northworld_secrets/rookery/rookery.env"
+echo com.docker.compose.project=northworld > "$D/vol/northworld_secrets.labels"
+volume agenthost-gilfoyle-home agenthost.managed=true; echo agenthost-gilfoyle-home > "$D/agents/gilfoyle"
+echo NORTHWORLD_USER=someone > "$bk/repo/.env"
+bks recover nw.tar.gz < /dev/null > "$bk/out.txt" 2>&1 && fail "recovered without a yes"
+grep -q "without a yes" "$bk/out.txt" || fail "no word on the missing yes"
+[ "$(cat "$D/vol/northworld_postgres-data/PG_VERSION")" = 18 ] || fail "changed data without a yes"
+: > "$D/calls"
+bks recover nw.tar.gz --yes > "$bk/out.txt" 2>&1 || fail "recover"
+grep -qx "just stop" "$D/calls" || fail "recovered into a running Northworld"
+[ "$(cat "$D/vol/northworld_postgres-data/PG_VERSION")" = 17 ] || fail "the database file isn't the backup's"
+[ "$(cat "$D/vol/northworld_secrets/rookery/rookery.env")" = AGENTHOST_TOKEN=one ] || fail "the secret isn't back"
+[ "$(ls -l "$D/vol/northworld_secrets/rookery/rookery.env" | cut -c1-10)" = "-rw-------" ] || fail "the secret's mode isn't kept"
+[ "$(cat "$D/vol/agenthost-richard-home/.ssh/id_ed25519")" = key-richard ] || fail "the agent's home isn't back"
+cmp -s "$tmp/secrets.labels" "$D/vol/northworld_secrets.labels" || fail "the volume's labels aren't the backup's"
+[ ! -e "$D/vol/agenthost-gilfoyle-home" ] || fail "kept a volume the backup doesn't have"
+[ -z "$(ls "$D/agents")" ] || fail "kept the agents' containers"
+[ "$(cat "$D/vol/other_data/keep")" = keep ] && [ "$(cat "$D/vol/agenthost-dinesh-home/keep")" = keep ] &&
+  [ -f "$D/others/dinesh" ] || fail "touched another project's volume or agent"
+[ ! -f "$D/compose-up" ] || fail "started Northworld"
+[ "$(cat "$bk/repo/.env")" = NORTHWORLD_USER=kaleb ] || fail ".env isn't the backup's"
+[ "$(cat "$bk/repo"/.env.before-recover-*)" = NORTHWORLD_USER=someone ] || fail "the old .env isn't kept"
+grep -q "Start it with: just up" "$bk/out.txt" || fail "no word on starting it"
+# Not a backup: refused, and nothing is touched.
+mkdir "$bk/junk"; echo x > "$bk/junk/x"; tar -czf "$bk/out/junk.tar.gz" -C "$bk/junk" x
+: > "$D/calls"
+bks recover junk.tar.gz --yes > "$bk/out.txt" 2>&1 && fail "recovered from a file that isn't a backup"
+grep -q "isn't a Northworld backup" "$bk/out.txt" || fail "no word on the file that isn't a backup"
+[ ! -s "$D/calls" ] || fail "called Docker for a file that isn't a backup: $(cat "$D/calls")"
+# Stopped: a backup doesn't start it.
+: > "$D/calls"
+bks backup > "$bk/out.txt" 2>&1 || fail "backup, stopped"
+f=$(ls "$bk/out"/northworld-backup-*.tar.gz) || fail "no file named by the time"
+# Its agents have no containers until the Rookery starts: their homes are in it still.
+tar -tzf "$f" | grep -qx northworld-backup/volumes/agenthost-richard-home/.ssh/id_ed25519 || fail "an agent without its container is missing"
+tar -tzf "$f" | grep -q dinesh && fail "has another Rookery's agent"
+grep -q -e "^just" -e "compose up" "$D/calls" && fail "a stopped Northworld was stopped or started: $(cat "$D/calls")"
+if command -v just >/dev/null; then
+  here=$PWD
+  out=$(cd "$bk/out" && just -f "$here/Justfile" --dry-run recover 'my backup.tar.gz' --yes 2>&1)
+  case $out in *"/backup.sh\" recover 'my backup.tar.gz' --yes") ;; *) echo "$out"; echo "FAIL: just recover"; exit 1 ;; esac
+  out=$(cd "$bk/out" && just -f "$here/Justfile" --dry-run backup 2>&1)
+  case $out in *"/backup.sh\" backup ''") ;; *) echo "$out"; echo "FAIL: just backup"; exit 1 ;; esac
+fi
+echo "ok: backup.sh backs up .env and Northworld's volumes at rest, and recovers them (asking first), replacing what is there"
 
 # Signing you in, for real: both doors run on spare ports in front of stand-ins
 # that echo the headers they get. Only a browser with the northworld_you

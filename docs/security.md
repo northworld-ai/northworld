@@ -55,6 +55,7 @@ The three rules, and what enforces each:
 
 - On Docker Desktop, every container shares one Linux VM, so the VM is the outer wall. On Linux, rootless Docker makes root inside an agent an unprivileged user on the host.
 - Anyone who can run `docker` on this machine can read every secret.
+- A backup (`just backup`) holds every secret, `.env` included. It is made readable by you alone; wherever you copy it, it is worth what `.env` and the secrets volume are.
 - Anyone who uses your browser, signed in, is you everywhere. Sign out on the home page to stop that.
 <!-- providers:against:begin -->
 - The Claude Code login: MLflow cannot hold a subscription login, so every agent container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it.

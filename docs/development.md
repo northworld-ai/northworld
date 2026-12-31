@@ -2,7 +2,7 @@
 
 ## What's where
 
-This repository is a `compose.yaml` that wires the services together, the scripts, proxy configs and home page they run, an install wizard (`install.sh`), and `.env.example` and a `Justfile` for convenience.
+This repository is a `compose.yaml` that wires the services together, the scripts, proxy configs and home page they run, an install wizard (`install.sh`), backing up and recovering (`backup.sh`), and `.env.example` and a `Justfile` for convenience.
 
 `compose.yaml` says which services run and how they connect: images, networks, the two ports, volumes, start order and settings. What the services run are ordinary files, which `compose.yaml` mounts read-only (its `configs:`). Compose doesn't rewrite them, so what you open is what runs. Each one reads its settings from its service's environment. They are mounted from this folder as they are, so keep them readable by everyone, as git leaves them (`forgejo-init` doesn't run as root).
 
@@ -41,6 +41,7 @@ To run a bootstrap step by hand, set the variables its service sets in `compose.
 - the bootstrap scripts and `install.sh` lint and run, and `agents-init.py` runs on its own (it refuses a bad agent name before calling anything);
 - `multica-init.py` against a stand-in Multica: the workspace is created as `NW` and follows `NORTHWORLD_ISSUE_PREFIX`, and each URL in `NORTHWORLD_REPOS` is listed once, next to repositories you added in Multica;
 - `forgejo-init.sh` against a stand-in Forgejo: each repository in `NORTHWORLD_REPOS` that's missing is imported once, private and not a mirror, one that fails is reported and tried again on the next run, and setup carries on. With `forgejo` installed it also runs against a real Forgejo, and `NW_TEST_GITHUB=1` adds a real import of a public repository from GitHub;
+- `backup.sh` runs against a stand-in for Docker: a backup stops a running Northworld, holds `.env` and the volumes of the compose project and of its agents (and an agent's home whose container is gone), and starts it again; none of another project or another Rookery. Recovering asks first, puts back each volume's contents, modes and labels and `.env` (keeping the old one), removes what the backup doesn't have, and leaves Northworld stopped. A file that isn't a backup is refused before anything changes;
 - the wizard runs end to end against a stand-in for Docker. It finds both default ports taken and offers others, refuses the web port as the SSH port, refuses a bad issue prefix and a bad repository, writes `.env` and the hosts entries from the answers it's given, shows what setup imported and what it couldn't, hands `multica-init` its sign-in code while `up` waits, and sees git over SSH answer. A second run with `--yes` changes nothing, and a missing model key is refused.
 
 It needs the `docker` CLI with Compose. It uses `shellcheck`, `just` and a `caddy` built with caddy-l4 when they're installed.
