@@ -188,6 +188,9 @@ services:
   # --- The agents' door: Multica and Forgejo, nothing else ---------------------
   agent-door:
     build: *caddy-l4-build
+    # Named here, as every service on the agents' network is, so the name Docker answers
+    # there is one providers/rules.py can reserve. It is compose's default name for it.
+    container_name: northworld-agent-door-1
     restart: unless-stopped
     command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
     environment:
@@ -443,6 +446,7 @@ services:
     # is the repository's root (for LICENSE); wuji/Dockerfile.dockerignore lets in
     # only what the Dockerfile copies.
     build: {context: ., dockerfile: wuji/Dockerfile}
+    container_name: northworld-wuji-1  # on the agents' network, so named (see agent-door)
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}

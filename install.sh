@@ -234,11 +234,11 @@ normalize_agents() {
 }
 
 # Northworld's name rules: copies of providers/rules.py's, which test.sh keeps equal.
-# RESERVED_AGENT_NAMES: compose.yaml's service names and aliases, which an agent's
-# hostname (its name) would take over on the agents' network.
+# RESERVED_AGENT_NAMES: compose.yaml's service names, aliases and container names, which
+# an agent's hostname (its name) would take over on the agents' network.
 AGENT_NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
 MODEL_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'
-RESERVED_AGENT_NAMES='agent-door agents-init forgejo forgejo-init forgejo-volume front-door mlflow multica-api multica-init multica-web postgres rookery setup wuji wuji-admin'
+RESERVED_AGENT_NAMES='agent-door agents-init forgejo forgejo-init forgejo-volume front-door mlflow multica-api multica-init multica-web postgres rookery setup wuji wuji-admin northworld-agent-door-1 northworld-wuji-1'
 
 # valid_agents LIST [LISTED] (LIST normalized): each harness must be in the table, and its
 # provider's secret must be set. A service's name is refused only for a new agent: one

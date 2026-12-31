@@ -19,12 +19,13 @@ AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 # Names an agent may not take: every service name, network alias and container name in
 # compose.yaml that is also an agent name (the domain's aliases, with dots, can't be). Docker
 # adds an agent's hostname, its name, to the DNS names on the agents' network, so an agent
-# called wuji-admin would take wuji's admin address there. test.sh keeps this equal to
-# compose.yaml.
+# called wuji-admin would take wuji's admin address there. Docker answers a container's name
+# there too, so each service on that network has an explicit container_name (compose's
+# default, northworld-<service>-1), listed here. test.sh keeps this equal to compose.yaml.
 RESERVED_AGENT_NAMES = frozenset({
     "agent-door", "agents-init", "forgejo", "forgejo-init", "forgejo-volume", "front-door",
     "mlflow", "multica-api", "multica-init", "multica-web", "postgres", "rookery", "setup",
-    "wuji", "wuji-admin",
+    "wuji", "wuji-admin", "northworld-agent-door-1", "northworld-wuji-1",
 })
 
 # A model's name, as its provider names it: an agent's --model, and a harness's default.
