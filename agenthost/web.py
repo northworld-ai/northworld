@@ -34,11 +34,14 @@ PUBLIC = ("/login", "/style.css", "/favicon.svg", *(f"/fonts/{f}" for f in FONTS
 MARK = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5"/>'
         '<path d="M12 0v6M12 18v6M0 12h6M18 12h6"/></svg>')
 KEY = hashlib.sha256(b"agenthost-ui-session:" + ah.TOKEN.encode()).digest()
-ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent, "repair": ah.repair_agent}
+ACTIONS = {"start": ah.start_agent, "stop": ah.stop_agent, "restart": ah.restart_agent, "repair": ah.repair_agent,
+           "dream": ah.dream_agent}
 OK = {"created": "Agent added. Its setup steps below finish on their own; this page refreshes every 10 s.",
       "start": "Agent started.", "restart": "Agent restarted.",
       "stop": "Agent stopped. It stays stopped, also when AgentHost or Docker restarts, until you start it.",
       "repair": "Setup checked again; anything missing is being redone below.",
+      "dream": "Dream started. Bedtime waits for the agent to finish its task, then stops it; Dreams below "
+               "shows how far it got.",
       "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
 STEP_TITLES = {"rookery": "Container and credentials", "forgejo_team": "Forgejo team", "multica_agent": "Multica agent",
                "dreams": "Dreams repository"}
@@ -187,6 +190,36 @@ def setup_plan() -> str:
             f"<li>{team}</li><li>{mul}</li><li>{dreams}</li></ol>"
             '<p class="muted">If a step fails, fix the cause and press Repair on the agent page: it redoes '
             "whatever is missing.</p>")
+
+
+DREAM_BADGES = {"running": "working", "ok": "done", "skipped": "waiting", "failed": "failed"}
+
+
+def dreams_section(v: dict) -> str:
+    """The agent page's Dreams: the last dream (when, its window, its outcome or why it was skipped), where
+    the next one starts, and Dream now."""
+    d, n = v["dream"], escape(v["name"])
+    if not d["on"]:
+        return ('<h2>Dreams</h2><p class="muted">Off on this AgentHost: dreams need <code>MLFLOW_URL</code> and the '
+                "dreams repository (<code>FORGEJO_DREAMS_TOKEN</code>).</p>")
+    last = d["last"]
+    rows = []
+    if last:
+        st = last.get("state") or "–"
+        when = last.get("finished") or last.get("started") or "–"
+        rows += [("Last dream", f'<span class="s s-{DREAM_BADGES.get(st, "waiting")}">{escape(st)}</span> '
+                                + escape(last.get("id") or when)
+                                + (f' · {escape(last["step"])}' if st == "running" and last.get("step") else "")),
+                 ("Started", escape(last.get("started") or "–")),
+                 ("Window", escape(f'{last.get("from") or "–"} → {last.get("to") or "–"}')),
+                 ("Outcome", escape(last.get("detail") or ("under way" if st == "running" else "–")))]
+    else:
+        rows.append(("Last dream", "none yet"))
+    rows.append(("Next window starts", escape(d["next_from"] or f"{ah.DREAM_FIRST_HOURS:g} h before its first dream")))
+    button = ('<p class="muted">Dreaming: Start, Restart, Repair and Delete wait until it is over.</p>'
+              if d["running"] else f'<p><a class="btn" href="{ROOT}/agents/{n}/dream">Dream now</a></p>')
+    return ("<h2>Dreams</h2><table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows)
+            + "</table>" + button)
 
 
 def harness_label(v: dict) -> str:
@@ -374,7 +407,7 @@ async def detail(req: Request, name: str):
              if su["complete"] else
              '<p class="muted">Not set up yet. Steps that are working finish on their own; Repair redoes '
              "any that failed or went missing.</p>")
-    body = (err + "<h2>Setup</h2>" + ready + "<table>" + steps + "</table><h2>Agent</h2>"
+    body = (err + "<h2>Setup</h2>" + ready + "<table>" + steps + "</table>" + dreams_section(v) + "<h2>Agent</h2>"
             "<table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows) + "</table>"
             f"<p>{buttons(name, v['status'], repair=True, deleting=v['deleting'])}</p>")
     return page(name, body, req, refresh=f"/agents/{name}")
@@ -390,6 +423,13 @@ async def confirm(req: Request, name: str, action: str):
                  "Forgejo team, Multica agent, dreams repository and its copy at /dreams) and redoes any that is "
                  "missing. Nothing that exists is changed: "
                  "its SSH key is kept and registered once.</p>")
+    elif action == "dream":
+        extra = (f"<p>Bedtime waits until the agent has no task running (never interrupting one: if it is still "
+                 f"busy after {ah.DREAM_DEADLINE / 60:g} min, this dream is skipped), stops it, takes a snapshot of "
+                 "its model calls since its last dream from MLflow, and records the dream as "
+                 f"<code>&lt;time&gt;/bedtime.md</code> in <code>{escape(ah.dreams_repo_name(name))}</code> and at "
+                 "<code>/dreams</code>. Then it starts the agent again, unless you had stopped it. This takes a few "
+                 "minutes.</p>")
     else:
         extra = ('<p>This removes the container <b>and its home volume</b> (SSH key, Multica login, anything not '
                  'pushed) and its copy of its dreams, archives its dreams repository, and revokes everything it '

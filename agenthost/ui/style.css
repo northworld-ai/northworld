@@ -312,7 +312,7 @@ nav button:hover { border-color: var(--nw-chrome-ink); background: var(--nw-chro
                  var(--br) right 0 top 5px / 4px 1px no-repeat, var(--br) right 0 top 16px / 4px 1px no-repeat; }
 .s::before { content: ""; width: 6px; height: 6px; background: currentcolor; }
 .s-running, .s-done { color: var(--nw-ok); }
-.s-restarting, .s-working, .s-waiting { color: var(--nw-warn); }
+.s-restarting, .s-working, .s-waiting, .s-paused { color: var(--nw-warn); }
 .s-exited, .s-missing, .s-dead, .s-failed { color: var(--nw-down); }
 .s-restarting::before, .s-working::before { animation: live var(--nw-live) var(--nw-ease) infinite; }
 @keyframes live { 50% { opacity: .25; } }

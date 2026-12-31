@@ -91,7 +91,7 @@ class FakeForgejo(Fake):
         if method == "POST" and parts == ["orgs", "dreams", "repos"]:
             if body["name"] in self.repos:
                 return (409, {"message": "repository already exists"})
-            self.repos[body["name"]] = {"private": body["private"], "archived": False, "files": {}}
+            self.repos[body["name"]] = {"private": body["private"], "archived": False, "files": {}, "commits": []}
             return (201, self.repo_view(body["name"]))
         if parts[:2] != ["repos", "dreams"] or len(parts) < 3 or parts[2] not in self.repos:
             return (404, {"message": "not found"})
@@ -101,6 +101,17 @@ class FakeForgejo(Fake):
         if not rest and method == "PATCH":
             repo.update({k: v for k, v in body.items() if k in ("private", "archived")})
             return (200, self.repo_view(name))
+        if rest == ["contents"] and method == "POST":  # several files, one commit
+            if repo["archived"]:
+                return (423, {"message": "repo is archived"})
+            if body.get("branch") != "main" or not repo["files"]:
+                return (404, {"message": "branch does not exist"})
+            if any(f["operation"] != "create" or f["path"] in repo["files"] for f in body["files"]):
+                return (422, {"message": "file already exists"})
+            for f in body["files"]:
+                repo["files"][f["path"]] = base64.b64decode(f["content"])
+            repo["commits"].append({"message": body["message"], "files": [f["path"] for f in body["files"]]})
+            return (201, {"commit": {"message": body["message"]}})
         if rest[:1] == ["contents"]:
             path = "/".join(rest[1:])
             have = repo["files"].get(path)
@@ -224,6 +235,7 @@ class FakeMultica(Fake):
     requested: str = ""
     fail_mint = False
     shared: dict = {}  # runtime id -> the users it is shared with
+    tasks = []  # the active tasks Multica's snapshot lists, or a function returning them
 
     @staticmethod
     def runtime_owner(daemon: str) -> str:
@@ -297,6 +309,11 @@ class FakeMultica(Fake):
             return (204, None)
         if method == "GET" and path == "/api/agents":
             return (200, {"agents": [a for a in self.agents if self.sees(user, a)]})
+        if method == "GET" and path == "/api/agent-task-snapshot":
+            if headers.get("X-Workspace-Slug") != "northworld":
+                return (400, {"error": "workspace required"})
+            tasks = type(self).tasks  # a function, or a list
+            return (200, list(tasks() if callable(tasks) else tasks))
         if method == "GET" and path == "/api/runtimes":
             mine = query.get("owner") == ["me"]
             return (200, {"runtimes": [r for r in self.runtimes_view() if r["owner_id"] == user
@@ -344,7 +361,7 @@ class Container:
     def __init__(self, n=None, docker=None):
         self.n, self.docker = n, docker
         if docker is not None:
-            self.status = "running" if n in docker.running else "exited"
+            self.status = "paused" if n in docker.paused else "running" if n in docker.running else "exited"
 
     def stats(self, stream=False):
         return {}
@@ -358,16 +375,29 @@ class Container:
     def stop(self, timeout=None):
         if self.docker is not None:
             self.docker.running.discard(self.n)
+            self.docker.paused.discard(self.n)
             self.docker.stopped.add(self.n)
+            self.docker.events.append(("stop", self.n))
+
+    def pause(self):
+        assert self.n in self.docker.running and self.n not in self.docker.paused, "pause needs it running"
+        self.docker.paused.add(self.n)
+        self.docker.events.append(("pause", self.n))
+
+    def unpause(self):
+        assert self.n in self.docker.paused, "unpause needs it paused"
+        self.docker.paused.discard(self.n)
+        self.docker.events.append(("unpause", self.n))
 
 
 class FakeDocker:
     """The container side, stubbed: which agents' containers run, and which exist but are stopped.
     run() and container() stand in for AgentHost's own."""
     def __init__(self):
-        self.running, self.stopped = set(), set()
+        self.running, self.stopped, self.paused, self.events = set(), set(), set(), []
 
     def run(self, n, start=True):
+        self.events.append(("run", n, start))
         if start:
             self.running.add(n)
             self.stopped.discard(n)
@@ -418,7 +448,7 @@ def world(monkeypatch, tmp_path):
     FakeMultica.calls, FakeMultica.agents, FakeMultica.runtimes, FakeMultica.fail = [], [], [], False
     FakeMultica.members, FakeMultica.pending, FakeMultica.pats = set(), [], []
     FakeMultica.revoked, FakeMultica.requested, FakeMultica.fail_mint = set(), "", False
-    FakeMultica.shared = {}
+    FakeMultica.shared, FakeMultica.tasks = {}, []
     fj, mu = serve(FakeForgejo), serve(FakeMultica)
     docker_ = FakeDocker()
     saved = dict(ah.state)
@@ -1476,7 +1506,8 @@ def test_delete_archives_the_repo_and_removes_the_volume(world, monkeypatch):
     assert r.status_code == 502 and "its dreams repository dreams/nw45 is not archived: forgejo: 503" in r.text
     assert "fj-dreams-token" not in r.text and "still valid" not in r.text  # every credential is revoked
     assert ah.state["nw45"]["deleting"] and not fj.repos["nw45"]["archived"]
-    assert [x.args[0] for x in dk.volumes.get.call_args_list] == ["ahtest-nw45-home", "ahtest-nw45-dreams"]
+    assert [x.args[0] for x in dk.volumes.get.call_args_list] == ["ahtest-nw45-home", "ahtest-nw45-dreams",
+                                                                  "ahtest-nw45-snapshot"]
     fj.fail_dreams = None
     assert c.delete("/agents/nw45", headers=H).status_code == 204
     assert "nw45" not in ah.state and fj.repos["nw45"]["archived"] and fj.repos["nw45"]["private"]
@@ -1495,6 +1526,8 @@ def test_dreams_copy_container_gets_files_only(monkeypatch):
     dk = mock.MagicMock()
     created = dk.containers.create.return_value
     created.wait.return_value = {"StatusCode": 0}
+    put = []
+    created.put_archive.side_effect = lambda path, f: put.append((path, f.read()))  # streamed from a file
     monkeypatch.setattr(ah, "dk", dk)
     monkeypatch.setattr(ah, "build", lambda: mock.Mock(id="img-1"))
     monkeypatch.setattr(ah, "FORGEJO_DREAMS_TOKEN", "fj-dreams-token")
@@ -1504,7 +1537,7 @@ def test_dreams_copy_container_gets_files_only(monkeypatch):
     assert kw["volumes"] == {"ahtest-nwc-dreams": {"bind": "/dreams", "mode": "rw"}}
     assert kw["environment"] == {"DREAMS": "/dreams", "TARBALL": "/tmp/dreams.tar"}
     assert "fj-dreams-token" not in json.dumps(kw)
-    (path, data), _ = created.put_archive.call_args
+    ((path, data),) = put
     with tarfile.open(fileobj=io.BytesIO(data)) as t:
         assert path == "/tmp" and t.getnames() == ["dreams.tar"] and t.extractfile("dreams.tar").read() == b"tar bytes"
     assert [x[0] for x in created.method_calls] == ["put_archive", "start", "wait", "remove"]
