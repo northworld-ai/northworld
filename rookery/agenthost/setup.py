@@ -1,37 +1,42 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Setup: the steps that make an agent available for work, provision() that runs them, and repair."""
-import io
-import tarfile
+"""Setup: the steps that make an agent available for work, provision() that runs them, and repair. The steps are the
+roles' (forge, gateway, board, and the fleet's container): this module only puts them in order, and names no
+service."""
 import threading
 import time
-import urllib.error
 
 from docker.errors import DockerException
 from fastapi import HTTPException
 
-from agenthost.board import NotYet, multica_account, multica_agent, multica_configured
-from agenthost.config import (
-    FORGEJO_ADMIN_TOKEN, FORGEJO_DREAMS_ORG, FORGEJO_DREAMS_TOKEN, FORGEJO_TEAM_TOKEN, FORGEJO_URL, MULTICA_POLL,
-    MULTICA_RUNTIME_WAIT,
-)
+from agenthost import board, forge, gateway
+from agenthost.board import NotYet
 from agenthost.dreams import is_dreaming
-from agenthost.fleet import cname, container, dvname, run, volume_job
-from agenthost.forge import (
-    dreams_configured, dreams_repo, dreams_repo_name, dreams_tarball, fingerprint, forgejo_account, forgejo_error,
-    join_team, ssh_key, team_configured,
-)
-from agenthost.gateway import wuji_token
+from agenthost.fleet import cname, container, run
 from agenthost.state import audit, lock, redact, save, state, workers
 
 
-def provision(n: str, action: str):
-    """Every setup step (see "Setup" below): ensure the agent's Forgejo account and SSH key, wuji
-    token and Multica runtime account, `run(n)`, then its team membership, its dreams repository and
-    its copy, and its Multica agent (that one finishes in the background). Raises 502 with a redacted
-    error when step 1 fails.
+# --- Setup: what makes an agent available for work ---------------------------
+# Adding an agent is one operation, with four steps:
+#   1. "rookery": the agent's credentials, one from each role (enroll: its forge user and SSH key, its gateway
+#      token, its board account), then its container (provision, below);
+#   2. the forge's team step: that forge user is a member of the agents' team;
+#   3. the board's agent step: an agent on the board, on the runtime its container registers;
+#   4. the forge's dreams step: its dreams repository, and the copy of it at /dreams.
+# Steps 2 to 4 are recorded in state[n]["setup"] as {"state": "done" | "working" | "waiting" | "failed",
+# "detail": str}. Every step is checked again, and redone if missing, on each start, restart and repair, and when
+# AgentHost starts. Step 3 waits for the container's daemon to register its runtime, so it runs in a thread of its
+# own (start_waiting): its function is one look, which raises NotYet until then.
+ROLES = (forge, gateway, board)  # the order step 1 enrolls the agent in them, names them, and delete retires them
+WAITING, look = board.AGENT
+STEPS = (forge.TEAM, board.AGENT, forge.DREAMS)  # steps 2 to 4, (name, function), in the order the agent page lists
 
-    An agent stopped here stays stopped: its container is only made sure of, and its Multica agent
-    waits for it to start (that step needs the container's daemon), unless it is done already."""
+
+def provision(n: str, action: str):
+    """Every setup step: step 1 (each role's credentials, then `run`), then the other steps, the waiting one
+    last (it finishes in the background). Raises 502 with a redacted error when step 1 fails.
+
+    An agent stopped here stays stopped: its container is only made sure of, and the waiting step waits
+    for it to start (that step needs the container's daemon), unless it is done already."""
     a = state[n]
     if a.get("deleting"):  # its credentials are being revoked: nothing may start it again
         raise HTTPException(409, f"{n} is being deleted: delete it again to finish")
@@ -39,54 +44,38 @@ def provision(n: str, action: str):
         raise HTTPException(409, f"{n} is dreaming: wait for the dream to finish (its page shows it)")
     stopped = bool(a.get("stopped"))
     try:
-        if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and not a.get("forgejo"):
-            a["forgejo"] = forgejo_account(n)
-        if FORGEJO_URL and FORGEJO_ADMIN_TOKEN and a.get("forgejo"):
-            ssh_key(n)  # before the container starts, so git over SSH works from its first task
-        if not a.get("wuji"):  # wuji is the only way agents reach a model; wuji_token says if it isn't set up
-            a["wuji"] = wuji_token(n)
-            save()  # wuji shows the token once: keep it even if starting the container fails
-        if multica_configured() and not (a.get("multica") or {}).get("token"):
-            a["multica"] = multica_account(n)
-            save()  # Multica shows the token once, like wuji
-        run(n, start=not stopped)
+        for role in ROLES:
+            role.enroll(n, a)
+        run(n, container_env(n), start=not stopped)
         a["last_error"] = None
-    except urllib.error.HTTPError as e:
-        a["last_error"] = redact(forgejo_error(e), a)
     except (DockerException, OSError, ValueError) as e:
         a["last_error"] = redact(str(e), a)
-    join_team(n)
-    dreams_step(n)
+    for step, do in STEPS:
+        if step != WAITING:
+            do(n)
     if a["last_error"]:
-        if multica_configured():
-            a["setup"]["multica_agent"] = {"state": "waiting",
-                                           "detail": "waits for step 1 (container and credentials), which failed"}
+        a["setup"][WAITING] = {"state": "waiting",
+                               "detail": "waits for step 1 (container and credentials), which failed"}
     elif stopped:
-        if not multica_configured():
-            a["setup"].pop("multica_agent", None)
-        elif a["setup"].get("multica_agent", {}).get("state") != "done" \
-                and not ((t := workers.get(n)) and t.is_alive()):
-            a["setup"]["multica_agent"] = {"state": "waiting",
-                                           "detail": "waits for the agent to start: it is stopped (Start it)"}
+        if a["setup"].get(WAITING, {}).get("state") != "done" and not ((t := workers.get(n)) and t.is_alive()):
+            a["setup"][WAITING] = {"state": "waiting",
+                                   "detail": "waits for the agent to start: it is stopped (Start it)"}
     else:
-        start_multica(n)
+        start_waiting(n)
     save()
     audit(action, n, a["last_error"])
     if a["last_error"]:
         raise HTTPException(502, a["last_error"])
 
 
-# --- Setup: what makes an agent available for work ---------------------------
-# Adding an agent is one operation, with four steps:
-#   1. "rookery": its container, its Forgejo user and SSH key, its wuji token and its
-#      Multica runtime account (provision, above);
-#   2. "forgejo_team": that Forgejo user is a member of FORGEJO_TEAM;
-#   3. "multica_agent": a Multica agent in MULTICA_WORKSPACE, on the runtime its container registers;
-#   4. "dreams": its dreams repository <FORGEJO_DREAMS_ORG>/<name>, and the copy of it at /dreams.
-# Steps 2 to 4 are optional (off when not configured) and recorded in state[n]["setup"] as
-# {"state": "done" | "working" | "waiting" | "failed", "detail": str}. Every step is checked again,
-# and redone if missing, on each start, restart and repair, and when AgentHost starts. Step 3 waits
-# for the container's daemon to register its runtime, so it runs in a thread of its own.
+def container_env(n: str) -> dict:
+    """Everything an agent's container gets: its own env and secrets, then what each role puts there (the
+    board's, the forge's and the gateway's, in that order). AgentHost's own variables come last and win."""
+    a = state[n]
+    env = {**a["spec"]["env"], **a["secrets"], "AGENTHOST_NAME": n}
+    for role in (board, forge, gateway):
+        env |= role.agent_env(n, a)
+    return env
 
 
 def live(n: str) -> bool:
@@ -101,27 +90,28 @@ def set_step(n: str, step: str, st: str, detail: str):
             save()
 
 
-def finish_multica(n: str):
-    """Step 3, in its own thread: look every MULTICA_POLL seconds, for up to MULTICA_RUNTIME_WAIT."""
-    deadline = time.monotonic() + MULTICA_RUNTIME_WAIT
+def finish_waiting(n: str):
+    """Step 3, in its own thread: one look every board.patience()'s first seconds, for at most its second."""
+    every, most = board.patience()
+    deadline = time.monotonic() + most
     while live(n):
         try:
-            set_step(n, "multica_agent", "done", multica_agent(n))
+            set_step(n, WAITING, "done", look(n))
             return
         except NotYet as e:
             if time.monotonic() >= deadline:
-                set_step(n, "multica_agent", "failed",
-                         f"{e}, still not there after {MULTICA_RUNTIME_WAIT:g} s{container_trouble(n)}. "
+                set_step(n, WAITING, "failed",
+                         f"{e}, still not there after {most:g} s{container_trouble(n)}. "
                          "Its logs say why; fix that, then Repair.")
                 return
-            set_step(n, "multica_agent", "working", f"{e}{container_trouble(n)}")
+            set_step(n, WAITING, "working", f"{e}{container_trouble(n)}")
         except Exception as e:  # noqa: BLE001 - recorded on the agent, never left at "working"
             with lock:
                 if live(n):
-                    set_step(n, "multica_agent", "failed", detail := redact(str(e), state[n]))
-                    audit("multica-agent", n, detail)
+                    set_step(n, WAITING, "failed", detail := redact(str(e), state[n]))
+                    audit(WAITING.replace("_", "-"), n, detail)  # audited by its name, as the others are
             return
-        time.sleep(MULTICA_POLL)
+        time.sleep(every)
 
 
 def container_trouble(n: str) -> str:
@@ -134,66 +124,17 @@ def container_trouble(n: str) -> str:
     return "" if status == "running" else f" (but its container is {status}: see its logs)"
 
 
-def start_multica(n: str):
+def start_waiting(n: str):
     """Start step 3 for agent `n`, unless it is already under way."""
-    if not multica_configured():
-        state[n]["setup"].pop("multica_agent", None)
-        return
     if (t := workers.get(n)) and t.is_alive():
         return
-    state[n]["setup"]["multica_agent"] = {"state": "working", "detail": "looking for it in Multica"}
-    workers[n] = t = threading.Thread(target=finish_multica, args=(n,), name=f"multica-{n}", daemon=True)
+    state[n]["setup"][WAITING] = {"state": "working", "detail": board.LOOKING}
+    workers[n] = t = threading.Thread(target=finish_waiting, args=(n,), name=f"{WAITING}-{n}", daemon=True)
     t.start()
-
-# Runs in the one-shot container, as root with no capabilities, no network and only the dreams
-# volume (at $DREAMS): unpack $TARBALL there, then remove whatever the tar doesn't have, so the
-# volume ends up holding exactly the repository's files. Existing files are only ever overwritten
-# or removed, never emptied first, so an agent reading /dreams meanwhile sees no gap.
-DREAMS_SYNC_SCRIPT = ('set -eu; cd "$DREAMS"; tar -x --no-same-owner -f "$TARBALL"; '
-                      'tar -t -f "$TARBALL" | sed "s#/*\\$##" | sort -u > "$TARBALL.keep"; '
-                      'find . -mindepth 1 | sed "s#^\\./##" | sort > "$TARBALL.have"; '
-                      'comm -23 "$TARBALL.have" "$TARBALL.keep" | while IFS= read -r p; do rm -rf -- "$p"; done; '
-                      'rm -f "$TARBALL.keep" "$TARBALL.have"')
-
-
-def dreams_copy(n: str, tarball: bytes):
-    """Make the dreams volume hold exactly the files in `tarball` (DREAMS_SYNC_SCRIPT), in a one-shot
-    container (volume_job)."""
-    volume_job(n, "dreams", dvname(n), "/dreams", DREAMS_SYNC_SCRIPT,
-               {"DREAMS": "/dreams", "TARBALL": "/tmp/dreams.tar"}, io.BytesIO(tarball), len(tarball))
-
-
-def dreams_sync(n: str) -> int:
-    """Bring the copy at /dreams up to date with the repository. Returns how many files it holds."""
-    branch = dreams_repo(n).get("default_branch") or "main"
-    tarball, files = dreams_tarball(n, branch)
-    dreams_copy(n, tarball)
-    return files
-
-
-def dreams_step(n: str):
-    """Step 4: the agent's dreams repository exists, with its README, and its volume holds a copy."""
-    a = state[n]
-    if not dreams_configured():
-        a["setup"].pop("dreams", None)
-        return
-    repo = dreams_repo_name(n)
-    try:
-        if FORGEJO_DREAMS_TOKEN in (FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN):
-            raise ValueError("FORGEJO_DREAMS_TOKEN is the Forgejo admin or team token, which reaches more than "
-                             f"{FORGEJO_DREAMS_ORG}: give the user that owns {FORGEJO_DREAMS_ORG} a token of its own")
-        files = dreams_sync(n)
-        a["setup"]["dreams"] = {"state": "done", "detail": f"{repo}, copied to /dreams "
-                                                           f"({files} file{'' if files == 1 else 's'})"}
-    except urllib.error.HTTPError as e:
-        a["setup"]["dreams"] = {"state": "failed", "detail": redact(f"{repo}: {forgejo_error(e)}", a)}
-    except (DockerException, OSError, ValueError, KeyError, TypeError, AttributeError, tarfile.TarError) as e:
-        a["setup"]["dreams"] = {"state": "failed", "detail": redact(f"{repo}: {getattr(e, 'reason', e)}", a)}
-    audit("dreams", n, None if a["setup"]["dreams"]["state"] == "done" else a["setup"]["dreams"]["detail"])
 
 
 def setup_view(n: str, status: str) -> dict:
-    """Each step's state, and whether the agent is set up: all of them done (or off)."""
+    """Each step's state, and whether the agent is set up: all of them done."""
     a = state[n]
     if a.get("deleting"):
         first = {"state": "failed", "detail": a["last_error"] or "being deleted: delete it again to finish"}
@@ -202,16 +143,10 @@ def setup_view(n: str, status: str) -> dict:
     elif status == "missing":
         first = {"state": "failed", "detail": "its container is missing: Start or Repair recreates it"}
     else:
-        fj = (a.get("forgejo") or {}).get("user")
-        key = (a.get("ssh_key") or {}).get("key")
-        first = {"state": "done", "detail": f"container {cname(n)}" + (f", Forgejo user {fj}" if fj else "")
-                 + (f", SSH key {fingerprint(key)}" if key else "")
-                 + (", wuji token" if a.get("wuji") else "") + (", Multica token" if a.get("multica") else "")}
+        first = {"state": "done", "detail": f"container {cname(n)}" + "".join(role.summary(a) for role in ROLES)}
     steps = [{"step": "rookery", **first}]
-    for step, on in (("forgejo_team", team_configured()), ("multica_agent", multica_configured()),
-                     ("dreams", dreams_configured())):
-        if on:
-            steps.append({"step": step, **a["setup"].get(step, {"state": "waiting", "detail": "not checked yet"})})
+    for step, _ in STEPS:
+        steps.append({"step": step, **a["setup"].get(step, {"state": "waiting", "detail": "not checked yet"})})
     return {"complete": all(s["state"] == "done" for s in steps),
             "failed": any(s["state"] == "failed" for s in steps), "steps": steps}
 

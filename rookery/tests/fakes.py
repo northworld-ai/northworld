@@ -48,10 +48,16 @@ from wuji.admin import create_admin_app as wuji_admin_app  # noqa: E402
 from wuji.proxy import create_app as wuji_app  # noqa: E402
 
 # Forced, not defaults: a shell that exports AGENTHOST_PREFIX=agenthost (say) must not make the tests act on the
-# real agents' containers and image (test_app.py removes the image), nor use their token or quotas.
+# real agents' containers and image (test_app.py removes the image), nor use their token or quotas, nor reach the
+# real services. Every service setting is required, so each has a stand-in here; the fixtures point them at the fakes.
 os.environ.update(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST_MAX_AGENTS="3",
                   AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
-                  AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024")
+                  AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024",
+                  FORGEJO_URL="http://forgejo.invalid", FORGEJO_ADMIN_TOKEN="fj-admin-token",
+                  FORGEJO_TEAM="northworld/agents", FORGEJO_TEAM_TOKEN="fj-team-token", FORGEJO_DREAMS_ORG="dreams",
+                  FORGEJO_DREAMS_TOKEN="fj-dreams-token", MULTICA_SERVER_URL="http://multica.example",
+                  MULTICA_API_URL="http://multica.invalid", MULTICA_TOKEN="mul-token", MULTICA_WORKSPACE="northworld",
+                  WUJI_URL="http://wuji", WUJI_ADMIN_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin")
 from fastapi.testclient import TestClient  # noqa: E402,F401 (the tests take it from here)
 
 try:
@@ -62,6 +68,9 @@ except docker.errors.DockerException:  # no Docker daemon here: nothing below ta
 
 
 OUTSIDE = ("agenthost.web", "agenthost.harnesses")  # not split from app.py: only what they import is AgentHost's
+# What every role offers, under the same names in each role's module (docs/architecture.md): never one thing, so never
+# ah's. A test reaches them through the role's module (agenthost.forge.enroll, say), or by the role's own names.
+PER_ROLE = {"CREDENTIAL", "SOURCES", "enroll", "agent_env", "summary", "retire", "archive"}
 
 
 class AgentHost:
@@ -83,6 +92,8 @@ class AgentHost:
         anywhere else would be two things of one name; that fails."""
         if name.startswith("__"):
             raise AttributeError(name)
+        if name in PER_ROLE:
+            raise AttributeError(f"{name!r}: each role has its own (PER_ROLE); use the role's module")
         held = [(m, vars(m)[name]) for m in self.modules()
                 if name in vars(m) and not isinstance(vars(m)[name], type(sys))]
         service = [(m, v) for m, v in held if m.__name__ not in OUTSIDE]
@@ -754,7 +765,7 @@ class FakeDocker:
     def __init__(self):
         self.running, self.stopped, self.paused, self.events = set(), set(), set(), []
 
-    def run(self, n, start=True):
+    def run(self, n, env, start=True):
         self.events.append(("run", n, start))
         if start:
             self.running.add(n)

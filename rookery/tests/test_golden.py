@@ -249,12 +249,12 @@ def docker(monkeypatch):
 def test_run_makes_the_agent_container_from_its_template(docker):
     """run(): the agent's two volumes, then its container with every option. A changed option fails here, by name
     (`[2] containers.create kwargs.<option>`), and so does a changed config label: it recreates every agent."""
-    ah.run("golden1")
+    ah.run("golden1", ah.container_env("golden1"))
     golden_json("containers/run.json", docker.calls)
 
 
 def test_run_without_start_makes_the_container_and_leaves_it(docker):
-    ah.run("golden1", start=False)
+    ah.run("golden1", ah.container_env("golden1"), start=False)
     assert not any(c["call"].endswith(".start") for c in docker.calls)
     golden_json("containers/run-stopped.json", docker.calls)
 
@@ -315,7 +315,7 @@ def test_dreamer_run(docker, tmp_path, which):
 
 def test_a_changed_option_is_named(docker):
     """The comparison names what changed: one option of run()'s template, made different, fails naming it."""
-    ah.run("golden1")
+    ah.run("golden1", ah.container_env("golden1"))
     got = json.loads(json.dumps(docker.calls))
     want = json.loads((GOLDEN / "containers/run.json").read_text()) if not UPDATE else got
     create = next(i for i, c in enumerate(got) if c["call"] == "containers.create")

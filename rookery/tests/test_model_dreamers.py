@@ -27,11 +27,7 @@ def token_calls(wj):
 
 
 # --- The registry ------------------------------------------------------------------
-def test_model_true_is_accepted_only_with_wuji(tmp_path, monkeypatch):
-    monkeypatch.setattr(ah, "WUJI_URL", "")
-    assert "x-dreamer.model: true needs wuji" in refused(tmp_path, SUMMARY)
-    monkeypatch.setattr(ah, "WUJI_URL", "http://wuji")
-    monkeypatch.setattr(ah, "WUJI_ADMIN_TOKEN", "wuji-admin")
+def test_model_true_is_accepted(tmp_path):
     dr = parse(tmp_path, SUMMARY)
     assert dr["model"] is True and dr["error"] is None
     assert dr["services"]["dreamer"]["environment"] == {"SUMMARY_MODEL": "gpt-oss:20b"}

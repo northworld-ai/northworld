@@ -190,3 +190,23 @@ def dream_tz(name: str) -> tuple[ZoneInfo, str | None]:
 DREAM_TZ, DREAM_TZ_ERROR = dream_tz(DREAM_TZ_NAME)
 if DREAM_TZ_ERROR:
     DREAM_TZ_NAME = "UTC"
+
+
+# --- What AgentHost needs to start -----------------------------------------------
+# Every role is required (docs/architecture.md): the forge (Forgejo), the board (Multica) and the gateway (wuji)
+# each need these, and AgentHost refuses to start without any of them, naming every one that is missing.
+# Northworld sets them all. MLflow is not among them: without MLFLOW_URL, dreams are off.
+REQUIRED = {
+    "FORGEJO_URL": FORGEJO_URL, "FORGEJO_ADMIN_TOKEN": FORGEJO_ADMIN_TOKEN, "FORGEJO_TEAM": FORGEJO_TEAM,
+    "FORGEJO_DREAMS_ORG": FORGEJO_DREAMS_ORG, "FORGEJO_DREAMS_TOKEN": FORGEJO_DREAMS_TOKEN,
+    "MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": MULTICA_TOKEN, "MULTICA_WORKSPACE": MULTICA_WORKSPACE,
+    "WUJI_URL": WUJI_URL, "WUJI_ADMIN_TOKEN": WUJI_ADMIN_TOKEN,
+}
+if missing := [k for k, v in REQUIRED.items() if not v]:
+    raise SystemExit(f"AgentHost needs every one of its services set up, and these are not set: {', '.join(missing)}")
+
+
+def own_credentials() -> list[str]:
+    """AgentHost's own credentials (never an agent's), in the order redaction looks for them."""
+    return [MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN, FORGEJO_DREAMS_TOKEN, WUJI_ADMIN_TOKEN,
+            CLAUDE_CODE_OAUTH_TOKEN]

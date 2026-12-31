@@ -177,7 +177,7 @@ def test_run_keeps_stops_and_starts_on_the_current_network(monkeypatch):
     old = None
     monkeypatch.setattr(ah, "container", lambda n: old)
 
-    ah.run("nwr", start=False)  # a stopped agent with no container: made, not started
+    ah.run("nwr", ah.container_env("nwr"), start=False)  # a stopped agent with no container: made, not started
     (args, kw), = dk.containers.create.call_args_list
     # Its only mounts: its home, and its dreams read-only.
     assert kw["restart_policy"] == {"Name": "unless-stopped"} and kw["volumes"] == {
@@ -190,17 +190,17 @@ def test_run_keeps_stops_and_starts_on_the_current_network(monkeypatch):
     old = mock.Mock(status="exited", labels={"ahtest.config": config},
                     attrs={"HostConfig": {"RestartPolicy": {"Name": "always"}},
                            "NetworkSettings": {"Networks": {ah.NETWORK: {"NetworkID": "net-1"}}}})
-    ah.run("nwr", start=False)
+    ah.run("nwr", ah.container_env("nwr"), start=False)
     old.update.assert_called_once_with(restart_policy={"Name": "unless-stopped"})
     old.start.assert_not_called()
     old.remove.assert_not_called()
-    ah.run("nwr")  # Start: the same container, started
+    ah.run("nwr", ah.container_env("nwr"))  # Start: the same container, started
     old.start.assert_called_once_with()
     old.remove.assert_not_called()
     assert dk.containers.create.call_count == 1
 
     dk.networks.get.return_value.id = "net-2"  # `docker compose down`, then up: a new agents' network
-    ah.run("nwr")
+    ah.run("nwr", ah.container_env("nwr"))
     old.remove.assert_called_once_with(force=True)
     assert dk.containers.create.call_count == 2
     dk.containers.create.return_value.start.assert_called_once_with()
@@ -326,7 +326,7 @@ def test_one_repair_finishes_the_reported_403_state(world, monkeypatch):
 
     def as_operator(n):  # what step 3 did before: create the agent with AgentHost's own token
         rt = f"rt-agenthost-{n}-claude"
-        ah.multica("POST", "/api/agents", {"name": ah.multica_name(n), "runtime_id": rt}, token=ah.MULTICA_TOKEN)
+        ah.multica("POST", "/api/agents", {"name": ah.agent_name(n), "runtime_id": rt}, token=ah.MULTICA_TOKEN)
 
     with monkeypatch.context() as m:
         m.setattr(ah, "multica_agent", as_operator)
@@ -356,12 +356,12 @@ def test_runtime_account_token_missing_or_rejected(world):
     mu.agents.clear()
     mu.calls.clear()
     mu.revoked.add(ah.state["nw32"]["multica"]["token_id"])  # e.g. revoked in Multica's settings
-    ah.start_multica("nw32")
+    ah.start_waiting("nw32")
     s = wait_step("nw32", "multica_agent", "failed")
     assert "rejected runtime-nw32's token" in s["detail"] and "401" in s["detail"]
     assert "mul_runtime_" not in s["detail"]
     ah.state["nw32"]["multica"].pop("token")
-    ah.start_multica("nw32")
+    ah.start_waiting("nw32")
     wait_step("nw32", "multica_agent", "failed", saying="no token of runtime-nw32")
     assert not mu.agents and all(h != "Bearer mul-token" for _, _, h in step3_calls(mu))
     # Repair signs in to the same account again, mints it a token, and finishes with that.
@@ -499,7 +499,7 @@ def test_delete_keeps_the_agent_until_every_credential_is_revoked(world, monkeyp
 
 
 def test_container_failure_holds_the_later_steps(world, monkeypatch):
-    def broken(n, start=True):
+    def broken(n, env, start=True):
         raise ValueError("image build failed")
     monkeypatch.setattr(ah, "run", broken)
     r = world["client"].post("/agents", json={"name": "nw6", "cpus": 0.5, "memory_mb": 256}, headers=H)
@@ -507,15 +507,6 @@ def test_container_failure_holds_the_later_steps(world, monkeypatch):
     st = ah.state["nw6"]["setup"]
     assert st["multica_agent"]["state"] == "waiting" and "nw6" not in ah.workers
     assert st["forgejo_team"]["state"] == "done"  # its Forgejo user exists, so it can join already
-
-
-def test_steps_off_when_not_configured(world, monkeypatch):
-    monkeypatch.setattr(ah, "FORGEJO_TEAM", "")
-    monkeypatch.setattr(ah, "MULTICA_WORKSPACE", "")
-    monkeypatch.setattr(ah, "FORGEJO_DREAMS_TOKEN", "")
-    body = world["client"].post("/agents", json={"name": "nw7", "cpus": 0.5, "memory_mb": 256}, headers=H).json()
-    assert steps(body) == {"rookery": "done"} and body["setup"]["complete"] and body["multica_agent"] is None
-    assert not world["multica"].calls and not world["forgejo"].members and not world["forgejo"].repos
 
 
 def test_state_file_is_versioned(world):
@@ -652,19 +643,13 @@ def test_ui_add_with_harness(world):
     assert r.status_code == 422 and 'value="bad model"' in r.text
 
 
-def test_credentials_only_go_to_configured_addresses(world, monkeypatch):
+def test_credentials_go_with_their_addresses(world):
     c = world["client"]
     assert c.post("/agents", json={"name": "nw16", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
     env = ah.container_env("nw16")
     assert env["MULTICA_SERVER_URL"] == "http://multica.example"
     assert env["MULTICA_TOKEN"] == ah.state["nw16"]["multica"]["token"] != "mul-token"
     assert env["FORGEJO_URL"] == ah.FORGEJO_URL and env["FORGEJO_TOKEN"]
-    # A blank address (the .env.example default) passes no token: the multica CLI would
-    # otherwise log in to its own default server, and the entrypoint would call Forgejo at "".
-    monkeypatch.setattr(ah, "MULTICA_SERVER_URL", "")
-    monkeypatch.setattr(ah, "FORGEJO_URL", "")
-    env = ah.container_env("nw16")
-    assert not {"MULTICA_SERVER_URL", "MULTICA_TOKEN", "FORGEJO_URL", "FORGEJO_TOKEN"} & set(env), env
 
 
 def test_ui_look():
@@ -1098,12 +1083,12 @@ def test_dreams_mount_recreates_older_containers_once(monkeypatch):
                     attrs={"HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}},
                            "NetworkSettings": {"Networks": {ah.NETWORK: {"NetworkID": "net-1"}}}})
     monkeypatch.setattr(ah, "container", lambda n: old)
-    ah.run("nwm")
+    ah.run("nwm", ah.container_env("nwm"))
     old.remove.assert_called_once_with(force=True)
     _, kw = dk.containers.create.call_args
     assert kw["volumes"]["ahtest-nwm-dreams"] == {"bind": "/dreams", "mode": "ro"}
     old = mock.Mock(status="running", labels={"ahtest.config": kw["labels"]["ahtest.config"]},
                     attrs=old.attrs)
-    ah.run("nwm")
+    ah.run("nwm", ah.container_env("nwm"))
     old.remove.assert_not_called()
     assert dk.containers.create.call_count == 1

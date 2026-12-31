@@ -11,17 +11,16 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agenthost.config import (
-    AGENT_NAME, CLAUDE_CODE_OAUTH_TOKEN, ENV_DENY, ENV_NAME, FORGEJO_ADMIN_TOKEN, FORGEJO_DREAMS_TOKEN,
-    FORGEJO_TEAM_TOKEN, HARNESSES, MODEL_NAME, MULTICA_TOKEN, RESERVED_AGENT_NAMES, SECRET_NAME, STATE,
-    WUJI_ADMIN_TOKEN, WUJI_CLAUDE_OWNED,
+    AGENT_NAME, ENV_DENY, ENV_NAME, HARNESSES, MODEL_NAME, RESERVED_AGENT_NAMES, SECRET_NAME, STATE, WUJI_CLAUDE_OWNED,
+    own_credentials,
 )
 
 
 log = logging.getLogger("agenthost")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 lock = threading.RLock()  # serialises every mutation of state and containers
-# name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None,
-#          "ssh_key": {"user", "key", "id"} | None,  (the public key registered on that Forgejo user)
+# name -> {"spec": {...}, "secrets": {...}, "forgejo": {"user", "email", "token"} | None,  (its forge user)
+#          "ssh_key": {"user", "key", "id"} | None,  (the public key registered on that user)
 #          "wuji": {"id", "token"} | None, "multica": {"email", "token", "token_id"} | None,
 #          "last_error": str | None, "deleting": True while delete has credentials left to revoke,
 #          "stopped": True while it is stopped here (Stop sets it, Start and Restart clear it),
@@ -37,7 +36,7 @@ lock = threading.RLock()  # serialises every mutation of state and containers
 # On disk (save): {"_format": 1, "agents": <this map>}; a file without "_format"
 # (an agent name can never contain "_") is the map itself.
 state: dict[str, dict] = {}
-workers: dict[str, threading.Thread] = {}  # name -> the thread finishing its Multica agent
+workers: dict[str, threading.Thread] = {}  # name -> the thread finishing its setup step 3 (setup.py)
 dreaming: dict[str, threading.Thread] = {}  # name -> the thread running its dream
 # The Dreamers in DREAMERS_DIR, as last read (load_dreamers): folder name -> what parse_dreamer made of it,
 # or {"name", "dir", "error"} for one that can't be used. `dreamers_read` says when, and any trouble.
@@ -57,7 +56,7 @@ class Spec(BaseModel):
     secrets: dict[str, str] = {}
     cpus: float = Field(1.0, gt=0)
     memory_mb: int = Field(2048, ge=256)
-    # How it works in Multica. Empty: Claude Code when there is a Claude login, else OpenCode; and
+    # How it works on the board. Empty: Claude Code when there is a Claude login, else OpenCode; and
     # that harness's default model. Both are fixed when the agent is added.
     harness: str | None = None
     model: str | None = Field(None, pattern=MODEL_NAME)
@@ -158,10 +157,9 @@ def get(name: str) -> dict:
 def credentials(a: dict) -> list[str]:
     """Every credential AgentHost holds that agent `a` has, or that is AgentHost's own (the model Dreamers'
     wuji tokens included)."""
-    return [v for v in [*a["secrets"].values(), (a.get("forgejo") or {}).get("token"),
-                        (a.get("wuji") or {}).get("token"), (a.get("multica") or {}).get("token"),
-                        MULTICA_TOKEN, FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN, FORGEJO_DREAMS_TOKEN, WUJI_ADMIN_TOKEN,
-                        CLAUDE_CODE_OAUTH_TOKEN, *(t.get("token") for t in list(dreamer_tokens.values()))] if v]
+    held = ((a.get(k) or {}).get("token") for k in ("forgejo", "wuji", "multica"))  # each role's, of the agent's own
+    return [v for v in [*a["secrets"].values(), *held, *own_credentials(),
+                        *(t.get("token") for t in list(dreamer_tokens.values()))] if v]
 
 
 def scrub(text: str, secrets: list[str]) -> tuple[str, int]:

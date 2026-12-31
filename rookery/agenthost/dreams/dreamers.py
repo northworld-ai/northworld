@@ -20,7 +20,7 @@ from agenthost.config import (
 from agenthost.dreams import now, utc
 from agenthost.dreams.snapshot import size_text
 from agenthost.fleet import dk, svname, volume_job
-from agenthost.gateway import dreamer_token, dreamer_token_name, dreamer_tokens_sync, wuji_configured
+from agenthost.gateway import dreamer_token, dreamer_token_name, dreamer_tokens_sync
 from agenthost.shared import rules
 from agenthost.state import (
     credentials, dreamer_registry, dreamer_token_trouble, dreamer_tokens, dreamers_read, lock, log, redact, state,
@@ -224,9 +224,6 @@ def parse_dreamer(folder: Path) -> dict:
                       f"have {', '.join(X_DREAMER_KEYS)}")
     if not isinstance(x.get("model", False), bool):
         raise Invalid("x-dreamer.model must be true or false")
-    if x.get("model") and not wuji_configured():
-        raise Invalid("x-dreamer.model: true needs wuji, and this AgentHost has none: set WUJI_URL and "
-                      "WUJI_ADMIN_TOKEN in .env")
     title = compose_text("x-dreamer.title", x.get("title", name))[:80]
     about = compose_text("x-dreamer.about", x.get("about", ""))[:500]
     services = doc.get("services")

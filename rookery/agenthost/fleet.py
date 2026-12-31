@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Docker: the names of an agent's container and volumes, the agent image, run() (the only place an agent's container
-is made), the one-shot containers, and the fleet's limits."""
+"""The fleet, Docker: the names of an agent's container and volumes, the agent image, run() (the only place an agent's
+container is made), the one-shot containers, and the fleet's limits. It knows nothing of the other roles: what an
+agent's container gets from them comes in as `env` (setup.py's container_env)."""
 import hashlib
+import io
 import json
 import socket
 import tarfile
@@ -12,10 +14,9 @@ from docker.errors import DockerException, ImageNotFound, NotFound
 from fastapi import HTTPException
 
 from agenthost.config import (
-    CAP_DROP, E, FORGEJO_SSH_PORT, FORGEJO_URL, HEARTBEAT_STACK, IMAGE, IMAGES_DIR, LABEL, MAX_AGENTS, MAX_CPUS,
-    MAX_MEMORY_MB, MULTICA_SERVER_URL, NETWORK, PIDS_LIMIT, PREFIX, TOTAL_CPUS, TOTAL_MEMORY_MB,
+    CAP_DROP, E, HEARTBEAT_STACK, IMAGE, IMAGES_DIR, LABEL, MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, NETWORK, PIDS_LIMIT,
+    PREFIX, TOTAL_CPUS, TOTAL_MEMORY_MB,
 )
-from agenthost.gateway import wuji_env
 from agenthost.state import Spec, log, state
 
 
@@ -30,21 +31,6 @@ def my_stack() -> str | None:
     me = socket.gethostname()
     return next((c.labels.get("com.docker.compose.project") for c in dk.containers.list()
                  if c.id.startswith(me) or c.name == me), None)
-
-
-def container_env(n: str) -> dict:
-    """Everything an agent's container gets. AgentHost's own variables come last and win."""
-    a = state[n]
-    spec, fj, mc = a["spec"], a.get("forgejo"), a.get("multica")
-    env = {**spec["env"], **a["secrets"], "AGENTHOST_NAME": n}
-    # Credentials only go with the address the operator set: without MULTICA_SERVER_URL the
-    # multica CLI would log in to its built-in default server.
-    if mc and MULTICA_SERVER_URL:  # the agent's own runtime account's token; AgentHost's MULTICA_TOKEN never enters
-        env |= {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": mc["token"]}
-    if fj and FORGEJO_URL:
-        env |= {"FORGEJO_URL": FORGEJO_URL, "FORGEJO_SSH_PORT": FORGEJO_SSH_PORT, "FORGEJO_USER": fj["user"],
-                "FORGEJO_TOKEN": fj["token"], "GIT_EMAIL": fj["email"]}
-    return env | wuji_env(n, a)
 
 
 # --- Docker ------------------------------------------------------------------
@@ -104,9 +90,9 @@ def stale_network(c) -> bool:
     return bool(nid) and nid != dk.networks.get(NETWORK).id
 
 
-def run(n: str, start: bool = True):
-    """Start agent `n`, or with `start` False (it is stopped here) only make sure it has a container. The
-    only place containers are created.
+def run(n: str, env: dict, start: bool = True):
+    """Start agent `n`, with `env` its container's environment (container_env), or with `start` False (it is
+    stopped here) only make sure it has a container. The only place containers are created.
 
     The container is recreated only when its config (env, limits) or the image changed, or its network
     was made again, so anything an agent installed on the root filesystem survives stop/start and
@@ -119,10 +105,9 @@ def run(n: str, start: bool = True):
     if old and not start:
         return
     spec = state[n]["spec"]
-    env = container_env(n)
     img = build()
     mem = f"{spec['memory_mb']}m"
-    # The only mounts: its home, and the copy of its dreams repository, read-only (see dreams_step).
+    # The only mounts: its home, and the copy of its dreams repository, read-only (see dreams_copy).
     volumes = {vname(n): {"bind": "/home/node", "mode": "rw"}, dvname(n): {"bind": "/dreams", "mode": "ro"}}
     config = hashlib.sha256(json.dumps([env, img.id, mem, spec["cpus"], PIDS_LIMIT, NETWORK, CAP_DROP, volumes],
                                        sort_keys=True).encode()).hexdigest()[:16]
@@ -178,6 +163,24 @@ def volume_job(n: str, job: str, volume: str, mount: str, script: str, env: dict
                              f"{c.logs(tail=20).decode(errors='replace').strip()}")
     finally:
         c.remove(force=True)
+
+
+# Runs in the one-shot container, as root with no capabilities, no network and only the dreams
+# volume (at $DREAMS): unpack $TARBALL there, then remove whatever the tar doesn't have, so the
+# volume ends up holding exactly the repository's files. Existing files are only ever overwritten
+# or removed, never emptied first, so an agent reading /dreams meanwhile sees no gap.
+DREAMS_SYNC_SCRIPT = ('set -eu; cd "$DREAMS"; tar -x --no-same-owner -f "$TARBALL"; '
+                      'tar -t -f "$TARBALL" | sed "s#/*\\$##" | sort -u > "$TARBALL.keep"; '
+                      'find . -mindepth 1 | sed "s#^\\./##" | sort > "$TARBALL.have"; '
+                      'comm -23 "$TARBALL.have" "$TARBALL.keep" | while IFS= read -r p; do rm -rf -- "$p"; done; '
+                      'rm -f "$TARBALL.keep" "$TARBALL.have"')
+
+
+def dreams_copy(n: str, tarball: bytes):
+    """Make the dreams volume hold exactly the files in `tarball` (DREAMS_SYNC_SCRIPT), in a one-shot
+    container (volume_job)."""
+    volume_job(n, "dreams", dvname(n), "/dreams", DREAMS_SYNC_SCRIPT,
+               {"DREAMS": "/dreams", "TARBALL": "/tmp/dreams.tar"}, io.BytesIO(tarball), len(tarball))
 
 
 def usage(c) -> dict | None:
