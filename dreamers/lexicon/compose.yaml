@@ -1,50 +1,16 @@
-# Lexicon: I list the project names and jargon used in the window, with a one-line definition for each,
-# taken only from where the word was used. Rules find the words and count them. A model, through wuji,
-# writes each definition. `model: true`: the Rookery gives my `dreamer` service a wuji token of its own
-# (dreamer:lexicon), WUJI_URL, and the agents' network.
-# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
-# Every list, pattern and word I use is in config.yaml and stoplist.yaml, and my prompt is prompt.md.
-# README.md says what each number below does.
+# Lexicon: the project's names and jargon, with a definition from where they were used. See README.md.
 x-dreamer:
   title: Lexicon
-  about: Project names and jargon used in the window, with definitions taken from where they were used (a model writes them)
-  # Up to LEXICON_MAX_TERMS / LEXICON_BATCH calls to the model, each waiting up to LEXICON_TIMEOUT seconds,
-  # LEXICON_TRIES times. This is the room for the worst case.
-  timeout: 30m
+  about: Project names and jargon, with definitions (rules find, a model defines)
+  timeout: 10m
   model: true
 services:
   dreamer:
-    build: .
-    command: ["python", "-I", "/app/lexicon.py"]
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/lexicon/lexicon.py"]
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
-      # The model that writes the definitions. A cheap one that wuji serves with a gateway-held key (not a
-      # Claude model: those need the Claude login, which only agent containers hold). A model wuji doesn't
-      # serve fails me.
-      LEXICON_MODEL: "gpt-oss:20b"
-      # Seconds I wait for one answer from wuji.
-      LEXICON_TIMEOUT: "90"
-      # How many times I try a busy wuji (a refusal is never tried again), and the seconds between tries.
-      LEXICON_TRIES: "2"
-      LEXICON_WAIT: "5"
-      # How many terms I ask the model about in one call.
-      LEXICON_BATCH: "10"
-      # A term needs at least this many uses, in at least this many different issues or PRs, to be listed.
-      LEXICON_MIN_COUNT: "3"
-      LEXICON_MIN_SOURCES: "2"
-      # The shortest and longest a term may be, in characters.
-      LEXICON_TERM_MIN: "3"
-      LEXICON_TERM_MAX: "40"
-      # The most terms I look up. Past it I keep the most used, and the story says how many I left out.
-      LEXICON_MAX_TERMS: "40"
-      # How many snippets I show the model for each term, and the most characters of each.
-      LEXICON_CONTEXTS: "4"
-      LEXICON_SNIPPET_MAX: "300"
-      # The most characters of one text (a comment, a description) I read. The rest is cut before I look.
-      LEXICON_UNIT_MAX: "8000"
-      # The most characters I copy into a `quote:`, and the most I accept in a definition.
-      LEXICON_QUOTE_MAX: "200"
-      LEXICON_DEFINITION_MAX: "240"
-      # The most aliases I keep for a term, and the most characters of each.
-      LEXICON_ALIASES_MAX: "5"
-      LEXICON_ALIAS_CHARS: "40"
+      LEXICON_MODEL: "gpt-oss:20b"  # a model wuji serves with a gateway-held key (not a Claude one)
+      LEXICON_MIN_COUNT: "3"        # times a term must be used
+      LEXICON_MIN_PLACES: "2"       # in at least this many issues or PRs
+      LEXICON_MAX_TERMS: "40"       # the most terms I ask the model about

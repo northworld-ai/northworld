@@ -143,16 +143,10 @@ destroy:
     docker volume ls -q --filter label=agenthost.managed=true | xargs -r docker volume rm
     docker compose down -v --remove-orphans
 
-# Copy the Dreamer kit's shared files into each Dreamer that uses them (--check: only compare)
-dreamers-sync *args:
-    python3 dreamer-kit/sync.py {{args}}
-
-# Run the Dreamers' tests: the kit's and each Dreamer's (needs python3 and PyYAML; no Docker)
+# Run the Dreamers' tests against their one fixture (python3 only; no Docker)
 dreamers-test:
     #!/bin/sh
     set -eu
-    python3 -m unittest discover -s dreamer-kit
     for d in dreamers/*/; do
-        ls "$d"test_*.py >/dev/null 2>&1 && python3 -m unittest discover -s "$d"
+        if ls "$d"test_*.py >/dev/null 2>&1; then PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$d"; fi
     done
-    true

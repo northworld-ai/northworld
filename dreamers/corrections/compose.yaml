@@ -1,46 +1,14 @@
-# Corrections: I find the places where a person corrected, pushed back on or redirected the agent, and write
-# down what they said. Rules find the comments by people. A model, through wuji, labels each one. I write
-# observations, never rules. `model: true`: the Rookery gives my `dreamer` service a wuji token of its own
-# (dreamer:corrections), WUJI_URL, and the agents' network.
-# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
-# Every list, pattern and word I use is in config.yaml, and my prompt is prompt.md. README.md says what each
-# number below does.
+# Corrections: where a person corrected me, as an observation, never a rule. See README.md.
 x-dreamer:
   title: Corrections
-  about: Where people corrected the agent, as observations and never rules (a model labels them)
-  # Up to CORRECTIONS_MAX_CANDIDATES / CORRECTIONS_BATCH calls to the model, each waiting up to
-  # CORRECTIONS_TIMEOUT seconds, CORRECTIONS_TRIES times. This is the room for the worst case.
-  timeout: 30m
+  about: Where a person corrected the agent, as observations only (rules find, a model labels)
+  timeout: 10m
   model: true
 services:
   dreamer:
-    build: .
-    command: ["python", "-I", "/app/corrections.py"]
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/corrections/corrections.py"]
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
-      # The model that labels each comment. A cheap one that wuji serves with a gateway-held key (not a
-      # Claude model: those need the Claude login, which only agent containers hold). A model wuji doesn't
-      # serve fails me.
-      CORRECTIONS_MODEL: "gpt-oss:20b"
-      # Seconds I wait for one answer from wuji.
-      CORRECTIONS_TIMEOUT: "90"
-      # How many times I try a busy wuji (a refusal is never tried again), and the seconds between tries.
-      CORRECTIONS_TRIES: "2"
-      CORRECTIONS_WAIT: "5"
-      # How many comments I show the model in one call.
-      CORRECTIONS_BATCH: "10"
-      # The most comments from people I read. Past it I keep the newest, and the story says how many I left out.
-      CORRECTIONS_MAX_CANDIDATES: "60"
-      # The most items I write. Past it I keep the most serious (then the most sure), and the story says so.
-      CORRECTIONS_MAX_ITEMS: "100"
-      # The most characters of a comment I show the model.
-      CORRECTIONS_COMMENT_MAX: "1200"
-      # How many earlier comments I show with a comment, so the model can tell what it answered.
-      CORRECTIONS_CONTEXT_COMMENTS: "3"
-      # The most characters of each earlier comment (or PR text, or diff) I show with it.
-      CORRECTIONS_CONTEXT_MAX: "400"
-      # The most characters I copy into a `quote:`.
-      CORRECTIONS_QUOTE_MAX: "240"
-      # The most characters of a claim, and of the `about:` line, I accept from the model.
-      CORRECTIONS_CLAIM_MAX: "300"
-      CORRECTIONS_ABOUT_MAX: "300"
+      CORRECTIONS_MODEL: "gpt-oss:20b"     # a model wuji serves with a gateway-held key (not a Claude one)
+      CORRECTIONS_MAX_CANDIDATES: "60"     # the most comments I show the model

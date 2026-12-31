@@ -1,29 +1,13 @@
-# Ledger: I add up how much work went into each issue: model calls, tokens, cost, time and tool calls.
-# No model, no network.
-# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
-# Every rule, price and wording is in config.yaml. The numbers I turn are below, and README.md says what
-# each one does.
+# Ledger: what each issue cost, in calls, tokens, dollars, minutes and PRs. See README.md.
 x-dreamer:
   title: Ledger
-  about: How much work went into each issue and PR (rules only)
+  about: Calls, tokens, cost, active minutes and PRs per issue (rules only)
   timeout: 10m
   model: false
 services:
   dreamer:
-    build: .
-    command: ["python", "-I", "/app/ledger.py"]
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/ledger/ledger.py"]
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
-      # The trace tag that names the issue a call was for. Calls are grouped by it.
-      LEDGER_GROUP_TAG: multica.issue
-      # Seconds. A gap between two calls shorter than this counts as active time; a longer one doesn't.
-      LEDGER_IDLE_GAP: "300"
-      # The most groups I write as items (and rows in the table). Past it I keep the most expensive.
-      LEDGER_MAX_ITEMS: "200"
-      # The most PRs I list in the story.
-      LEDGER_MAX_PR_LINES: "50"
-      # The most traces an item names as evidence (the group's first calls).
-      LEDGER_EVIDENCE_TRACES: "5"
-      # How many decimals a cost and a number of minutes are written with.
-      LEDGER_COST_DECIMALS: "4"
-      LEDGER_MINUTES_DECIMALS: "1"
+      LEDGER_IDLE_GAP: "300"  # seconds between two calls past which I stop the clock

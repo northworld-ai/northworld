@@ -1,51 +1,15 @@
-# Doubt: I write down each point where I was unsure and went ahead anyway: what I wasn't sure about, what
-# I decided, which other options I saw, how sure I was, and whether I checked afterwards.
-# My rules find the candidates (a sentence with a hedge in it) and decide whether I checked. A model fills
-# in what a rule can't: the question, the decision, the options, and how sure I was.
-# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
-# Every pattern, phrase and word is in config.yaml, and the prompt is prompt.md. The numbers are below, and
-# README.md says what each one does.
+# Doubt: where I was unsure and went ahead anyway. Rules find, a model fills in. See README.md.
 x-dreamer:
   title: Doubt
-  about: "Where I was unsure and went ahead: the question, what I decided, how sure I was, and whether I checked (rules find them, a model fills in the details)"
-  timeout: 20m
+  about: Where the agent was unsure and went ahead, and whether it checked (rules, and a model)
+  timeout: 10m
   model: true
 services:
   dreamer:
-    build: .
-    command: ["python", "-I", "/app/doubt.py"]
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/doubt/doubt.py"]
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
-      # The model that fills in the details. A cheap model wuji serves with a gateway-held key (not a Claude
-      # model: those need the Claude login, which only agent containers hold). A model wuji doesn't serve
-      # fails the Dreamer.
-      DOUBT_MODEL: "gpt-oss:20b"
-      # Whether I read my thinking blocks as well as what I said out loud. They are the most honest place to
-      # find doubt, and there are many more of them: the candidate cap below is what keeps the cost down.
-      DOUBT_INCLUDE_THINKING: "false"
-      # How many tool calls after a doubt I look through for a check on the same subject.
-      DOUBT_VERIFY_CALLS: "5"
-      # The most candidates I ask the model about, one call each. Past it I keep the first ones, in the
-      # order I wrote them, and the story says how many I left out. This is also the most items I write.
-      DOUBT_MAX_CANDIDATES: "40"
-      # The most characters of a sentence I copy into a `quote:`.
-      DOUBT_QUOTE_MAX: "240"
-      # The most characters of what I said around a hedge that the model is shown.
-      DOUBT_CONTEXT_MAX: "1500"
-      # The most characters of each of my next tool calls that the model is shown.
-      DOUBT_CALL_MAX: "200"
-      # The most characters of a tool result I keep while I pair calls with results. I never read results.
-      DOUBT_RESULT_MAX: "200"
-      # The longest question, decision or option I accept from the model, in characters.
-      DOUBT_FIELD_MAX: "300"
-      # The longest claim I accept from the model, in characters.
-      DOUBT_CLAIM_MAX: "240"
-      # The most options I accept from the model for one doubt.
-      DOUBT_MAX_ALTERNATIVES: "6"
-      # The shortest subject (a file, a path, a name) I try to find in my next tool calls, in characters.
-      DOUBT_SUBJECT_MIN: "4"
-      # How long one model call may take, in seconds.
-      DOUBT_MODEL_TIMEOUT: "60"
-      # How many times I try the model when wuji is busy, and how many seconds I wait between tries.
-      DOUBT_MODEL_TRIES: "3"
-      DOUBT_MODEL_WAIT: "5"
+      DOUBT_MODEL: "gpt-oss:20b"    # a model wuji serves with a gateway-held key (not a Claude one)
+      DOUBT_VERIFY_CALLS: "5"       # how many of my next tool calls may count as checking a doubt
+      DOUBT_MAX_CANDIDATES: "40"    # the most hedged sentences I show the model

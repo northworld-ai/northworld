@@ -1,42 +1,14 @@
-# Weather: I name the agent's working state for each stretch of the window (calm, grinding, stuck...).
-# I count things with rules, then ask a model to pick one label from the set in config.yaml. `model: true`:
-# the Rookery gives my `dreamer` service a wuji token of its own (dreamer:weather), WUJI_URL and WUJI_TOKEN.
-# They come from the Rookery, never from this file.
-# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
-# Every label, pattern and word is in config.yaml and prompt.md. The numbers I turn are below, and README.md
-# says what each one does.
+# Weather: my working state, stretch by stretch. Rules count, a model picks the label. See README.md.
 x-dreamer:
   title: Weather
-  about: The agent's working state in each stretch of the window (labels picked by a model, from counts made by rules)
+  about: The agent's working state per stretch (rules count, a model labels)
   timeout: 10m
   model: true
 services:
   dreamer:
-    build: .
-    command: ["python", "-I", "/app/weather.py"]
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/weather/weather.py"]
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
-      # The model I ask. A cheap one wuji serves with a gateway-held key (not a Claude model: those need the
-      # Claude login, which only agent containers hold). A model wuji doesn't serve fails me.
-      WEATHER_MODEL: "gpt-oss:20b"
-      # How I cut the window into stretches: "calls" (every WEATHER_SEGMENT_CALLS model calls) or "issue"
-      # (a new stretch when the issue changes, and also every WEATHER_SEGMENT_CALLS model calls).
-      WEATHER_SEGMENT_BY: "issue"
-      # The most model calls in one stretch.
-      WEATHER_SEGMENT_CALLS: "20"
-      # A stretch with fewer model calls than this gets no label: too short to say anything.
-      WEATHER_MIN_CALLS: "3"
-      # The most stretches I label. Past it I keep the newest, and the story says how many I left out.
-      WEATHER_MAX_SEGMENTS: "100"
-      # How many stretches I put in one question to the model.
-      WEATHER_BATCH_SIZE: "20"
-      # The most characters of a tool result I read (the rest is cut before I look).
-      WEATHER_RESULT_MAX: "4000"
-      # The most characters of the model's note on a stretch that I keep.
-      WEATHER_NOTE_MAX: "200"
-      # How many decimals I keep in a number like the error rate.
-      WEATHER_DECIMALS: "2"
-      # The model's patience: seconds for one answer, how many tries in all, seconds between tries.
-      WEATHER_TIMEOUT: "300"
-      WEATHER_TRIES: "2"
-      WEATHER_WAIT: "5"
+      WEATHER_MODEL: "gpt-oss:20b"  # a model wuji serves with a gateway-held key (not a Claude one)
+      WEATHER_MIN_CALLS: "3"        # a stretch shorter than this gets no label

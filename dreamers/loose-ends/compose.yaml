@@ -1,45 +1,15 @@
-# Loose Ends: I list what I left open or promised: open PRs, issues still in progress, mentions and reviews
-# I never answered, TODOs in commit messages (all rules), and promises in my own words (a model reads those).
-# `model: true` is for the whole Dreamer. My rules never use the network. If you switch the promises off
-# (LOOSE_ENDS_SOFT_PROMISES), I never call the model either.
-# The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
-# Every rule, pattern and word is in config.yaml, and the prompt is prompt.md. The numbers are below, and
-# README.md says what each one does.
+# Loose Ends: what I left open or promised. Rules for the hard ones, a model for promises. See README.md.
 x-dreamer:
   title: Loose Ends
-  about: "What I left open or promised: open PRs, unanswered mentions and reviews, unfinished issues, and promises (rules, plus a model for the promises)"
+  about: Open PRs and issues, unanswered reviews, TODOs, and promises (rules, and a model)
   timeout: 10m
   model: true
 services:
   dreamer:
-    build: .
-    command: ["python", "-I", "/app/loose_ends.py"]
+    image: northworld/dreamers:local
+    command: ["python", "-I", "/dreamers/loose-ends/loose_ends.py"]
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
-      # The model that reads my own words for promises. A cheap model wuji serves with a gateway-held key
-      # (not a Claude model: those need the Claude login, which only agent containers hold). A model wuji
-      # doesn't serve fails the model part.
-      LOOSE_ENDS_MODEL: "gpt-oss:20b"
-      # Whether I look for soft promises at all. "false" means rules only, and no call to the model.
-      LOOSE_ENDS_SOFT_PROMISES: "true"
-      # What happens when the model part fails (wuji down, or an answer I can't read). "false": I still write
-      # what the rules found, and the story and the front matter say the promises failed. "true": the whole
-      # dream fails.
-      LOOSE_ENDS_FAIL_ON_MODEL: "false"
-      # The most characters of a snapshot text I copy into a `quote:`.
-      LOOSE_ENDS_QUOTE_MAX: "200"
-      # The most items I write. Past it I keep the most serious, and the story says how many I left out.
-      LOOSE_ENDS_MAX_ITEMS: "200"
-      # The most promises I accept from the model. Past it I drop the rest, and the story says so.
-      LOOSE_ENDS_MAX_PROMISES: "50"
-      # The most of my own words the model is shown, in KB. Past it I keep the newest pieces.
-      LOOSE_ENDS_INPUT_KB: "48"
-      # The most characters of one piece of my words the model is shown.
-      LOOSE_ENDS_PIECE_MAX: "1500"
-      # The most characters of a claim the model writes. A longer one is dropped.
-      LOOSE_ENDS_CLAIM_MAX: "240"
-      # How long one model call may take, in seconds.
-      LOOSE_ENDS_MODEL_TIMEOUT: "180"
-      # How many times I try the model when wuji is busy, and how many seconds I wait between tries.
-      LOOSE_ENDS_MODEL_TRIES: "3"
-      LOOSE_ENDS_MODEL_WAIT: "5"
+      LOOSE_ENDS_MODEL: "gpt-oss:20b"     # a model wuji serves with a gateway-held key (not a Claude one)
+      LOOSE_ENDS_SOFT_PROMISES: "true"    # "false": rules only, and no model call
+      LOOSE_ENDS_MIN_CONFIDENCE: "0.5"    # promises the model is less sure of are dropped
