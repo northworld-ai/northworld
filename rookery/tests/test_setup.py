@@ -151,7 +151,8 @@ def test_stopped_agent_waits_to_finish_its_multica_agent(world):
     c, mu, d = world["client"], world["multica"], world["docker"]
     assert c.post("/agents", json={"name": "nw32", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
     c.post("/agents/nw32/stop", headers=H)
-    ah.state.pop("nw32")  # the step-3 thread stops at its next look, as if AgentHost restarted
+    with ah.lock:  # as the app removes an agent: a step-3 save under way finishes first, and none follows
+        ah.state.pop("nw32")  # the step-3 thread stops at its next look, as if AgentHost restarted
     ah.workers["nw32"].join(5)
     ah.state["nw32"] = on_disk("nw32")
     ah.boot_agents()
