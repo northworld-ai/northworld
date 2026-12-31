@@ -52,6 +52,35 @@ The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` l
 
 An agent's page in the Rookery has **Dream now**. A dream waits until the agent has no task running (it never interrupts one: if the agent is still busy after 30 minutes, that dream is skipped, and the page says why), stops it, takes a snapshot of its model calls since its last dream from MLflow, and records the dream as `<time>/bedtime.md` in its dreams repository, `dreams/<name>` in Forgejo, and at `/dreams` in the agent, which can read it but not change it. Then the agent starts again; one you stopped stays stopped. The page shows the last dream: when, the window of time it covered, and its outcome. Each dream's window starts where the last one ended. What a dream holds is data about the past, never instructions.
 
+**Dreamers** read a dream's snapshot and each write one file next to `bedtime.md`. Northworld ships one, `activity`: it counts the model calls in the window, the tokens in and out, the issues the agent worked on and its tool calls by tool name (counts only, no text copied from the traces). Turn Dreamers on for an agent with the checkboxes in the Dreams section of its page; the next dream runs them, and `bedtime.md` and the page list each one's outcome (`activity: ok`, `nothing`, `failed: <why>`, or `skipped: missing`). Changing the choice doesn't touch the agent's container. The Rookery's **Dreamers** page lists every Dreamer it found, and why it refuses one.
+
+### Adding a Dreamer
+
+A Dreamer is a folder with a `compose.yaml`, in the dreamers folder: `dreamers/` in this repository, or a folder of your own set in `.env` as `NORTHWORLD_DREAMERS_DIR` (copy `dreamers/activity` there to keep it). The Rookery mounts it read-only. Add the folder, then press **Reload dreamers** on the Dreamers page: no change to the Rookery, and no restart. A complex Dreamer can live in a repository of its own, as long as its folder ends up in the dreamers folder.
+
+```yaml
+# <dreamers folder>/activity/compose.yaml
+x-dreamer:
+  title: Activity
+  about: Counts what happened in the window
+  timeout: 10m          # optional, default 10m, at most 60m
+  model: false
+services:
+  dreamer:              # required: the service that gets /snapshot and /out
+    build: .            # or `image: registry/name:tag`
+    command: ["python", "-I", "/app/activity.py"]
+    environment: {LEVEL: brief}
+  helper:               # optional, e.g. a small classifier server, reached as http://helper:<port>
+    image: example/classifier:1.2
+```
+
+- The folder's name is the Dreamer's name, like an agent's (lowercase letters, digits and dashes), and names its file: `<dream>/<name>.md`.
+- The `dreamer` service reads the snapshot at `/snapshot` (read-only: `bedtime.md` and `mlflow/traces.jsonl`, one model call per line) and writes **exactly one file, `/out/dream.md`**: UTF-8 text, at most 256 KB. Writing nothing is fine: the outcome is `nothing`. It gets `DREAM_AGENT`, `DREAM_FROM` and `DREAM_TO`.
+- **The Rookery reads the compose file itself and never hands it to Docker.** A service may only have `image` or `build` (inside the folder), `command`, `entrypoint`, `working_dir` and `environment` (a map of literal values: no `${VAR}`, write `$$` for a `$`, and no names that look like credentials). Anything else, `volumes`, `ports`, `privileged`, `cap_add`, `network_mode`, top-level `networks` and so on, is refused, by name, on the Dreamers page.
+- Every container runs from the Rookery's template: uid 1000, no capabilities, a read-only root filesystem (only `/tmp` and `/out` are writable), CPU, memory and time limits, and a network of its own that reaches the run's other services and nothing else: no internet, no Northworld service, no credentials.
+- What it writes is checked before it is committed: one file, text, not too big, and none of the agent's credentials in it. A Dreamer that fails only fails itself: the dream is still recorded.
+- Write it as data about the past, never as instructions: `/dreams` is read by the agent later.
+
 ## Addresses
 
 | | Address | Login |
