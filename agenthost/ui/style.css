@@ -335,3 +335,79 @@ label.check { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10p
               font-stretch: 100%; letter-spacing: 0; text-transform: none; }
 label.check input { display: inline-block; width: auto; margin: 0; }
 label.check input[type=number], label.check input[type=time] { width: 7em; padding: 2px 8px; }
+
+/* How dreaming works (/ui/dreaming): the walkthrough, in the deck's look. Diagrams are HTML and inline SVG,
+   styled here (the CSP allows no inline style). */
+.help .lede { max-width: 80ch; color: var(--nw-fg-2); font-size: 15px; }
+.help .big { max-width: 60ch; margin-bottom: 16px; color: var(--nw-fg); font: 300 22px/1.35 var(--nw-font-sans); }
+.help .big em, .help .big code { font-style: normal; color: var(--nw-accent); }
+.help .big code { padding: 0; border: 0; background: none; font-size: 21px; }
+.help p, .help li { max-width: 85ch; }
+.help td { font: 13px/1.55 var(--nw-font-sans); }
+.help td code, .help th code { font-size: 12px; }
+.help li b, .help p b { color: var(--nw-fg); font-weight: 600; }
+.help .muted { color: var(--nw-fg-3); font-size: 13px; }
+.err-text { color: var(--nw-down); }
+.toc { columns: 2 260px; column-gap: 32px; margin-bottom: 8px; }
+.toc li { break-inside: avoid; margin-bottom: 8px; }
+.toc a { color: var(--nw-fg); }
+.scroll { overflow-x: auto; margin-bottom: 18px; }
+.scroll > table { margin-bottom: 0; }
+
+/* Lists of points: a teal dash, as on the deck. */
+ul.dash { list-style: none; margin: 0 0 14px; padding: 0; }
+ul.dash li { padding-left: 20px; margin-bottom: 9px; counter-increment: none; }
+ul.dash li::before { content: ""; top: .72em; width: 9px; height: 0; border: 0; border-top: 1px solid var(--nw-accent); }
+
+/* Cards side by side, wrapping on narrow screens. */
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px 28px; align-items: start; margin-bottom: 18px; }
+.cols.three { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.cols > * { min-width: 0; margin: 0; }
+.cols > p { color: var(--nw-fg-3); }
+.cols > .card, .card.wide { max-width: none; }
+.card .k { color: var(--nw-fg); font: var(--nw-label-weight) var(--nw-label-size) var(--nw-font-sans); font-stretch: var(--nw-label-stretch);
+           letter-spacing: var(--nw-label-tracking); text-transform: uppercase; }
+.card.lit { border-color: var(--nw-accent-line); background: linear-gradient(var(--nw-accent-wash), var(--nw-accent-wash)), var(--nw-surface); }
+.card.lit .k { color: var(--nw-accent); }
+.help pre.code, .help pre.term { margin: 0; padding: 14px 16px; overflow-x: auto; white-space: pre; word-break: normal; line-height: 1.7; }
+.help pre.code { color: var(--nw-fg-2); }
+.term .p { color: var(--nw-fg-4); }
+.term .bad { color: var(--nw-down); }
+
+/* A flow of boxes joined by arrows; a column on a narrow screen. */
+.flow { display: flex; gap: 10px 28px; margin: 6px 0 10px; }
+.flow .box { position: relative; flex: 1 1 0; min-width: 0; padding: 12px 14px; border: 1px solid var(--nw-line-strong); background: var(--nw-surface); }
+.flow .box.lit { border-color: var(--nw-accent-line); }
+.flow .box + .box::before { content: "→"; position: absolute; left: -22px; top: 50%; transform: translateY(-50%); color: var(--nw-accent); font: 14px var(--nw-font-mono); }
+.flow .k { display: block; margin-bottom: 4px; color: var(--nw-fg-3); font: 500 10.5px var(--nw-font-mono); letter-spacing: .16em; text-transform: uppercase; }
+.flow .lit .k { color: var(--nw-accent); }
+.flow b { display: block; color: var(--nw-fg); font-weight: 400; font-size: 15px; overflow-wrap: anywhere; }
+.help .note { color: var(--nw-fg-3); font: 12.5px var(--nw-font-mono); }
+@media (max-width: 900px) {
+  .flow { flex-direction: column; gap: 22px; }
+  .flow .box + .box::before { content: "↓"; left: 16px; top: -21px; transform: none; }
+}
+
+/* One dream as swimlanes. */
+.lanes { min-width: 980px; }
+.lanes th, .lanes td { padding: 8px 6px; vertical-align: middle; }
+.lanes td:first-child { white-space: normal; }
+.lanes .box { padding: 6px 9px; border: 1px solid var(--nw-accent-line); background: var(--nw-surface-raised); }
+.lanes .box b { display: block; color: var(--nw-fg); font-weight: 400; }
+.lanes .box small { margin: 0; font-size: 12px; }
+.lanes .box.asleep { border: 1px dashed var(--nw-line-strong); background: transparent; }
+.lanes .box.asleep b { color: var(--nw-fg-3); }
+
+/* The window, as an inline SVG time line. */
+.dg { display: block; width: 100%; max-width: 560px; height: auto; margin: 4px 0 14px; }
+.dg .axis { stroke: var(--nw-line-strong); }
+.dg .win { fill: var(--nw-accent-wash-strong); stroke: var(--nw-accent-line); }
+.dg .tick { stroke: var(--nw-fg-3); }
+.dg .tick.bad { stroke: var(--nw-down); stroke-dasharray: 3 3; }
+.dg text { fill: var(--nw-fg-2); font: 12px var(--nw-font-sans); }
+.dg .mid { text-anchor: middle; }
+.dg text.lit { fill: var(--nw-accent); }
+.dg text.bad { fill: var(--nw-down); }
+.dg text.faint { fill: var(--nw-fg-3); font-size: 11px; }
+.s-nothing { color: var(--nw-fg-3); }  /* a Dreamer's outcome: it had nothing to say this time */
+.help pre.term { margin-bottom: 12px; }
