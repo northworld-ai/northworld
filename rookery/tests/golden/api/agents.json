@@ -1,0 +1,153 @@
+[
+ {
+  "cpus": 0.5,
+  "deleting": false,
+  "dream": {
+   "last": {
+    "by": "dream now",
+    "detail": "recorded 2026-12-31T041200Z/bedtime.md, activity.md, summary.md in dreams/golden1: mlflow: 2 model calls, 1.5 KB; multica: 0 issues it took part in (0 assigned, 0 commented on, the rest named by its calls), 0 comments, 339 bytes; 1 could not be read (see the index); forgejo: 0 PRs, 0 commits, 0 reviews, 137 bytes; home: 5 lines, 378 bytes; dreamers: activity: ok, summary: ok",
+    "dreamers": {
+     "activity": "ok",
+     "summary": "ok"
+    },
+    "finished": "2026-12-31T04:12:00Z",
+    "from": "2026-12-30T04:12:00Z",
+    "id": "2026-12-31T041200Z",
+    "started": "2026-12-31T04:12:00Z",
+    "state": "ok",
+    "step": null,
+    "to": "2026-12-31T04:12:00Z",
+    "traces": 2
+   },
+   "next_from": "2026-12-31T04:12:00Z",
+   "on": true,
+   "running": false,
+   "schedule": null
+  },
+  "dreamers": [
+   {
+    "name": "activity",
+    "on": true,
+    "state": "ok",
+    "title": "Activity"
+   },
+   {
+    "model": true,
+    "name": "summary",
+    "on": true,
+    "state": "ok",
+    "title": "Summary"
+   }
+  ],
+  "env": {
+   "FOO": "bar"
+  },
+  "forgejo_user": "ahtest-golden1",
+  "harness": "claude",
+  "last_error": null,
+  "memory_mb": 256,
+  "model": "claude-sonnet-5-5",
+  "multica_account": "runtime-golden1@noreply.multica.example",
+  "multica_agent": "Golden1",
+  "name": "golden1",
+  "secrets": [
+   "MY_SECRET"
+  ],
+  "setup": {
+   "complete": true,
+   "failed": false,
+   "steps": [
+    {
+     "detail": "container ahtest-golden1, Forgejo user ahtest-golden1, SSH key SHA256:8hDSc1db1Sa9VWn4B/J5lR53eK4UkoMTyoXCyThscho, wuji token, Multica token",
+     "state": "done",
+     "step": "rookery"
+    },
+    {
+     "detail": "ahtest-golden1 is in northworld/agents",
+     "state": "done",
+     "step": "forgejo_team"
+    },
+    {
+     "detail": "Golden1 in Multica (created: claude, claude-sonnet-5-5)",
+     "state": "done",
+     "step": "multica_agent"
+    },
+    {
+     "detail": "dreams/golden1, copied to /dreams (1 file)",
+     "state": "done",
+     "step": "dreams"
+    }
+   ]
+  },
+  "status": "exited",
+  "stopped": true,
+  "usage": null,
+  "wuji": true
+ },
+ {
+  "cpus": 0.5,
+  "deleting": false,
+  "dream": {
+   "last": null,
+   "next_from": null,
+   "on": true,
+   "running": false,
+   "schedule": null
+  },
+  "dreamers": [
+   {
+    "name": "activity",
+    "on": false,
+    "state": "ok",
+    "title": "Activity"
+   },
+   {
+    "model": true,
+    "name": "summary",
+    "on": false,
+    "state": "ok",
+    "title": "Summary"
+   }
+  ],
+  "env": {},
+  "forgejo_user": "ahtest-golden2",
+  "harness": "opencode",
+  "last_error": null,
+  "memory_mb": 256,
+  "model": "wuji/glm-5.3",
+  "multica_account": "runtime-golden2@noreply.multica.example",
+  "multica_agent": "Golden2",
+  "name": "golden2",
+  "secrets": [],
+  "setup": {
+   "complete": true,
+   "failed": false,
+   "steps": [
+    {
+     "detail": "container ahtest-golden2, Forgejo user ahtest-golden2, SSH key SHA256:eItcMg6bvOjqr1fHA898Pz+sIBGSGtFFVXAUukdFv9w, wuji token, Multica token",
+     "state": "done",
+     "step": "rookery"
+    },
+    {
+     "detail": "ahtest-golden2 is in northworld/agents",
+     "state": "done",
+     "step": "forgejo_team"
+    },
+    {
+     "detail": "Golden2 in Multica (created: opencode, wuji/glm-5.3)",
+     "state": "done",
+     "step": "multica_agent"
+    },
+    {
+     "detail": "dreams/golden2, copied to /dreams (1 file)",
+     "state": "done",
+     "step": "dreams"
+    }
+   ]
+  },
+  "status": "running",
+  "stopped": false,
+  "usage": null,
+  "wuji": true
+ }
+]

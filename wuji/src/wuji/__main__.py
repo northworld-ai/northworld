@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""wuji entrypoint.
+
+  wuji serve      sync MLflow's endpoints with the providers' model catalogs, then serve
+                  the proxy and keep syncing (default)
+  wuji reconcile  sync once and exit (--dry-run to only print the plan)
+
+Environment:
+  WUJI_CONFIG       path to the config file (default: ./wuji.toml)
+  WUJI_MLFLOW_URL   MLflow base URL (overrides [mlflow].url); one of them is required
+  WUJI_HOST         bind address (default 0.0.0.0, i.e. inside the container)
+  WUJI_PORT         bind port (default 8080)
+  WUJI_LOG_LEVEL    default INFO
+  OLLAMA_API_KEY    Ollama Cloud key, written into the `ollama-cloud` connection
+  WUJI_ADMIN_TOKEN  secret the rookery uses to issue and revoke agent tokens (required to serve)
+  WUJI_TOKEN_FILE   where issued tokens are kept, hashed (default ./tokens.json)
+  WUJI_SYNC_INTERVAL  seconds between catalog syncs while serving (overrides
+                    [mlflow].sync_interval; 0 = only at startup and on unknown models)
+  CLAUDE_CODE_OAUTH_TOKEN  optional: lets wuji list Anthropic's models (catalog_key_env)
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import logging
+import os
+import sys
+
+import httpx
+import uvicorn
+
+from . import config as config_mod
+from .mlflow_api import MlflowApi, MlflowError
+from .proxy import create_app
+from .reconcile import ReconcileError, reconcile
+from .sync import Syncer
+from .tagging import ExperimentLookup, Tagger
+from .tokens import TokenStore
+
+log = logging.getLogger("wuji")
+
+# Model calls can stream for many minutes; only connecting is bounded tightly.
+UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=120.0, pool=30.0)
+API_TIMEOUT = httpx.Timeout(60.0)
+
+
+async def _reconcile_with_retry(cfg, attempts: int = 10, dry_run: bool = False, client=None):
+    """Reconcile with retry, then say which MLflow it talked to: wuji matches one
+    version's REST shape (mlflow_api.py), so the log answers "which was that".
+    `client` (tests) is used instead of a fresh one to the same address."""
+    own = client is None
+    c = client or httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT)
+    try:
+        api = MlflowApi(c)
+        delay = 1.0
+        for i in range(1, attempts + 1):
+            try:
+                plan = await reconcile(api, cfg, dry_run=dry_run)
+            except ReconcileError:
+                raise
+            except (httpx.HTTPError, OSError, MlflowError) as e:
+                # A create that timed out may still have succeeded, so the next attempt
+                # can hit "already exists"; re-listing on retry resolves that.
+                retryable = not isinstance(e, MlflowError) or e.status >= 500 or (
+                    "RESOURCE_ALREADY_EXISTS" in str(e)
+                )
+                if i == attempts or not retryable:
+                    raise
+                log.warning("MLflow call failed (%s), retrying in %.0fs", e, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 30)
+            else:
+                try:
+                    r = await c.get("/version")
+                    data = r.json() if r.status_code == 200 else {}
+                    version = data.get("version", "unknown") if isinstance(data, dict) else "unknown"
+                except (httpx.HTTPError, ValueError):
+                    version = "unknown"
+                log.info("MLflow at %s: version %s", cfg.mlflow_url, version)
+                return plan
+    finally:
+        if own:
+            await c.aclose()
+
+
+MIN_ADMIN_TOKEN_LEN = 32
+
+
+def _admin_token() -> str:
+    token = os.environ.get("WUJI_ADMIN_TOKEN", "").strip()
+    if len(token) < MIN_ADMIN_TOKEN_LEN:
+        raise config_mod.ConfigError(
+            f"WUJI_ADMIN_TOKEN must be set to a random secret of at least {MIN_ADMIN_TOKEN_LEN} "
+            "characters (e.g. `openssl rand -hex 32`)"
+        )
+    return token
+
+
+def _token_store() -> TokenStore:
+    path = os.environ.get("WUJI_TOKEN_FILE", "tokens.json")
+    try:
+        store = TokenStore(path)
+    except (OSError, ValueError, TypeError) as e:
+        raise config_mod.ConfigError(f"cannot read token file {path}: {e}") from e
+    log.info("%d agent token(s) loaded from %s", len(store), path)
+    return store
+
+
+def _serve(cfg, plan, tokens: TokenStore, admin_token: str) -> None:
+    host = os.environ.get("WUJI_HOST", "0.0.0.0")
+    port = int(os.environ.get("WUJI_PORT", "8080"))
+
+    upstream = httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=UPSTREAM_TIMEOUT)
+    api_client = httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT)
+    api = MlflowApi(api_client)
+    tagger = Tagger(api, ExperimentLookup(api))
+    syncer = Syncer(api, cfg, plan)
+    app = create_app(
+        upstream,
+        tagger,
+        mlflow_health=api.health,
+        tokens=tokens,
+        admin_token=admin_token,
+        syncer=syncer,
+    )
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        periodic = asyncio.create_task(syncer.run_forever())
+        yield
+        periodic.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await periodic
+        await tagger.drain()
+        await upstream.aclose()
+        await api_client.aclose()
+
+    app.router.lifespan_context = lifespan
+    uvicorn.run(app, host=host, port=port, log_level="warning", proxy_headers=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="wuji")
+    parser.add_argument("command", nargs="?", default="serve", choices=["serve", "reconcile"])
+    parser.add_argument("--dry-run", action="store_true", help="reconcile: print the plan only")
+    parser.add_argument("--config", default=os.environ.get("WUJI_CONFIG", "wuji.toml"))
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=os.environ.get("WUJI_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    try:
+        cfg = config_mod.load(args.config)
+        if args.command == "serve":
+            # Checked before touching MLflow, so a bad setup fails fast.
+            admin_token = _admin_token()
+            tokens = _token_store()
+        plan = asyncio.run(_reconcile_with_retry(cfg, dry_run=args.dry_run))
+    except (config_mod.ConfigError, ReconcileError) as e:
+        log.error("%s", e)
+        return 2
+    except Exception as e:  # noqa: BLE001
+        log.error("could not configure MLflow at %s: %s", getattr(cfg, "mlflow_url", "?"), e)
+        return 1
+
+    if args.command == "reconcile":
+        prefix = "would " if args.dry_run else ""
+        for a in plan.actions:
+            print(f"{prefix}{a}")
+        for w in plan.warnings:
+            print(f"warning: {w}")
+        if not plan.actions:
+            print("MLflow already up to date")
+        print(f"{len(plan.index)} models{' would be' if args.dry_run else ''} served:")
+        for e in plan.index.entries:
+            via = f" -> endpoint {e.endpoint}" if e.endpoint != e.name else ""
+            what = f"alias for {e.model}" if e.alias else e.connection
+            print(f"  {e.name}{via} ({what})")
+        return 0
+
+    for w in plan.warnings:
+        log.warning("%s", w)
+    log.info("serving %d models", len(plan.index))
+    _serve(cfg, plan, tokens, admin_token)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

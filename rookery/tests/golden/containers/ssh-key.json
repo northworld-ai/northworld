@@ -1,0 +1,53 @@
+[
+ {
+  "args": [
+   "ahtest-golden1-home"
+  ],
+  "call": "volumes.create",
+  "kwargs": {
+   "labels": {
+    "ahtest.managed": "true"
+   }
+  }
+ },
+ {
+  "args": [
+   "sha256:agent-image"
+  ],
+  "call": "containers.run",
+  "kwargs": {
+   "cap_drop": [
+    "NET_RAW",
+    "MKNOD",
+    "AUDIT_WRITE"
+   ],
+   "entrypoint": [
+    "sh",
+    "-c",
+    "set -eu; mkdir -p \"$HOME/.ssh\"; chmod 700 \"$HOME/.ssh\"; k=\"$HOME/.ssh/id_ed25519\"; [ -f \"$k\" ] || ssh-keygen -q -t ed25519 -N \"\" -C \"$KEY_COMMENT\" -f \"$k\"; [ -f \"$k.pub\" ] || ssh-keygen -y -P \"\" -f \"$k\" > \"$k.pub\"; ssh-keygen -y -P \"\" -f \"$k\""
+   ],
+   "environment": {
+    "HOME": "/home/node",
+    "KEY_COMMENT": "ahtest-golden1"
+   },
+   "labels": {
+    "ahtest.job": "ssh-key",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   },
+   "mem_limit": "256m",
+   "network_disabled": true,
+   "pids_limit": 64,
+   "remove": true,
+   "stderr": false,
+   "stdout": true,
+   "user": "1000:1000",
+   "volumes": {
+    "ahtest-golden1-home": {
+     "bind": "/home/node",
+     "mode": "rw"
+    }
+   }
+  }
+ }
+]

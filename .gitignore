@@ -1,6 +1,10 @@
 .env
+.env.before-recover-*
+northworld-backup-*.tar.gz
 northworld-multica-theme.zip
+.venv
 __pycache__/
 *.pyc
-northworld-backup-*.tar.gz
-.env.before-recover-*
+*.egg-info/
+.pytest_cache/
+dist/

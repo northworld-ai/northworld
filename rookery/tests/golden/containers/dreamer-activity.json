@@ -1,0 +1,272 @@
+[
+ {
+  "args": [],
+  "call": "containers.list",
+  "kwargs": {
+   "all": true,
+   "filters": {
+    "label": [
+     "ahtest.job=dreamer",
+     "ahtest.name=golden1",
+     "ahtest.dreamer=activity"
+    ]
+   }
+  }
+ },
+ {
+  "args": [],
+  "call": "networks.list",
+  "kwargs": {
+   "filters": {
+    "label": [
+     "ahtest.job=dreamer",
+     "ahtest.name=golden1",
+     "ahtest.dreamer=activity"
+    ]
+   }
+  }
+ },
+ {
+  "args": [],
+  "call": "volumes.list",
+  "kwargs": {
+   "filters": {
+    "label": [
+     "ahtest.job=dreamer",
+     "ahtest.name=golden1",
+     "ahtest.dreamer=activity"
+    ]
+   }
+  }
+ },
+ {
+  "args": [
+   "ahtest-golden1_dreamer_activity"
+  ],
+  "call": "networks.create",
+  "kwargs": {
+   "driver": "bridge",
+   "internal": true,
+   "labels": {
+    "ahtest.dreamer": "activity",
+    "ahtest.job": "dreamer",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   }
+  }
+ },
+ {
+  "args": [
+   "ahtest-golden1_dreamer_activity_out"
+  ],
+  "call": "volumes.create",
+  "kwargs": {
+   "labels": {
+    "ahtest.dreamer": "activity",
+    "ahtest.job": "dreamer",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   }
+  }
+ },
+ {
+  "args": [
+   "sha256:agent-image"
+  ],
+  "call": "containers.create",
+  "kwargs": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "entrypoint": [
+    "sh",
+    "-c",
+    "set -eu; chmod 0777 \"$OUT\""
+   ],
+   "environment": {
+    "OUT": "/out"
+   },
+   "labels": {
+    "ahtest.job": "dreamer-out",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   },
+   "mem_limit": "256m",
+   "network_disabled": true,
+   "pids_limit": 64,
+   "user": "0:0",
+   "volumes": {
+    "ahtest-golden1_dreamer_activity_out": {
+     "bind": "/out",
+     "mode": "rw"
+    }
+   }
+  }
+ },
+ {
+  "args": [],
+  "call": "container(dreamer-out).start",
+  "kwargs": {}
+ },
+ {
+  "args": [],
+  "call": "container(dreamer-out).wait",
+  "kwargs": {
+   "timeout": 300
+  }
+ },
+ {
+  "args": [],
+  "call": "container(dreamer-out).remove",
+  "kwargs": {
+   "force": true
+  }
+ },
+ {
+  "args": [],
+  "call": "api.create_endpoint_config",
+  "kwargs": {
+   "aliases": [
+    "dreamer"
+   ]
+  }
+ },
+ {
+  "args": [
+   "sha256:activity-dreamer"
+  ],
+  "call": "containers.create",
+  "kwargs": {
+   "cap_drop": [
+    "ALL"
+   ],
+   "command": [
+    "python",
+    "/app/x.py"
+   ],
+   "entrypoint": null,
+   "environment": {
+    "DREAM_AGENT": "golden1",
+    "DREAM_FROM": "2026-12-30T04:12:00Z",
+    "DREAM_TO": "2026-12-31T04:12:00Z",
+    "LEVEL": "brief"
+   },
+   "hostname": "dreamer",
+   "labels": {
+    "ahtest.dreamer": "activity",
+    "ahtest.job": "dreamer",
+    "ahtest.managed": "true",
+    "ahtest.name": "golden1"
+   },
+   "mem_limit": "1024m",
+   "memswap_limit": "1024m",
+   "name": "ahtest-golden1_dreamer_activity_dreamer",
+   "nano_cpus": 1000000000,
+   "network": "ahtest-golden1_dreamer_activity",
+   "networking_config": {
+    "ahtest-golden1_dreamer_activity": {
+     "Aliases": [
+      "dreamer"
+     ]
+    }
+   },
+   "pids_limit": 256,
+   "privileged": false,
+   "read_only": true,
+   "restart_policy": {
+    "Name": "no"
+   },
+   "security_opt": [
+    "no-new-privileges"
+   ],
+   "tmpfs": {
+    "/tmp": "size=64m,mode=1777"
+   },
+   "user": "1000:1000",
+   "volumes": {
+    "ahtest-golden1-snapshot": {
+     "bind": "/snapshot",
+     "mode": "ro"
+    },
+    "ahtest-golden1_dreamer_activity_out": {
+     "bind": "/out",
+     "mode": "rw"
+    }
+   },
+   "working_dir": null
+  }
+ },
+ {
+  "args": [],
+  "call": "container(ahtest-golden1_dreamer_activity_dreamer).start",
+  "kwargs": {}
+ },
+ {
+  "args": [],
+  "call": "container(ahtest-golden1_dreamer_activity_dreamer).wait",
+  "kwargs": {
+   "timeout": 600
+  }
+ },
+ {
+  "args": [],
+  "call": "container(ahtest-golden1_dreamer_activity_dreamer).logs",
+  "kwargs": {
+   "tail": 20
+  }
+ },
+ {
+  "args": [
+   "/out"
+  ],
+  "call": "container(ahtest-golden1_dreamer_activity_dreamer).get_archive",
+  "kwargs": {}
+ },
+ {
+  "args": [],
+  "call": "container(ahtest-golden1_dreamer_activity_dreamer).remove",
+  "kwargs": {
+   "force": true
+  }
+ },
+ {
+  "args": [],
+  "call": "containers.list",
+  "kwargs": {
+   "all": true,
+   "filters": {
+    "label": [
+     "ahtest.job=dreamer",
+     "ahtest.name=golden1",
+     "ahtest.dreamer=activity"
+    ]
+   }
+  }
+ },
+ {
+  "args": [],
+  "call": "networks.list",
+  "kwargs": {
+   "filters": {
+    "label": [
+     "ahtest.job=dreamer",
+     "ahtest.name=golden1",
+     "ahtest.dreamer=activity"
+    ]
+   }
+  }
+ },
+ {
+  "args": [],
+  "call": "volumes.list",
+  "kwargs": {
+   "filters": {
+    "label": [
+     "ahtest.job=dreamer",
+     "ahtest.name=golden1",
+     "ahtest.dreamer=activity"
+    ]
+   }
+  }
+ }
+]
