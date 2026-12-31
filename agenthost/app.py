@@ -149,6 +149,10 @@ CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
 # in this file, by name (see wuji_env and run()).
 PROVIDERS_FILE = E.get("AGENTHOST_PROVIDERS_FILE", "")
 ENABLED_HARNESSES = E.get("AGENTHOST_HARNESSES")  # None: unset
+# Which providers have their secret set, by name (Northworld sets it; no values, only names), and the
+# table's entries for them: the heartbeat shows which credentials are switched on and who holds each.
+PROVIDERS_ON = E.get("AGENTHOST_PROVIDERS_ON")  # None: unset
+PROVIDERS = harness_table.load_providers(PROVIDERS_FILE)
 
 
 def _ready(name: str):
@@ -1093,7 +1097,8 @@ def limits_source() -> str:
 # --- Heartbeat ----------------------------------------------------------------
 # `GET /heartbeat` answers without the token (the middleware below serves it): the Northworld
 # home page shows it. It reports states only — which compose services are up, which agents
-# exist and whether they run, and the capacity in use — never env, secrets, error texts or logs.
+# exist and whether they run, the capacity in use, and (with Northworld's provider table) which model
+# credentials are switched on and who holds each — never env, secrets, error texts or logs.
 def hb_status(n: str) -> str:
     try:
         c = container(n)
@@ -1136,6 +1141,9 @@ def heartbeat() -> Response:
                          "memory_mb": sum(a["spec"]["memory_mb"] for a in state.values()),
                          "max_memory_mb": TOTAL_MEMORY_MB},
             "services": hb_services()}
+    if PROVIDERS_ON is not None and PROVIDERS:  # names and who holds them; never a value
+        on = [n.strip() for n in PROVIDERS_ON.split(",")]
+        body["providers"] = [{**p, "on": p["name"] in on} for p in PROVIDERS]
     return Response(json.dumps(body), media_type="application/json", headers={"Cache-Control": "no-store"})
 
 

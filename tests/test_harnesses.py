@@ -86,3 +86,14 @@ def test_an_unusable_table_fails_loudly(tmp_path, text, why):
     with pytest.raises(hz.TableError) as e:
         hz.load(write(tmp_path, text))
     assert why in str(e.value)
+
+
+def test_providers_for_the_heartbeat(tmp_path):
+    assert hz.load_providers("") == [] and hz.load_providers(str(tmp_path / "nope.toml")) == []
+    assert hz.load_providers(write(tmp_path, TABLE)) == [
+        {"name": "ollama-key", "title": "Ollama Cloud key", "held_by": "gateway"},
+        {"name": "claude-login", "title": "Claude Code login", "held_by": "agent"}]
+    with pytest.raises(hz.TableError, match="held_by"):
+        hz.load_providers(write(tmp_path, TABLE.replace('held_by = "agent"', 'held_by = "everyone"')))
+    with pytest.raises(hz.TableError):
+        hz.load_providers(write(tmp_path, "schema = 1\n"))

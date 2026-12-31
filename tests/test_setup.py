@@ -424,6 +424,25 @@ def test_add_agent_does_every_step(world):
     assert hb["agents"] == [{"name": "nw1", "status": "running", "error": False}]
 
 
+def test_heartbeat_shows_which_credentials_are_on_by_name_only(world, monkeypatch):
+    c = world["client"]
+    assert "providers" not in c.get("/heartbeat").json(), "no table, nothing to show"
+    table = [{"name": "claude-login", "title": "Claude Code login", "held_by": "agent"},
+             {"name": "ollama-key", "title": "Ollama Cloud key", "held_by": "gateway"}]
+    monkeypatch.setattr(ah, "PROVIDERS", table)
+    monkeypatch.setattr(ah, "PROVIDERS_ON", None)
+    assert "providers" not in c.get("/heartbeat").json(), "unset: unknown, so not shown"
+    monkeypatch.setattr(ah, "PROVIDERS_ON", "ollama-key")
+    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-heartbeat-secret")
+    r = c.get("/heartbeat")  # no token: the home page reads it
+    assert r.json()["providers"] == [{**table[0], "on": False}, {**table[1], "on": True}]
+    assert "sk-ant-oat01-heartbeat-secret" not in r.text
+    monkeypatch.setattr(ah, "PROVIDERS_ON", " claude-login, ollama-key")
+    assert [p["on"] for p in c.get("/heartbeat").json()["providers"]] == [True, True]
+    monkeypatch.setattr(ah, "PROVIDERS_ON", "")
+    assert [p["on"] for p in c.get("/heartbeat").json()["providers"]] == [False, False]
+
+
 def test_repair_redoes_what_went_missing(world):
     c, mu, fj = world["client"], world["multica"], world["forgejo"]
     mu.runtimes.append(("agenthost-nw2", "claude"))

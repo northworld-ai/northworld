@@ -48,6 +48,26 @@ def load(path: str = "") -> dict:
     return parse(table, path)
 
 
+def load_providers(path: str = "") -> list:
+    """The table's providers as [{"name", "title", "held_by"}], in its order, for the heartbeat's
+    view of which credentials are switched on. Public text only: never a secret's value. Empty when
+    there is no table (nothing to show)."""
+    p = Path(path) if path else None
+    if p is None or not p.is_file():
+        return []
+    try:
+        table = tomllib.loads(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise TableError(f"{path}: {e}")
+    parse(table, path)  # the same checks as the harness list
+    out = []
+    for name, pr in (table.get("provider") or {}).items():
+        if pr.get("held_by") not in ("gateway", "agent") or not isinstance(pr.get("title"), str):
+            raise TableError(f"{path}: provider.{name}: held_by is gateway or agent, and title is text")
+        out.append({"name": name, "title": pr["title"], "held_by": pr["held_by"]})
+    return out
+
+
 def parse(table: dict, where: str = "the provider table") -> dict:
     hs, ps = table.get("harness"), table.get("provider") or {}
     if table.get("schema") != 1:
