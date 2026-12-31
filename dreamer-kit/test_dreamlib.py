@@ -123,6 +123,14 @@ class Items(unittest.TestCase):
         self.assertEqual(items[1]["waiting_on"], ["a", "yes", "1, 2"])
         self.assertTrue(story.startswith("## What I saw"))
 
+    def test_an_extra_map_is_a_flow_map(self):
+        dr = self.dream()
+        dr.add(d.Item("A map", "demo/x", d.by_rule("r"), "low", [], [],
+                      extra={"segment": {"from": "2026-12-30T01:00:00Z", "to": "a: b", "issue": None}, "features": {"rate": 0.25, "n": 3}}))
+        _, items, _ = d.parse_dream(dr.render("## S\n\nx"))
+        self.assertEqual(items[0]["segment"], {"from": "2026-12-30T01:00:00Z", "to": "a: b", "issue": None})
+        self.assertEqual(items[0]["features"], {"rate": 0.25, "n": 3})
+
     def test_a_dream_with_no_items_is_still_readable(self):
         front, items, story = d.parse_dream(self.dream().render("## Quiet\n\nNothing."))
         self.assertEqual((front["items"], items), (0, []))
