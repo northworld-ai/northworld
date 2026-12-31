@@ -494,6 +494,11 @@ services:
       # agent. Only the Rookery can write it, with the token of the user that owns
       # this organisation (FORGEJO_DREAMS_TOKEN, from forgejo-init).
       FORGEJO_DREAMS_ORG: dreams
+      # A dream's snapshot (Dream now on an agent's page) is the agent's own
+      # model calls, which the Rookery reads from MLflow's traces here, on the
+      # models network. MLflow has no login: only wuji, your door and the
+      # Rookery are on that network, never an agent.
+      MLFLOW_URL: http://mlflow:5000
       MULTICA_WORKSPACE: northworld
       WUJI_URL: http://wuji:8080
       # Whose containers the heartbeat reports on the home page: this compose project.
@@ -523,8 +528,9 @@ services:
       - {type: volume, source: secrets, target: /run/northworld/multica-token, read_only: true, volume: {subpath: multica-token}}
     # `rookery` is shared with the front door (its page, and Forgejo's and
     # Multica's APIs by their names) and agents-init; `multica` is for the
-    # runtime accounts and board agents it creates, straight at the API.
-    networks: [control, rookery, multica]
+    # runtime accounts and board agents it creates, straight at the API;
+    # `models` is for reading MLflow's traces, for dreams.
+    networks: [control, rookery, multica, models]
 
   agents-init:
     image: python:3.12-slim

@@ -48,6 +48,10 @@ Adding an entry to `NORTHWORLD_AGENTS` (`name=harness:model`, comma-separated) a
 
 The agent uses exactly the URL you wrote. Inside Docker, `multica.` and `git.` lead to the same services as in your browser, and the SSH URL Forgejo shows works for agents too (with their own keys).
 
+## Dreams
+
+An agent's page in the Rookery has **Dream now**. A dream waits until the agent has no task running (it never interrupts one: if the agent is still busy after 30 minutes, that dream is skipped, and the page says why), stops it, takes a snapshot of its model calls since its last dream from MLflow, and records the dream as `<time>/bedtime.md` in its dreams repository, `dreams/<name>` in Forgejo, and at `/dreams` in the agent, which can read it but not change it. Then the agent starts again; one you stopped stays stopped. The page shows the last dream: when, the window of time it covered, and its outcome. Each dream's window starts where the last one ended. What a dream holds is data about the past, never instructions.
+
 ## Addresses
 
 | | Address | Login |
