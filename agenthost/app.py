@@ -64,6 +64,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from agenthost import harnesses as harness_table
+
 # --- Configuration (.env) ----------------------------------------------------
 E = os.environ
 TOKEN = E["AGENTHOST_TOKEN"]
@@ -137,18 +139,29 @@ WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
 # There is no API key: MLflow cannot hold this login, so each Claude Code container sends it itself.
 CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
 # The harnesses an agent can be registered with in Multica. Each is a CLI in the agent image whose
-# runtime the container's daemon registers, under `provider`. `model` is what an agent gets when none
-# is given (AGENTHOST_<HARNESS>_MODEL overrides it): the provider's own model name, which wuji serves.
-# `ready` says whether this AgentHost can run it. To offer another harness, add it here and to the image.
+# runtime the container's daemon registers, under `provider`. They come from Northworld's provider
+# table (AGENTHOST_PROVIDERS_FILE, see harnesses.py), or are the built-in claude and opencode when
+# that is unset. `model` is what an agent gets when none is given (AGENTHOST_<HARNESS>_MODEL
+# overrides it): the provider's own model name, which wuji serves.
+# `ready` says whether this AgentHost can run it. AGENTHOST_HARNESSES, when set (Northworld sets it,
+# from which model credentials exist), lists the ready ones; when unset, Claude Code is ready with a
+# Claude login and every other harness is. A new harness also needs its CLI in the image and its wiring
+# in this file, by name (see wuji_env and run()).
+PROVIDERS_FILE = E.get("AGENTHOST_PROVIDERS_FILE", "")
+ENABLED_HARNESSES = E.get("AGENTHOST_HARNESSES")  # None: unset
+
+
+def _ready(name: str):
+    def ready() -> bool:
+        if ENABLED_HARNESSES is not None:
+            return name in [h.strip() for h in ENABLED_HARNESSES.split(",")]
+        return bool(CLAUDE_CODE_OAUTH_TOKEN) if name == "claude" else True
+    return ready
+
+
 HARNESSES = {
-    "claude": {"title": "Claude Code", "provider": "claude",
-               "model": E.get("AGENTHOST_CLAUDE_MODEL", "claude-sonnet-5-5"),
-               "ready": lambda: bool(CLAUDE_CODE_OAUTH_TOKEN),
-               "needs": "a Claude login: CLAUDE_CODE_OAUTH_TOKEN in AgentHost's .env"},
-    "opencode": {"title": "OpenCode", "provider": "opencode",
-                 "model": E.get("AGENTHOST_OPENCODE_MODEL", "wuji/glm-5.3"),
-                 "ready": lambda: True, "needs": ""},
-}
+    name: {**h, "model": E.get(f"AGENTHOST_{name.upper().replace('-', '_')}_MODEL", h["model"]), "ready": _ready(name)}
+    for name, h in harness_table.load(PROVIDERS_FILE).items()}
 MODEL_NAME = r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$"
 # Set by AgentHost for Claude Code, so an agent's own env/secrets may not set them.
 WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
@@ -237,7 +250,8 @@ def load():
 
 
 def default_harness() -> str:
-    return "claude" if HARNESSES["claude"]["ready"]() else "opencode"
+    """The first harness that is ready (the table's order), else the first."""
+    return next((h for h, v in HARNESSES.items() if v["ready"]()), next(iter(HARNESSES)))
 
 
 def resolve_harness(spec: Spec) -> tuple[str, str]:

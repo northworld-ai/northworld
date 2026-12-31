@@ -21,7 +21,11 @@ To audit it, read `agenthost/app.py` (the service), `agenthost/web.py` (the brow
 | `claude` | Claude Code | `claude-sonnet-5-5` (`AGENTHOST_CLAUDE_MODEL`) | `CLAUDE_CODE_OAUTH_TOKEN` |
 | `opencode` | OpenCode | `wuji/glm-5.3` (`AGENTHOST_OPENCODE_MODEL`) | |
 
-Left out, `harness` is `claude` when there is a Claude login, else `opencode`, and `model` is that harness's default. Both are fixed when the agent is added; change the model later on the agent in Multica. More harnesses are an entry in `HARNESSES` (`agenthost/app.py`) plus their CLI in the image.
+That is the built-in list. Set `AGENTHOST_PROVIDERS_FILE` to a [Northworld provider table](https://github.com/northworld-ai/northworld/blob/main/docs/providers.md) and the list comes from its `[harness.NAME]` sections instead (`title`, `multica_provider`, `model`), in the order its providers enable them, with the same `AGENTHOST_<HARNESS>_MODEL` overrides; its `[provider.NAME]` sections give the text that says what a harness needs. A file that is set but missing logs a warning and the built-in list is used; a file that exists but isn't a usable table stops AgentHost at start.
+
+Whether a harness can be used is `ready`. With `AGENTHOST_HARNESSES` set (Northworld sets it, to the harnesses whose model credential exists), exactly the harnesses in that comma-separated list are ready, so the Rookery needn't hold a credential that only the gateway holds. Unset, Claude Code is ready when there is a Claude login and every other harness is.
+
+Left out, `harness` is the first ready one in the list (`claude` when there is a Claude login, else `opencode`), and `model` is that harness's default. Both are fixed when the agent is added; change the model later on the agent in Multica. The list only says which harnesses exist. What each one needs inside an agent (its CLI in the image, and its files and environment) is code here and in the image, by harness name, so a new harness is written there once; a new provider for an existing harness is a table entry.
 
 Each step's state is `done`, `working`, `waiting` (for an earlier step) or `failed`, with a line saying why. The agent is **set up** (`setup.complete`) when every configured step is done; a step that isn't configured is left out. A failed step shows on the agent page with ⚠, and on the Northworld home page's heartbeat.
 
