@@ -9,5 +9,7 @@
 !theme/fonts/ibm-plex-mono-400.woff2
 !theme/fonts/ibm-plex-mono-500.woff2
 !theme/fonts/ibm-plex-mono-600.woff2
+!providers/table.py
+!providers/rules.py
 **/__pycache__
 **/*.pyc

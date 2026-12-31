@@ -460,6 +460,11 @@ services:
       # agent can reach answers /tokens. The gateway, on 8080, has no /tokens at all.
       WUJI_ADMIN_HOST: wuji-admin
       WUJI_ADMIN_PORT: "8081"
+    # Its configuration (the connections it manages in MLflow) is the repository's,
+    # beside the provider table: providers/providers.py check holds them to each other.
+    configs:
+      - source: wuji.toml
+        target: /app/wuji.toml
     volumes:
       - wuji-data:/data
       - {type: volume, source: secrets, target: /run/northworld/wuji, read_only: true, volume: {subpath: wuji}}
@@ -610,6 +615,8 @@ configs:
     file: ./bootstrap/setup.sh
   providers.toml:
     file: ./providers/providers.toml
+  wuji.toml:
+    file: ./wuji/wuji.toml
   forgejo-init.sh:
     file: ./bootstrap/forgejo-init.sh
   multica-init.py:

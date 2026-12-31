@@ -21,6 +21,7 @@ from agenthost.dreams import now, utc
 from agenthost.dreams.snapshot import size_text
 from agenthost.fleet import dk, svname, volume_job
 from agenthost.gateway import dreamer_token, dreamer_token_name, dreamer_tokens_sync, wuji_configured
+from agenthost.shared import rules
 from agenthost.state import (
     credentials, dreamer_registry, dreamer_token_trouble, dreamer_tokens, dreamers_read, lock, log, redact, state,
 )
@@ -46,7 +47,7 @@ COMPOSE_KEYS = ("x-dreamer", "services")
 X_DREAMER_KEYS = ("title", "about", "timeout", "model")
 SERVICE_KEYS = ("image", "build", "command", "entrypoint", "working_dir", "environment")
 BUILD_KEYS = ("context", "dockerfile")
-DREAMER_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")  # like an agent's (Spec.name)
+DREAMER_NAME = rules.AGENT_NAME  # like an agent's (Spec.name)
 DREAMER_RESERVED = ("bedtime",)  # <dream>/bedtime.md is the dream's own record
 SERVICE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
 IMAGE_REF = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,199}(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$")

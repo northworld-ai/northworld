@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Configuration: everything AgentHost reads from its environment (.env), and the values derived from it."""
 import os
-import re
 import urllib.parse
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agenthost import harnesses as harness_table
+from agenthost.shared import rules
 
 
 # --- Configuration (.env) ----------------------------------------------------
@@ -159,7 +159,7 @@ def _ready(name: str):
 HARNESSES = {
     name: {**h, "model": E.get(f"AGENTHOST_{name.upper().replace('-', '_')}_MODEL", h["model"]), "ready": _ready(name)}
     for name, h in harness_table.load(PROVIDERS_FILE).items()}
-MODEL_NAME = r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$"
+MODEL_NAME = rules.MODEL_NAME.pattern
 # Set by AgentHost for Claude Code, so an agent's own env/secrets may not set them.
 WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
                      "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
@@ -169,13 +169,16 @@ LABEL = f"{PREFIX}.managed"
 # Docker's default capabilities minus a few no agent needs. Not ALL: agents
 # have sudo inside their container and must be able to apt-install.
 CAP_DROP = ["NET_RAW", "MKNOD", "AUDIT_WRITE"]
-ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
-# The second group is set by AgentHost itself (see run()).
-ENV_DENY = re.compile(r"^(LD_|DOCKER_|AGENTHOST_|PATH$|HOME$|USER$"
-                      r"|MULTICA_TOKEN$|MULTICA_SERVER_URL$|FORGEJO_|GIT_EMAIL$|WUJI_)")
+# The names an agent's env and secrets may use, and those they may not (the Rookery sets some itself:
+# see run()). Northworld's name rules, providers/rules.py.
+ENV_NAME = rules.ENV_NAME
+ENV_DENY = rules.ENV_DENY
 # `env` is shown on the agent page and returned by the API, so names that look like credentials
 # must go in `secrets` instead.
-SECRET_NAME = re.compile(r"(_KEY|_TOKEN|_SECRET)$|PASSWORD")
+SECRET_NAME = rules.LOOKS_SECRET
+# An agent's name, and the names it may not take: a Northworld service's on the agents' network.
+AGENT_NAME = rules.AGENT_NAME.pattern
+RESERVED_AGENT_NAMES = rules.RESERVED_AGENT_NAMES
 def dream_tz(name: str) -> tuple[ZoneInfo, str | None]:
     """The time zone named, or UTC with why when it isn't one."""
     try:

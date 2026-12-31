@@ -5,10 +5,11 @@
   python3 -I providers/render.py write   rewrite the generated files
   python3 -I providers/render.py check   exit 1, naming each file that differs from the table
 
-Generated from providers/providers.toml (`held_by`, `risk`, `leak`, `revoke`):
+Generated from providers/providers.toml (`held_by`, `risk`, `leak`, `revoke`, `hint`):
   docs/credentials.md      the comparison, as a whole file
   docs/security.md         the block between the `providers:model-credentials` markers
   home/credentials.html    the home page's credentials page, as a whole file
+  .env.example             its Models section: each provider's secret, with a word on it
 
 Each is checked in, so a reader needs no tooling, and test.sh runs `check`: a table
 edited without running `write` fails there.
@@ -17,10 +18,11 @@ import html
 import importlib.util
 import re
 import sys
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-_spec = importlib.util.spec_from_file_location("providers", ROOT / "providers" / "providers.py")
+_spec = importlib.util.spec_from_file_location("table", ROOT / "providers" / "table.py")
 P = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(P)
 
@@ -36,6 +38,7 @@ KINDS = {
         "per_agent": "Yes, in the sense that matters: an agent calls with its own wuji token, which is revoked when the agent is deleted. The key itself never leaves the gateway",
         "recorded": "Every call made with it: only wuji and MLflow have the key, and they record each call, tagged by agent",
         "where": "wuji's share of the secrets volume, then MLflow",
+        "env": "Stored in MLflow; it never enters an agent.",
     },
     "agent": {
         "held": "the Rookery, which gives it to every agent container it creates",
@@ -43,6 +46,7 @@ KINDS = {
         "per_agent": "No. One token is shared by every agent: revoking it stops them all",
         "recorded": "Calls an agent makes through wuji. Nothing stops an agent using the credential to call the provider directly, and those calls are not recorded",
         "where": "the Rookery's share of the secrets volume, then every agent container's environment",
+        "env": "Every agent gets it; its calls still go through wuji and MLflow and are recorded.",
     },
 }
 BOTH_READ = "Anyone who can run `docker` on this machine can read every secret."
@@ -197,6 +201,20 @@ def credentials_html(t) -> str:
 """
 
 
+ENV_HEAD = "# --- Models (at least one) ------------------------------------------------------"
+ENV_NOTE = "# Generated from providers/providers.toml by providers/render.py: edit the table."
+
+
+def env_models(t) -> str:
+    """.env.example's Models section: each provider's secret, empty, after its hint and where it is held."""
+    out = [ENV_HEAD, ENV_NOTE]
+    for _, p in _provs(t):
+        out += textwrap.wrap(f"{p['hint']} {KINDS[p['held_by']]['env']}", 86, initial_indent="# ",
+                             subsequent_indent="# ", break_on_hyphens=False, break_long_words=False)
+        out.append(f"{p['secret']}=")
+    return "\n".join(out) + "\n"
+
+
 def generated(t) -> dict:
     sec = (ROOT / "docs" / "security.md").read_text()
     pat = re.compile(r"<!-- providers:model-credentials:begin[^>]*-->.*?" + re.escape(END), re.S)
@@ -207,7 +225,13 @@ def generated(t) -> dict:
     if not bullets.search(sec):
         raise SystemExit("providers: docs/security.md has no 'against' block to fill")
     sec = bullets.sub(lambda m: m.group(1) + against_bullets(t) + "\n" + m.group(2), sec, count=1)
-    return {"docs/security.md": sec, "docs/credentials.md": credentials_md(t), "home/credentials.html": credentials_html(t)}
+    env = (ROOT / ".env.example").read_text()
+    models = re.compile(r"^" + re.escape(ENV_HEAD) + r"\n.*?(?=\n)\n(?=\n)", re.S | re.M)
+    if not models.search(env):
+        raise SystemExit("providers: .env.example has no Models section to fill")
+    env = models.sub(lambda _: env_models(t), env, count=1)
+    return {"docs/security.md": sec, "docs/credentials.md": credentials_md(t), "home/credentials.html": credentials_html(t),
+            ".env.example": env}
 
 
 def main(argv: list) -> int:
@@ -224,7 +248,7 @@ def main(argv: list) -> int:
     for f in stale:
         print(f"providers: {f} is out of date with providers/providers.toml; run: python3 -I providers/render.py write", file=sys.stderr)
     if not stale:
-        print("ok: the credential docs and page match the provider table")
+        print("ok: the credential docs and page, and .env.example's Models section, match the provider table")
     return 1 if stale else 0
 
 

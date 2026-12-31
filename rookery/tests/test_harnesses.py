@@ -81,3 +81,12 @@ def test_providers_for_the_heartbeat(tmp_path):
         hz.load_providers(write(tmp_path, TABLE.replace('held_by = "agent"', 'held_by = "everyone"')))
     with pytest.raises(hz.TableError):
         hz.load_providers(write(tmp_path, "schema = 1\n"))
+
+
+def test_the_rookery_reads_leniently(tmp_path):
+    """Northworld's loader in its lenient mode: keys the Rookery doesn't use, and text the shell's reader
+    wouldn't take, are fine here; providers.py check is where the table is held to its full rules."""
+    text = TABLE.replace('title = "OpenCode"', 'title = """OpenCode"""\nextra = 4')
+    assert text != TABLE
+    assert hz.load(write(tmp_path, text))["opencode"]["title"] == "OpenCode"
+    assert [p["name"] for p in hz.load_providers(write(tmp_path, text))] == list(REAL["provider"])

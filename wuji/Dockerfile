@@ -10,7 +10,9 @@ COPY LICENSE ./
 COPY wuji/src ./src
 RUN pip install --no-cache-dir .
 
-COPY wuji/wuji.toml ./
+# Its configuration, wuji.toml, is not in the image: compose.yaml mounts the repository's
+# wuji/wuji.toml at /app/wuji.toml (WUJI_CONFIG's default), next to the provider table, so
+# the two change together and providers.py check holds them to each other.
 
 # Issued agent tokens (hashed) live here; mount a volume so they survive rebuilds.
 RUN mkdir /data && chown wuji:wuji /data

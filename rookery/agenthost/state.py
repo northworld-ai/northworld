@@ -11,8 +11,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agenthost.config import (
-    CLAUDE_CODE_OAUTH_TOKEN, ENV_DENY, ENV_NAME, FORGEJO_ADMIN_TOKEN, FORGEJO_DREAMS_TOKEN, FORGEJO_TEAM_TOKEN,
-    HARNESSES, MODEL_NAME, MULTICA_TOKEN, SECRET_NAME, STATE, WUJI_ADMIN_TOKEN, WUJI_CLAUDE_OWNED,
+    AGENT_NAME, CLAUDE_CODE_OAUTH_TOKEN, ENV_DENY, ENV_NAME, FORGEJO_ADMIN_TOKEN, FORGEJO_DREAMS_TOKEN,
+    FORGEJO_TEAM_TOKEN, HARNESSES, MODEL_NAME, MULTICA_TOKEN, RESERVED_AGENT_NAMES, SECRET_NAME, STATE,
+    WUJI_ADMIN_TOKEN, WUJI_CLAUDE_OWNED,
 )
 
 
@@ -51,7 +52,7 @@ dreamer_token_trouble: dict[str, str] = {}
 # --- Input -------------------------------------------------------------------
 class Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,30}$")
+    name: str = Field(pattern=AGENT_NAME)
     env: dict[str, str] = {}
     secrets: dict[str, str] = {}
     cpus: float = Field(1.0, gt=0)
@@ -60,6 +61,15 @@ class Spec(BaseModel):
     # that harness's default model. Both are fixed when the agent is added.
     harness: str | None = None
     model: str | None = Field(None, pattern=MODEL_NAME)
+
+    @field_validator("name")
+    @classmethod
+    def _not_a_service(cls, v):
+        # An agent's container has its name as hostname, which Docker answers on the agents' network.
+        if v in RESERVED_AGENT_NAMES:
+            raise ValueError(f"{v!r} is the name of one of Northworld's services, and an agent with it would "
+                             "take that name on the agents' network: pick another")
+        return v
 
     @field_validator("harness")
     @classmethod

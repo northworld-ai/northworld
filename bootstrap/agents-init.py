@@ -52,6 +52,15 @@ GIT_URL = os.environ.get("NW_GIT_URL", "http://git.northworld.internal/").rstrip
 WAIT = int(os.environ.get("NW_AGENTS_WAIT", "1200"))  # seconds, for every agent's setup to finish
 STEPS = {"rookery": "container and credentials", "forgejo_team": "Forgejo team",
          "multica_agent": "Multica agent"}
+# Northworld's name rules for an agent: copies of providers/rules.py's, which test.sh keeps
+# equal. The reserved names are compose.yaml's services', which an agent's hostname (its
+# name) would take over on the agents' network.
+AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+RESERVED_AGENT_NAMES = frozenset({
+    "agent-door", "agents-init", "forgejo", "forgejo-init", "forgejo-volume", "front-door",
+    "mlflow", "multica-api", "multica-init", "multica-web", "postgres", "rookery", "setup",
+    "wuji", "wuji-admin",
+})
 
 
 def entries(text):
@@ -204,9 +213,12 @@ def main():
     if not AGENTS:
         log("NORTHWORLD_AGENTS is empty; nothing to add")
         return 0
-    bad = [n for n, _, _ in AGENTS if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", n)]
+    bad = [n for n, _, _ in AGENTS if not AGENT_NAME.fullmatch(n)]
     if bad:
         raise RuntimeError(f"agent names must be lowercase letters, digits and '-': {bad}")
+    taken = [n for n, _, _ in AGENTS if n in RESERVED_AGENT_NAMES]
+    if taken:
+        raise RuntimeError(f"these are Northworld's services' names, which an agent can't take: {taken}")
     ROOKERY_AUTH["Authorization"] = "Bearer " + env_file(f"{RUN_DIR}/agents-init/rookery.env", "AGENTHOST_TOKEN")
     rookery_up(1800)
     tried, added, ok = [], set(), True

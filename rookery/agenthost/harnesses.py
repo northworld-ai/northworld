@@ -5,7 +5,9 @@ A harness is a CLI in the agent image whose runtime the container's daemon regis
 in Multica. Northworld's `providers/providers.toml` lists them (`[harness.NAME]`:
 `title`, `multica_provider`, `model`) and, per way of getting a model, which harness
 it enables and the secret it needs (`[provider.NAME]`: `harness`, `secret`, `prompt`).
-AgentHost reads only those keys, so the table may carry more.
+AgentHost reads only those keys, so the table may carry more: it reads the table with
+Northworld's one loader (providers/table.py, see shared.py) in its lenient mode, which
+checks what this needs and nothing else.
 
 `load(path)` returns {name: {"title", "provider", "model", "needs"}}, in the order the
 providers enable them. With no path it returns the built-in harnesses, so AgentHost
@@ -18,8 +20,9 @@ and the image, by harness name. A new harness is written there once; a new provi
 for an existing harness is a table entry only.
 """
 import logging
-import tomllib
 from pathlib import Path
+
+from agenthost.shared import table
 
 log = logging.getLogger("agenthost")
 
@@ -29,74 +32,40 @@ BUILTIN = {
     "opencode": {"title": "OpenCode", "provider": "opencode", "model": "wuji/glm-5.3", "needs": ""},
 }
 
-
-class TableError(Exception):
-    pass
+TableError = table.TableError
 
 
 def load(path: str = "") -> dict:
     if not path:
         return {k: dict(v) for k, v in BUILTIN.items()}
-    p = Path(path)
-    if not p.is_file():
+    if not Path(path).is_file():
         log.warning("provider table %s not found; using the built-in harnesses", path)
         return {k: dict(v) for k, v in BUILTIN.items()}
-    try:
-        table = tomllib.loads(p.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-        raise TableError(f"{path}: {e}")
-    return parse(table, path)
+    return parse(table.read(path), path)
 
 
 def load_providers(path: str = "") -> list:
     """The table's providers as [{"name", "title", "held_by"}], in its order, for the heartbeat's
     view of which credentials are switched on. Public text only: never a secret's value. Empty when
     there is no table (nothing to show)."""
-    p = Path(path) if path else None
-    if p is None or not p.is_file():
+    if not path or not Path(path).is_file():
         return []
-    try:
-        table = tomllib.loads(p.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-        raise TableError(f"{path}: {e}")
-    parse(table, path)  # the same checks as the harness list
-    out = []
-    for name, pr in (table.get("provider") or {}).items():
-        if pr.get("held_by") not in ("gateway", "agent") or not isinstance(pr.get("title"), str):
-            raise TableError(f"{path}: provider.{name}: held_by is gateway or agent, and title is text")
-        out.append({"name": name, "title": pr["title"], "held_by": pr["held_by"]})
-    return out
+    t = table.read(path)
+    table.usable(t, path)  # the same checks as the harness list
+    return table.public(t, path)
 
 
-def parse(table: dict, where: str = "the provider table") -> dict:
-    hs, ps = table.get("harness"), table.get("provider") or {}
-    if table.get("schema") != 1:
-        raise TableError(f"{where}: schema is {table.get('schema')!r}; this AgentHost reads schema 1")
-    if not isinstance(hs, dict) or not hs or not isinstance(ps, dict):
-        raise TableError(f"{where}: no [harness.NAME] sections")
-    out: dict = {}
-    for name, h in hs.items():
-        if not isinstance(h, dict):
-            raise TableError(f"{where}: harness.{name} is not a section")
-        for k in ("title", "multica_provider", "model"):
-            if not isinstance(h.get(k), str) or not h[k]:
-                raise TableError(f"{where}: harness.{name}: {k} must be text")
+def parse(t: dict, where: str = "the provider table") -> dict:
+    table.usable(t, where)
+    hs, ps = t["harness"], t.get("provider") or {}
     # A harness is listed in the order its first provider appears; one no provider enables is
     # listed last, and is never ready.
     order: list = []
     needs: dict = {}
-    for pname, p in ps.items():
-        if not isinstance(p, dict) or p.get("harness") not in hs:
-            raise TableError(f"{where}: provider.{pname}: harness {p.get('harness') if isinstance(p, dict) else p!r} "
-                             "has no [harness.NAME] section")
-        h = p["harness"]
-        if h not in order:
-            order.append(h)
-        if not isinstance(p.get("secret"), str) or not isinstance(p.get("prompt"), str):
-            raise TableError(f"{where}: provider.{pname}: secret and prompt must be text")
-        needs.setdefault(h, []).append(f"the {p['prompt']} ({p['secret']}) in .env")
-    for name in [*order, *(n for n in hs if n not in order)]:
-        h = hs[name]
-        out[name] = {"title": h["title"], "provider": h["multica_provider"], "model": h["model"],
-                     "needs": " or ".join(needs.get(name, [])) or "a provider that enables it"}
-    return out
+    for p in ps.values():
+        if p["harness"] not in order:
+            order.append(p["harness"])
+        needs.setdefault(p["harness"], []).append(f"the {p['prompt']} ({p['secret']}) in .env")
+    return {name: {"title": hs[name]["title"], "provider": hs[name]["multica_provider"], "model": hs[name]["model"],
+                   "needs": " or ".join(needs.get(name, [])) or "a provider that enables it"}
+            for name in [*order, *(n for n in hs if n not in order)]}
