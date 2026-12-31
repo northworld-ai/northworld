@@ -40,7 +40,8 @@ OK = {"created": "Agent added. Its setup steps below finish on their own; this p
       "stop": "Agent stopped. It stays stopped, also when AgentHost or Docker restarts, until you start it.",
       "repair": "Setup checked again; anything missing is being redone below.",
       "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
-STEP_TITLES = {"rookery": "Container and credentials", "forgejo_team": "Forgejo team", "multica_agent": "Multica agent"}
+STEP_TITLES = {"rookery": "Container and credentials", "forgejo_team": "Forgejo team", "multica_agent": "Multica agent",
+               "dreams": "Dreams repository"}
 
 ui = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -158,7 +159,8 @@ def setup_summary(v: dict) -> str:
 
 
 def step_title(step: str, v: dict) -> str:
-    extra = {"forgejo_team": ah.FORGEJO_TEAM, "multica_agent": v.get("multica_agent") or ""}.get(step, "")
+    extra = {"forgejo_team": ah.FORGEJO_TEAM, "multica_agent": v.get("multica_agent") or "",
+             "dreams": ah.dreams_repo_name(v["name"])}.get(step, "")
     return escape(STEP_TITLES[step] + (f" {extra}" if extra else ""))
 
 
@@ -175,10 +177,14 @@ def setup_plan() -> str:
            "after the container starts." if ah.multica_configured() else
            "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). No agent gets a Multica daemon: "
            "AgentHost's own token never enters an agent container.")
+    dreams = (f"Its dreams repository <code>{escape(ah.FORGEJO_DREAMS_ORG)}/&lt;name&gt;</code> in Forgejo, which "
+              "only AgentHost can write to, and a read-only copy of it in the container at <code>/dreams</code>."
+              if ah.dreams_configured() else
+              "Dreams repository: off (<code>FORGEJO_DREAMS_TOKEN</code> not set). <code>/dreams</code> stays empty.")
     return ('<p class="muted">Adding an agent does every step for you, and the agent page shows each one:</p><ol>'
             "<li>Its container, its own Forgejo user with its SSH key (the key pair is made in its home; AgentHost "
             "registers the public key), its wuji token and its Multica runtime account.</li>"
-            f"<li>{team}</li><li>{mul}</li></ol>"
+            f"<li>{team}</li><li>{mul}</li><li>{dreams}</li></ol>"
             '<p class="muted">If a step fails, fix the cause and press Repair on the agent page: it redoes '
             "whatever is missing.</p>")
 
@@ -381,11 +387,13 @@ async def confirm(req: Request, name: str, action: str):
     n = escape(name)
     if action == "repair":
         extra = ("<p>Checks each setup step again (container and credentials, including its SSH key on Forgejo, "
-                 "Forgejo team, Multica agent) and redoes any that is missing. Nothing that exists is changed: "
+                 "Forgejo team, Multica agent, dreams repository and its copy at /dreams) and redoes any that is "
+                 "missing. Nothing that exists is changed: "
                  "its SSH key is kept and registered once.</p>")
     else:
         extra = ('<p>This removes the container <b>and its home volume</b> (SSH key, Multica login, anything not '
-                 'pushed), and revokes everything it could still reach Git and models with: its Forgejo user\'s '
+                 'pushed) and its copy of its dreams, archives its dreams repository, and revokes everything it '
+                 'could still reach Git and models with: its Forgejo user\'s '
                  'tokens and SSH keys (and that user can no longer sign in), and its wuji and Multica tokens. '
                  'If one of them can\'t be revoked, the agent is kept until a later Delete finishes. The Forgejo '
                  'user and the Multica account are kept for their history, and so is its Multica agent.</p>'

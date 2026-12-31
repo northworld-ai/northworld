@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The agent's SSH key against a real Forgejo: AgentHost registers it, and the agent pushes over SSH.
+"""Against a real Forgejo: AgentHost registers the agent's SSH key, and the agent pushes over SSH; and
+the agent's dreams repository, which AgentHost alone can write to and the agent can't even see.
 
 Forgejo is, in this order:
   * FORGEJO_BIN: a forgejo binary (15.x, like the image Northworld ships), run in a temporary
@@ -9,6 +10,7 @@ Forgejo is, in this order:
     git runs in a container of the stand-in agent image (tests/image) with that volume.
 Without either, these tests are skipped.
 """
+import base64
 import json
 import os
 import secrets
@@ -247,7 +249,7 @@ def agenthost(forgejo, monkeypatch, tmp_path):
     for k, v in dict(STATE=tmp_path / "agents.json", FORGEJO_URL=forgejo.url, FORGEJO_ADMIN_TOKEN=forgejo.token,
                      FORGEJO_TEAM="", MULTICA_WORKSPACE="", WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin",
                      home_pubkey=forgejo.home_pubkey, wuji_token=lambda n: {"id": n, "token": f"wuji-{n}"},
-                     wuji_revoke=lambda n, a: None, run=lambda n: running.add(n),
+                     wuji_revoke=lambda n, a: None, run=lambda n, start=True: running.add(n),
                      container=lambda n: Running() if n in running else None).items():
         monkeypatch.setattr(ah, k, v)
     yield TestClient(ah.app)
@@ -318,3 +320,99 @@ def test_refused_registration_shows_the_step(forgejo, agenthost, monkeypatch):
     r = c.post(f"/agents/{n}/repair", headers=H)
     assert r.status_code == 200 and r.json()["setup"]["steps"][0]["state"] == "done"
     assert len(api(forgejo.url, "GET", f"/users/ahtest-{n}/keys", forgejo.token)) == 1
+
+
+def dreams_owner(fj) -> str:
+    """What Northworld's forgejo-init sets up: a user of its own that owns the private `dreams` organisation
+    and nothing else, and its token with only the scopes AgentHost needs. Returns that token."""
+    user, password = "ahtest-dreams", "Dreams-" + secrets.token_hex(8)
+    try:
+        api(fj.url, "POST", "/admin/users", fj.token, {"username": user, "email": "dreams@example.com",
+                                                       "password": password, "must_change_password": False})
+    except urllib.error.HTTPError as e:
+        if e.code != 422:  # made by an earlier test in this module
+            raise
+        api(fj.url, "PATCH", f"/admin/users/{user}", fj.token, {"password": password, "login_name": user,
+                                                                "source_id": 0, "must_change_password": False})
+    req = urllib.request.Request(f"{fj.url}/api/v1/users/{user}/tokens", method="POST",
+                                 data=json.dumps({"name": "dreams-" + secrets.token_hex(3), "scopes": [
+                                     "write:organization", "write:repository", "read:user"]}).encode(),
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": ah.basic_auth(user, password)})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        token = json.loads(r.read())["sha1"]
+    try:
+        api(fj.url, "POST", "/orgs", token, {"username": "dreams", "visibility": "private"})
+    except urllib.error.HTTPError as e:
+        if e.code != 422:
+            raise
+    return token
+
+
+def test_dreams_repo_only_rookery_can_write(forgejo, agenthost, monkeypatch, tmp_path):
+    c, n = agenthost, "it-dreamer"
+    token = dreams_owner(forgejo)
+    copies = tmp_path / "dreams"
+
+    def dreams_copy(name, tarball):  # AgentHost's sync script, on a directory standing in for the volume
+        (copies / name).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "in.tar").write_bytes(tarball)
+        subprocess.run(["sh", "-c", ah.DREAMS_SYNC_SCRIPT], check=True, env={
+            "DREAMS": str(copies / name), "TARBALL": str(tmp_path / "in.tar"), "PATH": "/usr/bin:/bin"})
+    monkeypatch.setattr(ah, "FORGEJO_DREAMS_TOKEN", token)
+    monkeypatch.setattr(ah, "FORGEJO_DREAMS_ORG", "dreams")
+    monkeypatch.setattr(ah, "dreams_copy", dreams_copy)
+    r = c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 201, r.text
+    step = {s["step"]: s for s in r.json()["setup"]["steps"]}["dreams"]
+    assert step["state"] == "done", step
+    repo = api(forgejo.url, "GET", f"/repos/dreams/{n}", forgejo.token)  # as the site admin
+    assert repo["private"] and not repo["archived"] and repo["owner"]["login"] == "dreams"
+    assert (copies / n / "README.md").read_text() == ah.DREAMS_README.format(name=n)
+    # The organisation has its Owners team only, with the dreams user alone in it.
+    teams = api(forgejo.url, "GET", "/orgs/dreams/teams", forgejo.token)
+    assert [t["name"] for t in teams] == ["Owners"]
+    assert [m["login"] for m in api(forgejo.url, "GET", f"/teams/{teams[0]['id']}/members", forgejo.token)] \
+        == ["ahtest-dreams"]
+    # The agent's own token (every scope), its user in a team like Northworld's `agents` (write, every
+    # repository of its organisation), neither sees the repository nor pushes to it, over the API or git.
+    agent_user, agent_token = ah.state[n]["forgejo"]["user"], ah.state[n]["forgejo"]["token"]
+    try:
+        api(forgejo.url, "POST", "/orgs", forgejo.token, {"username": "ahtest-nw", "visibility": "private"})
+    except urllib.error.HTTPError as e:
+        assert e.code == 422
+    team = next((t for t in api(forgejo.url, "GET", "/orgs/ahtest-nw/teams", forgejo.token) if t["name"] == "agents"),
+                None) or api(forgejo.url, "POST", "/orgs/ahtest-nw/teams", forgejo.token, {
+                    "name": "agents", "permission": "write", "includes_all_repositories": True,
+                    "units": ["repo.code", "repo.issues", "repo.pulls"]})
+    api(forgejo.url, "PUT", f"/teams/{team['id']}/members/{agent_user}", forgejo.token)
+    for path in (f"/repos/dreams/{n}", f"/repos/dreams/{n}/contents/README.md", "/orgs/dreams"):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            api(forgejo.url, "GET", path, agent_token)
+        assert e.value.code == 404, path
+    with pytest.raises(urllib.error.HTTPError) as e:
+        api(forgejo.url, "POST", f"/repos/dreams/{n}/contents/x.md", agent_token,
+            {"content": "eA==", "message": "x"})
+    assert e.value.code in (403, 404)
+    host = forgejo.url.removeprefix("http://")
+    push = subprocess.run(
+        ["sh", "-c", 'set -eu; cd "$(mktemp -d)"; git init -q -b main; echo x > x.md; git add x.md; '
+                     'git -c user.name=a -c user.email=a@example.com commit -qm x; git push -q "$URL" main 2>&1'],
+        capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GIT_TERMINAL_PROMPT": "0",
+             "URL": f"http://{agent_user}:{agent_token}@{host}/dreams/{n}.git"})
+    assert push.returncode != 0 and ("not found" in push.stdout.lower() or "403" in push.stdout), push.stdout
+    assert [f["name"] for f in api(forgejo.url, "GET", f"/repos/dreams/{n}/contents", forgejo.token)] == ["README.md"]
+    # AgentHost writes a dream (2/6 does this): Repair copies it, from Forgejo's real archive.
+    api(forgejo.url, "POST", f"/repos/dreams/{n}/contents/2026-12-31T041200Z/bedtime.md", token,
+        {"content": base64.b64encode(b"a dream\n").decode(), "message": "a dream"})
+    assert c.post(f"/agents/{n}/repair", headers=H).status_code == 200
+    assert (copies / n / "2026-12-31T041200Z" / "bedtime.md").read_text() == "a dream\n"
+    # Delete archives it, kept with its history; added again, it is AgentHost's to write again.
+    assert c.delete(f"/agents/{n}", headers=H).status_code == 204
+    assert api(forgejo.url, "GET", f"/repos/dreams/{n}", forgejo.token)["archived"] is True
+    assert c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    repo = api(forgejo.url, "GET", f"/repos/dreams/{n}", forgejo.token)
+    assert repo["archived"] is False and repo["private"] is True
+    assert {s["step"]: s["state"] for s in c.get(f"/agents/{n}", headers=H).json()["setup"]["steps"]}["dreams"] == "done"
+    assert c.delete(f"/agents/{n}", headers=H).status_code == 204
