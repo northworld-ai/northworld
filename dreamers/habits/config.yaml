@@ -1,0 +1,100 @@
+# Habits: every rule, pattern and word I use. Nothing is hidden in habits.py: change a line here and the next
+# dream changes. README.md walks through each part.
+
+# What a dream's labels (agent, window) may look like. I refuse anything else.
+label_pattern: '[A-Za-z0-9:._-]{1,64}'
+
+# The severities an item may have, lowest first. A rule's `severity` must be one of these.
+severities: [low, medium, high]
+
+# What evidence may point at. An item's evidence is `<kind>:<id>`, never a URL.
+evidence_kinds: [trace, issue, comment, pr, commit]
+
+# What a trace tag has to look like for me to call it an issue (the tag is HABITS_GROUP_TAG in compose.yaml).
+# A call whose tag is missing, or looks different, belongs to no issue: I count it in the top list, but I
+# never put it in a sequence, because I can't tell which work it was part of.
+issue_pattern: '^[A-Z][A-Z0-9]{0,15}-[0-9]{1,9}$'
+tags:
+  issue: "issue:{issue}"
+
+# ---------------------------------------------------------------------------------------------- tokens
+# I turn each tool call into a token: a short, plain name for "the same kind of step". Two calls with the
+# same token count as the same step. Nothing below is clever: I cut, drop and replace text with these lists.
+tokens:
+  # Tool calls that run a shell command (which tools do is in harnesses.yaml). The token is the command's
+  # first HABITS_CMD_WORDS words, after the steps below, in this order:
+  shell:
+    # 1. Remove a leading step that isn't the command itself, again and again, until none is left: `cd somewhere &&`,
+    #    `sudo`, `VAR=value` before a command.
+    strip_prefix:
+      - '^\s*cd\s+\S+\s*(&&|;)\s*'
+      - '^\s*sudo\s+'
+      - '^\s*[A-Za-z_][A-Za-z0-9_]*=\S*\s+'
+    # 2. Cut the command off where it says another one starts (`a && b`, `a | b`, `a; b`, a new line).
+    command_end: '\s*(&&|\|\||[;|\n])'
+    # 3. Split what is left on spaces and drop the words that match any of these (options).
+    skip_words:
+      - '^-'
+    # 4. Rewrite each word that is left. The first rewrite whose pattern matches wins.
+    rewrites:
+      - {id: url, pattern: '^[A-Za-z][A-Za-z0-9+.-]*://.*$', with: '<url>'}
+      - {id: path, pattern: '^(/|~|\.\.?/).*$', with: '<path>'}
+      - {id: number, pattern: '^[0-9]{4,}$', with: '<number>'}
+    # What I write for a shell call with nothing left in it.
+    empty: "(empty command)"
+  # Other tools: the token is the tool's name, and when a `field` is named, a space and what that field of
+  # the call's input holds, after the rewrites. The first entry that names the tool is the one I use.
+  # A tool in no entry is its name alone.
+  by_tool:
+    - {id: file-tools, tools: [Read, Edit, MultiEdit, Write], field: file_path,
+       rewrites: [{id: any-path, pattern: '^.*$', with: '<path>'}]}
+    - {id: search-tools, tools: [Grep, Glob], field: pattern,
+       rewrites: [{id: any-pattern, pattern: '^.*$', with: '<pattern>'}]}
+
+# A token that matches one of these never goes in a sequence: I drop it from the issue's calls before I look for
+# sequences, so the calls either side of it count as next to each other.
+exclude:
+  - '^Read( |$)'
+  - '^Glob( |$)'
+  - '^Grep( |$)'
+# A token that matches one of these never goes in the top list.
+top_exclude:
+  - '^Read( |$)'
+  - '^Glob( |$)'
+  - '^Grep( |$)'
+
+# ------------------------------------------------------------------------------------------------ rules
+rules:
+  sequence:
+    id: repeated-sequence
+    kind: habits/sequence
+    severity: low
+    # When a longer sequence was seen exactly as many times, in exactly as many issues, as a shorter one inside
+    # it, I only write the longer one. False writes every one of them.
+    drop_inside_longer: true
+  top_command:
+    id: top-command
+    kind: habits/top-command
+    severity: low
+
+# ------------------------------------------------------------------------------------------------ words
+# How I write what I saw. These are the words of every claim, and nothing else writes any.
+claims:
+  sequence: "I saw {sequence} run in a row. Times: {count}. Issues: {issues}."
+  top_command: "I saw {sequence} among the most used steps. Times: {count}. Issues: {issues}."
+  step: "`{token}`"          # one step in a claim
+  between: " → "             # what goes between two steps
+
+# My story: what I write under the items, in my own voice. {…} words are filled in.
+story:
+  heading: "## What I noticed"
+  opening: "I looked through the tool calls from {frm} to {to}."
+  lines:
+    - "- Tool calls I looked at: {calls}"
+    - "- Kinds of step I turned them into: {kinds}"
+    - "- Calls I left out of sequences because they had no issue: {no_issue}"
+    - "- Calls I dropped from sequences because I was told to: {excluded}"
+    - "- Sequences I found: {sequences}"
+  cut: "That was more than I keep, so I left out {left_out} of the least repeated."
+  none: "I found no sequence that repeated often enough, so I wrote none."
+  limits: "I can only say what repeats. I can't say it was a bad habit, or that a tool would help."

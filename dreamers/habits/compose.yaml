@@ -1,0 +1,38 @@
+# Habits: I look for the commands and tool sequences the agent repeats, as candidates for new tools. No model,
+# no network. The Rookery reads this file itself and accepts only this subset (see docs/using.md, "Adding a Dreamer").
+# Every rule, pattern and word is in config.yaml. The numbers I turn on and off are below, and README.md says what
+# each one does.
+x-dreamer:
+  title: Habits
+  about: Tool sequences and commands the agent repeats, as candidates for new tools (rules only)
+  timeout: 10m
+  model: false
+services:
+  dreamer:
+    build: .
+    command: ["python", "-I", "/app/habits.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # The trace tag that says which issue a model call was for. Sequences are only counted inside one issue's calls.
+      HABITS_GROUP_TAG: "multica.issue"
+      # How many words of a shell command I keep (`git status` is 2).
+      HABITS_CMD_WORDS: "2"
+      # The shortest and the longest sequence of calls I look for.
+      HABITS_NGRAM_MIN: "2"
+      HABITS_NGRAM_MAX: "5"
+      # A sequence has to be seen at least this many times...
+      HABITS_MIN_COUNT: "3"
+      # ...in at least this many issues. 1 would count a sequence repeated inside a single issue.
+      HABITS_MIN_ISSUES: "2"
+      # How many of the most-used commands I list.
+      HABITS_TOP: "10"
+      # The most trace ids I list as evidence on one item.
+      HABITS_EVIDENCE_MAX: "5"
+      # The most issues I list on one item.
+      HABITS_ISSUES_MAX: "10"
+      # The most characters in one token. Longer ones are cut.
+      HABITS_TOKEN_MAX: "60"
+      # The most sequences I write. Past it I keep the most repeated, and the story says how many I left out.
+      HABITS_MAX_ITEMS: "100"
+      # I read each tool result's text to find the tool calls, but I never use it. This is how much of it I read.
+      HABITS_TOOL_TEXT_MAX: "200"
