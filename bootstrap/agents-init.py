@@ -53,13 +53,13 @@ WAIT = int(os.environ.get("NW_AGENTS_WAIT", "1200"))  # seconds, for every agent
 STEPS = {"rookery": "container and credentials", "forgejo_team": "Forgejo team",
          "multica_agent": "Multica agent"}
 # Northworld's name rules for an agent: copies of providers/rules.py's, which test.sh keeps
-# equal. The reserved names are compose.yaml's services', which an agent's hostname (its
-# name) would take over on the agents' network.
+# equal. The reserved names are compose.yaml's services', aliases and container names, which
+# an agent's hostname (its name) would take over on the agents' network.
 AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 RESERVED_AGENT_NAMES = frozenset({
     "agent-door", "agents-init", "forgejo", "forgejo-init", "forgejo-volume", "front-door",
     "mlflow", "multica-api", "multica-init", "multica-web", "postgres", "rookery", "setup",
-    "wuji", "wuji-admin",
+    "wuji", "wuji-admin", "northworld-agent-door-1", "northworld-wuji-1",
 })
 
 

@@ -7,7 +7,7 @@ import re
 import pytest
 from pydantic import ValidationError
 
-from fakes import TestClient, ah
+from fakes import H, TestClient, ah, steps
 from agenthost import config, harnesses, shared, state
 from agenthost.dreams import dreamers
 
@@ -50,6 +50,23 @@ def test_the_api_refuses_a_service_name(world):
                              headers={"Authorization": "Bearer " + "t" * 32})
     assert r.status_code == 422 and "'wuji-admin' is the name of one of Northworld's services" in r.text, r.text
     assert "wuji-admin" not in ah.state
+
+
+def test_a_container_name_is_refused_for_a_new_agent_and_an_existing_one_repaired(world, monkeypatch):
+    """compose's container names on the agents' network (northworld-wuji-1 ...) are reserved too. An agent
+    that took one before they were is still repaired: only adding an agent checks the name."""
+    c, n = world["client"], "northworld-wuji-1"
+    assert {n, "northworld-agent-door-1"} <= rules.RESERVED_AGENT_NAMES
+    with monkeypatch.context() as m:  # added before the name was reserved
+        m.setattr(state, "RESERVED_AGENT_NAMES", rules.RESERVED_AGENT_NAMES - {n})
+        assert c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    world["running"].discard(n)
+    r = c.post(f"/agents/{n}/repair", headers=H)
+    assert r.status_code == 200 and steps(r.json())["rookery"] == "done", r.text
+    assert n in world["running"]
+    r = c.post("/agents", json={"name": "northworld-agent-door-1", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 422 and "is the name of one of Northworld's services" in r.text, r.text
+    assert "northworld-agent-door-1" not in ah.state
 
 
 @pytest.mark.parametrize("name", ["FOO\n", "AGENT_NAME\n"])
