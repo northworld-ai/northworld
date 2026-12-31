@@ -76,6 +76,12 @@ Everything an auditor needs is in this file, images/ and .env:
     left out. Only the dream's record,
     `<timestamp>/bedtime.md`, and its Dreamers' outputs are committed to the dreams
     repository.
+  * An agent may also dream on a schedule of its own (every N hours, or daily at a
+    time in AGENTHOST_DREAM_TZ; see "Schedules" below), kept in its record and not in
+    its container's config. AgentHost's own scheduler thread starts the very dream
+    Dream now does, so the rules above hold as they are; a due time that finds a
+    dream running is skipped, and AgentHost down across several due times makes one
+    dream when it is back, not one for each.
   * Dreamers (see "Dreamers" below) are folders in AGENTHOST_DREAMERS_DIR, read when
     AgentHost starts and on Reload dreamers; each agent's record says which run in its
     dreams (not part of its container's config). Each runs on the dream's snapshot,
@@ -123,6 +129,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import docker
 import requests
@@ -214,6 +221,11 @@ DREAM_MULTICA_ISSUES = 200  # the most issues taken
 DREAM_FORGEJO_PULLS = 200  # the most PRs looked at
 DREAM_POLL = 5.0  # how often bedtime looks whether the agent is still busy
 DREAM_FREEZE = 5.0  # how long the agent is kept paused before the last look (see bedtime_stop)
+# Scheduled dreams (see "Schedules" below): the time zone a daily schedule's time is in, an IANA name
+# (e.g. Europe/Berlin; default UTC), and how often the scheduler looks whether an agent's dream is due.
+DREAM_TZ_NAME = E.get("AGENTHOST_DREAM_TZ", "").strip() or "UTC"
+DREAM_SCHEDULE_POLL = 30.0  # seconds
+DREAM_EVERY_MAX_HOURS = 168  # "every N hours": N is 1 to a week
 # Dreamers (see "Dreamers" below): one folder each, with a compose.yaml, in this directory, which
 # AgentHost only reads (Northworld mounts it read-only). Read when AgentHost starts and on Reload dreamers.
 DREAMERS_DIR = Path(E.get("AGENTHOST_DREAMERS_DIR", "/dreamers"))
@@ -309,7 +321,10 @@ lock = threading.RLock()  # serialises every mutation of state and containers
 #          "dream": {"to": the window end of its last recorded dream (where the next one starts) | None,
 #                    "last": {"id", "state", "step", "detail", "started", "finished", "from", "to",
 #                             "traces", "dreamers": {dreamer: outcome}} | None},  (see "Bedtime")
-#          "dreamers": [the names of the Dreamers turned on for it]}  (see "Dreamers"; not in its config)
+#          "dreamers": [the names of the Dreamers turned on for it],  (see "Dreamers"; not in its config)
+#          "schedule": {"every_hours": N, "since"} | {"daily_at": "HH:MM"}, each with "next" (when its next
+#                      dream is due) and "tick" (what its last due time did) | absent: Dream now only}
+#                      (see "Schedules"; not in its config)
 # On disk (save): {"_format": 1, "agents": <this map>}; a file without "_format"
 # (an agent name can never contain "_") is the map itself.
 state: dict[str, dict] = {}
@@ -2795,6 +2810,7 @@ def dream(n: str):
     a = state[n]
     start = now()
     cursor = dream_record(a)["to"]
+    by, started = ((dream_record(a)["last"] or {}).get(k) for k in ("by", "started"))
     d = {"from": parse_utc(cursor) if cursor else start - timedelta(hours=DREAM_FIRST_HOURS),
          "to": None, "sources": {}, "problems": []}
     set_dream(n, **{"from": utc(d["from"])})
@@ -2832,6 +2848,8 @@ def dream(n: str):
               dreamers={k: dreamer_text(r) for k, r in d.get("dreamers", {}).items()
                         if r["outcome"] != "running"} or None)
     audit("dream", n, None if outcome == "ok" else f"{outcome}: {detail}")
+    if by == "schedule":
+        schedule_dreamt(n, started, outcome, detail)
 
 
 def dreams_interrupted():
@@ -2850,6 +2868,132 @@ def dreams_interrupted():
                 except DockerException:
                     pass
         save()
+
+
+# --- Schedules: dreams on their own -------------------------------------------
+# An agent may have a schedule (PUT /agents/{name}/schedule, or its page): every N hours, counted from when
+# the schedule was saved, or daily at a time of day in DREAM_TZ. It is in the agent's record, never in its
+# container's config. AgentHost's own scheduler thread (no cron, no other service) looks every
+# DREAM_SCHEDULE_POLL seconds whether an agent's `next` time has come, and if it has starts the same dream
+# Dream now does (start_dream), so bedtime's rules hold as they are: a busy agent's dream is skipped at
+# the deadline, never forced, and one you stopped dreams and stays stopped. A due time that finds a dream
+# running is skipped, and says so. Then `next` is the schedule's first time after now, never the one after
+# `next`: AgentHost down across several due times makes one dream when it is back, not one for each.
+# `next` is kept in agents.json, so a restart neither loses it nor fires it again.
+def dream_tz(name: str) -> tuple[ZoneInfo, str | None]:
+    """The time zone named, or UTC with why when it isn't one."""
+    try:
+        return ZoneInfo(name), None
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC"), f"AGENTHOST_DREAM_TZ={name!r} is not a time zone, so UTC is used"
+
+
+DREAM_TZ, DREAM_TZ_ERROR = dream_tz(DREAM_TZ_NAME)
+if DREAM_TZ_ERROR:
+    DREAM_TZ_NAME = "UTC"
+DAILY_AT = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
+scheduler_stop = threading.Event()
+
+
+class Schedule(BaseModel):
+    """At most one of the two; neither turns the schedule off."""
+    model_config = ConfigDict(extra="forbid")
+    every_hours: int | None = Field(None, ge=1, le=DREAM_EVERY_MAX_HOURS)
+    daily_at: str | None = Field(None, pattern=DAILY_AT)  # HH:MM, in DREAM_TZ
+
+    @model_validator(mode="after")
+    def _one(self):
+        if self.every_hours is not None and self.daily_at is not None:
+            raise ValueError("a schedule is every_hours or daily_at, not both")
+        return self
+
+
+def next_dream_at(sch: dict, after: datetime) -> datetime:
+    """The schedule's first time strictly after `after` (UTC). Every N hours: since + k*N h. Daily: the
+    time of day in DREAM_TZ; a time a clock change skips is taken with the offset from before it (02:30
+    on the night the clocks go forward is 03:30), one it repeats is its first."""
+    if sch.get("every_hours"):
+        since, step = parse_utc(sch["since"]), timedelta(hours=sch["every_hours"])
+        return since + step * (max(0, (after - since) // step) + 1)
+    hh, mm = map(int, sch["daily_at"].split(":"))
+    day = after.astimezone(DREAM_TZ).date()
+    while True:
+        t = datetime(day.year, day.month, day.day, hh, mm, tzinfo=DREAM_TZ).astimezone(timezone.utc)
+        if t > after:
+            return t
+        day += timedelta(days=1)
+
+
+def schedule_text(sch: dict | None) -> str:
+    if not sch:
+        return "off"
+    if sch.get("every_hours"):
+        return f"every {sch['every_hours']} h (from {sch['since']})"
+    return f"daily at {sch['daily_at']} {DREAM_TZ_NAME}"
+
+
+def schedule_due(n: str, at: datetime):
+    """One look at agent `n` (the lock held): if its next time has come, start its dream (or skip this
+    time, and say why), then move `next` past `at`."""
+    a = state[n]
+    sch = a.get("schedule")
+    if not sch or a.get("deleting"):
+        return
+    if not sch.get("next"):
+        sch["next"] = utc(next_dream_at(sch, at))
+        save()
+        return
+    due = parse_utc(sch["next"])
+    if at < due:
+        return
+    times, t = 0, due  # how many of its times went by: more than one when AgentHost was down
+    while t <= at and times < 10_000:
+        times, t = times + 1, next_dream_at(sch, t)
+    sch["next"] = utc(t if t > at else next_dream_at(sch, at))
+    tick = {"at": utc(due), "looked": utc(at)}
+    if times > 1:
+        tick["missed"] = times - 1
+    if is_dreaming(n):
+        tick |= {"state": "skipped", "detail": "a dream was already running (one at a time)"}
+    elif not dream_configured():
+        tick |= {"state": "skipped", "detail": "dreams are off on this AgentHost (MLFLOW_URL and "
+                                               "FORGEJO_DREAMS_TOKEN)"}
+    else:
+        try:
+            tick |= {"state": "started", "started": start_dream(n, "schedule")}
+        except HTTPException as e:
+            tick |= {"state": "skipped", "detail": str(e.detail)}
+    sch["tick"] = tick
+    save()
+    audit("dream-scheduled", n, None if tick["state"] == "started" else f"skipped: {tick['detail']}")
+
+
+def schedule_tick(at: datetime | None = None):
+    """One look of the scheduler at every agent with a schedule."""
+    at = at or now()
+    with lock:
+        for n in list(state):
+            try:
+                schedule_due(n, at)
+            except Exception:  # noqa: BLE001 - one agent's trouble never stops the others' schedules
+                log.exception("schedule of %s", n)
+
+
+def schedule_dreamt(n: str, started: str | None, outcome: str, detail: str):
+    """A scheduled dream is over: its due time says how it went (skipped at the deadline, say)."""
+    with lock:
+        tick = ((state.get(n) or {}).get("schedule") or {}).get("tick")
+        if tick and tick.get("state") == "started" and tick.get("started") == started:
+            tick["state"] = outcome
+            if outcome != "ok":
+                tick["detail"] = detail
+            save()
+
+
+def scheduler(stop: threading.Event):
+    """AgentHost's scheduler thread: a look every DREAM_SCHEDULE_POLL seconds, until AgentHost stops."""
+    while not stop.wait(DREAM_SCHEDULE_POLL):
+        schedule_tick()
 
 
 def setup_view(n: str, status: str) -> dict:
@@ -2900,8 +3044,17 @@ def view(n: str) -> dict:
             "last_error": a["last_error"], "status": status, "setup": setup_view(n, status),
             "usage": usage(c) if c and c.status == "running" else None,
             "dream": {"on": dream_configured(), "running": is_dreaming(n),
-                      "next_from": (a.get("dream") or {}).get("to"), "last": (a.get("dream") or {}).get("last")},
+                      "next_from": (a.get("dream") or {}).get("to"), "last": (a.get("dream") or {}).get("last"),
+                      "schedule": schedule_view(a)},
             "dreamers": dreamers_of(n)}
+
+
+def schedule_view(a: dict) -> dict | None:
+    """Its schedule, when its next dream is due, and what its last due time did; None when it has none."""
+    if not (sch := a.get("schedule")):
+        return None
+    return {k: sch.get(k) for k in ("every_hours", "since", "daily_at", "next", "tick") if sch.get(k) is not None} \
+        | {"tz": DREAM_TZ_NAME, "text": schedule_text(sch)}
 
 
 def dreamers_of(n: str) -> list[dict]:
@@ -2996,7 +3149,7 @@ def auth(authorization: str = Header("")):
 @asynccontextmanager
 async def lifespan(_):
     """On service start: restore state, build the image if missing, start every agent but those
-    stopped here (boot_agents)."""
+    stopped here (boot_agents), then the scheduler; on stop, stop the scheduler."""
     log.info("limits: %d agents; per agent %g cpus / %d MB; all agents %g cpus / %d MB (%s)",
              MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, TOTAL_CPUS, TOTAL_MEMORY_MB, limits_source())
     log.info("harnesses: %s; default %s", ", ".join(f"{h} ({v['model']}{'' if v['ready']() else ', not ready'})"
@@ -3023,7 +3176,14 @@ async def lifespan(_):
     except DockerException as e:
         log.error("image build failed: %s", e)
     boot_agents()
+    if DREAM_TZ_ERROR:
+        log.warning("dreams: %s", DREAM_TZ_ERROR)
+    global scheduler_stop
+    scheduler_stop = threading.Event()  # after boot_agents: a due dream finds its agent as boot left it
+    threading.Thread(target=scheduler, args=(scheduler_stop,), name="scheduler", daemon=True).start()
+    log.info("dreams: schedules in %s, looked at every %g s", DREAM_TZ_NAME, DREAM_SCHEDULE_POLL)
     yield
+    scheduler_stop.set()
 
 
 def boot_agents():
@@ -3126,15 +3286,49 @@ def dream_agent(name: str):
         if not dream_configured():
             raise HTTPException(422, "dreams are off on this AgentHost: they need MLFLOW_URL and the dreams "
                                      "repository (FORGEJO_DREAMS_TOKEN)")
-        if is_dreaming(name):
-            raise HTTPException(409, f"{name} is dreaming already: one dream at a time")
-        cursor = dream_record(a)["to"]
-        dream_record(a)["last"] = {"id": None, "state": "running", "step": "start", "detail": "", "started": utc(now()),
-                                   "finished": None, "from": cursor, "to": None, "traces": None, "dreamers": None}
+        start_dream(name, "dream now")
+        return view(name)
+
+
+def start_dream(name: str, by: str) -> str:
+    """Start a dream of the agent in its own thread (Dream now, or its schedule: `by`), and return when it
+    started. The caller holds the lock and has checked the agent may dream. 409 while one is running."""
+    if is_dreaming(name):
+        raise HTTPException(409, f"{name} is dreaming already: one dream at a time")
+    a, started = state[name], utc(now())
+    dream_record(a)["last"] = {"id": None, "state": "running", "step": "start", "detail": "", "started": started,
+                               "finished": None, "from": dream_record(a)["to"], "to": None, "traces": None,
+                               "dreamers": None, "by": by}
+    save()
+    dreaming[name] = t = threading.Thread(target=dream, args=(name,), name=f"dream-{name}", daemon=True)
+    t.start()
+    audit("dream-start" if by == "dream now" else "dream-start-scheduled", name)
+    return started
+
+
+@app.put("/agents/{name}/schedule")
+def set_schedule(name: str, body: Schedule):
+    """The agent's schedule: `{"every_hours": 6}`, `{"daily_at": "03:00"}` (in AGENTHOST_DREAM_TZ), or `{}`
+    for none ("Schedules" above). Kept in its record and out of its container's config, so it never
+    recreates the container. Its next dream is due at the schedule's first time from now."""
+    with lock:
+        a = get(name)
+        if a.get("deleting"):
+            raise HTTPException(409, f"{name} is being deleted")
+        if body.every_hours is None and body.daily_at is None:
+            a.pop("schedule", None)
+        else:
+            if not dream_configured():
+                raise HTTPException(422, "dreams are off on this AgentHost: they need MLFLOW_URL and the dreams "
+                                         "repository (FORGEJO_DREAMS_TOKEN)")
+            sch = ({"every_hours": body.every_hours, "since": utc(now())} if body.every_hours is not None
+                   else {"daily_at": body.daily_at})
+            sch["next"] = utc(next_dream_at(sch, now()))
+            if tick := (a.get("schedule") or {}).get("tick"):
+                sch["tick"] = tick  # what its last due time did stays shown
+            a["schedule"] = sch
         save()
-        dreaming[name] = t = threading.Thread(target=dream, args=(name,), name=f"dream-{name}", daemon=True)
-        t.start()
-        audit("dream-start", name)
+        audit("schedule", name)
         return view(name)
 
 

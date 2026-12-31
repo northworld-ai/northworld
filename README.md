@@ -85,6 +85,20 @@ A **dream** runs **bedtime** for one agent: it stops the agent safely, takes a s
 
 **Bedtime's stop is not a stop here.** It doesn't set `stopped`. An agent you stopped still dreams (the snapshot doesn't need it running) and stays stopped afterwards, and so does one you stop during its dream. One dream per agent at a time: while one runs, a second, and Start, Restart, Repair and Delete, are refused (`409`); Stop is not. A dream cut short by AgentHost stopping is recorded as failed when it starts again, which also starts the agent (it isn't stopped here).
 
+### Scheduled dreams
+
+An agent can also dream **on a schedule** of its own, so nobody has to press Dream now. Set it in the Schedule form under Dreams on the agent page (or `PUT /agents/{name}/schedule`). It is off by default, and it is one of:
+
+- **every N hours** (1 to 168), counted from when you save it: saved at 04:12 with 6, its dreams are due at 10:12, 16:12, 22:12, 04:12 and so on;
+- **daily at** a time of day (`HH:MM`), in the time zone `AGENTHOST_DREAM_TZ` (an IANA name such as `Europe/Berlin`; default `UTC`; one that isn't a time zone is UTC, and the page says so). On the night the clocks go forward a time they skip is taken with the offset from before (02:30 is 03:30); one they repeat runs once.
+
+The schedule is kept in the agent's record in `agents.json`, never in its container's config, so changing it doesn't recreate the container. AgentHost's own scheduler, a thread in `app.py` (no cron and no other service), looks every 30 s whether an agent's next dream is due, and starts **the same dream as Dream now**, so every rule above holds as it is: a busy agent is never interrupted (its dream is skipped at the deadline), its window starts where its last recorded dream ended, and an agent you stopped dreams and stays stopped. Then:
+
+- **A due time that finds a dream running** (Dream now's, say) is skipped, and shown as skipped.
+- **No catch-up storm.** After a due time, the next one is the schedule's first time *after now*. If AgentHost was down across several due times, it dreams once when it is back, not once for each, and the page says how many it missed. The next due time is kept in `agents.json`, so a restart neither loses the schedule nor fires it again.
+
+The agent page shows the schedule, the next planned dream, and what the last planned one did: `ok`, or `skipped`/`failed` with why. Each dream says whether the schedule or Dream now started it (`dream.last.by`).
+
 ### Dreamers: compose files, configured at run time
 
 A **Dreamer** is a folder in the dreamers directory, `AGENTHOST_DREAMERS_DIR` (default `/dreamers`; AgentHost only reads it, so mount it read-only), named like an agent, with a `compose.yaml` and whatever it builds:
@@ -190,6 +204,7 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 | `POST` | `/agents/{name}/repair` | check every setup step again and redo what is missing |
 | `POST` | `/agents/{name}/stop` | stop, and keep it stopped until it is started here (see [Behaviour on restart](#behaviour-on-restart)) |
 | `POST` | `/agents/{name}/dream` | Dream now: run bedtime in the background (`202`); `dream.last` in the agent shows its progress and outcome (see [Dreams](#dreams-bedtime-and-dream-now)). `409` while one runs, `422` without `MLFLOW_URL` and the dreams repository |
+| `PUT` | `/agents/{name}/schedule` | its dream schedule: `{"every_hours": 6}`, `{"daily_at": "03:00"}` (in `AGENTHOST_DREAM_TZ`), or `{}` for none (see [Scheduled dreams](#scheduled-dreams)). `dream.schedule` in the agent shows it, with `next` and the last due time's outcome (`tick`). `422` for anything else, or to set one without dreams. Never recreates its container |
 | `PUT` | `/agents/{name}/dreamers` | which Dreamers run in its dreams: `{"on": ["activity"]}`. `422` for one that isn't valid; one already on may stay on; `502` when a model Dreamer's wuji token can't be issued. Never recreates its container |
 | `GET` | `/dreamers` | the Dreamers in `AGENTHOST_DREAMERS_DIR` as last read, each valid or with why not, which agents have it on, and for a model Dreamer its wuji token's name and state (never its value); `unrevoked` lists tokens of Dreamers gone from the folder that wuji hasn't revoked yet |
 | `POST` | `/dreamers/reload` | read the dreamers folder again; revokes the wuji token of a model Dreamer that is gone |

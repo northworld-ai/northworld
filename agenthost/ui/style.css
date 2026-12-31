@@ -334,3 +334,4 @@ li::before { content: counter(step, decimal-leading-zero); position: absolute; l
 label.check { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; color: var(--nw-fg); font: 400 14px/1.45 var(--nw-font-sans);
               font-stretch: 100%; letter-spacing: 0; text-transform: none; }
 label.check input { display: inline-block; width: auto; margin: 0; }
+label.check input[type=number], label.check input[type=time] { width: 7em; padding: 2px 8px; }
