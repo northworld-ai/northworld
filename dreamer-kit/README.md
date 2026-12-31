@@ -8,7 +8,7 @@ I don't do anything clever. I read settings, read the snapshot, check an item ag
 
 | File | What it is |
 |---|---|
-| `dreamlib.py` | The shared code. One file, about 450 lines |
+| `dreamlib.py` | The shared code. One file you can read in a sitting |
 | `harnesses.yaml` | How each harness (Claude Code, Codex, ...) writes a tool call and its result |
 | `sync.py` | Copies those two files into each Dreamer's folder, or checks the copies match |
 | `testkit.py` | Builds fake snapshots, runs a Dreamer the way the Rookery does, and stands in for wuji |
