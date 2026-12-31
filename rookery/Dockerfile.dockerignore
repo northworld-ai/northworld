@@ -2,5 +2,12 @@
 *
 !rookery/requirements.txt
 !rookery/agenthost
+!theme/northworld-tokens.css
+!theme/forgejo-favicon.svg
+!theme/fonts/OFL.txt
+!theme/fonts/ibm-plex-sans.woff2
+!theme/fonts/ibm-plex-mono-400.woff2
+!theme/fonts/ibm-plex-mono-500.woff2
+!theme/fonts/ibm-plex-mono-600.woff2
 **/__pycache__
 **/*.pyc

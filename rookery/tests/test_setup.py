@@ -1260,6 +1260,20 @@ def test_ui_look():
     assert ui.get("/ui/fonts/OFL.txt", headers=H).status_code == 404
 
 
+def test_ui_look_is_northworlds():
+    """The look is Northworld's theme/, not a copy: style.css carries its tokens from their first rule on, in
+    place of its marker, and the fonts and the icon are its files."""
+    ui = TestClient(ah.app, base_url="https://testserver")
+    css, own = ui.get("/ui/style.css").text, (web.ASSETS / "style.css").read_text()
+    tokens = (web.THEME / "northworld-tokens.css").read_text()
+    assert tokens.partition("*/\n\n")[2].startswith("/* --- Type") and tokens.partition("*/\n\n")[2] in css
+    assert web.TOKENS_HERE in own and web.TOKENS_HERE not in css and "Northworld's look, as variables" not in css
+    assert ui.get("/ui/favicon.svg").content == (web.THEME / "forgejo-favicon.svg").read_bytes()
+    for name in web.FONTS:
+        assert ui.get(f"/ui/fonts/{name}").content == (web.THEME / "fonts" / name).read_bytes(), name
+    assert not (web.ASSETS / "fonts").exists() and not (web.ASSETS / "favicon.svg").exists()
+
+
 
 def test_ui_home_link(monkeypatch):
     """With AGENTHOST_HOME_URL, the top bar leads back to the stack's home page; without one, it doesn't."""

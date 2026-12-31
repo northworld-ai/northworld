@@ -20,7 +20,6 @@ BUTTON = '<a class="btn" href="/ui/dreaming">How dreaming works</a>'
 WALKTHROUGH = ["The idea in one picture", "Five words", "One dream, step by step", "Bedtime", "The snapshot",
                "A Dreamer", "The Rookery is the gate", "How it shows up for the agent", "Who can write what",
                "What's left out on purpose"]
-UI = Path(web.__file__).parent / "ui"
 
 
 def signed_in() -> TestClient:
@@ -154,7 +153,7 @@ def test_nothing_is_loaded_from_outside(dreamers, monkeypatch):
     resources = re.findall(r'<link [^>]*href="([^"]+)"', page) + re.findall(r'\ssrc="([^"]+)"', page)
     assert sorted(resources) == ["/ui/favicon.svg", "/ui/style.css"]
     assert all(h.startswith(("/ui/", "#")) for h in re.findall(r'href="([^"]+)"', page))
-    css = (UI / "style.css").read_text()
+    css = web.style().body.decode()  # as served: the Rookery's rules and Northworld's tokens
     assert "http://" not in css and "https://" not in css and "@import" not in css
     assert set(re.findall(r'url\("([^"]+)"\)', css)) <= {f"fonts/{f}" for f in web.FONTS}
 
@@ -164,7 +163,7 @@ def test_it_uses_the_rookery_theme(dreamers):
     forbids it)."""
     page = signed_in().get("/ui/dreaming").text
     assert '<link rel="stylesheet" href="/ui/style.css">' in page and '<meta name="viewport"' in page
-    css = (UI / "style.css").read_text()
+    css = web.style().body.decode()  # as served: the Rookery's rules and Northworld's tokens
     used = {c for attr in re.findall(r'class="([^"]+)"', page) for c in attr.split()}
     unstyled = sorted(c for c in used if not re.search(rf"\.{re.escape(c)}(?![\w-])", css))
     assert unstyled == []

@@ -42,7 +42,7 @@
 #   home/        index.html, the home page the front door serves, and credentials.html
 #                (generated from providers/providers.toml: where model credentials live)
 #   theme/       the Northworld look ("Cradle"): northworld-tokens.css (the design
-#                tokens, shared by the home page and Forgejo's theme), its fonts
+#                tokens, shared by the home page, Forgejo's theme and the Rookery), its fonts
 #                (fonts/, served next to it), the Forgejo theme and logo, the
 #                link from Forgejo's top bar back to the home page, the MLflow
 #                theme, and the Multica theme (multica/, imported in Multica)
