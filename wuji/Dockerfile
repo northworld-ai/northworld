@@ -3,7 +3,9 @@ FROM python:3.12-slim
 RUN useradd --create-home --uid 10001 wuji
 WORKDIR /app
 
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md ./
+# The licence is at the repository's root, given to the build as the context `repo`.
+COPY --from=repo LICENSE ./
 COPY src ./src
 RUN pip install --no-cache-dir .
 
