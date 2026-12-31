@@ -57,7 +57,8 @@ assert on_agents == ["agent-door", "wuji"], on_agents
 assert svc["agent-door"]["networks"]["agents"]["aliases"] == ["multica.northworld.internal", "git.northworld.internal"]
 assert "agents" not in nets["rookery"] and "agents" not in nets["front-door"]
 assert sorted(n for n, ns in nets.items() if "rookery" in ns) == ["agents-init", "front-door", "rookery"]
-assert sorted(n for n, ns in nets.items() if "models" in ns) == ["front-door", "mlflow", "wuji"], "MLflow: wuji and your door only"
+assert sorted(n for n, ns in nets.items() if "models" in ns) == ["front-door", "mlflow", "rookery", "wuji"], \
+    "MLflow: wuji, your door, and the Rookery (it reads an agent's traces for its dreams); never an agent"
 # The Rookery and wuji build from the public repositories, and wuji uses the
 # bundled MLflow, with no settings at all.
 builds = {n: s["build"]["context"] for n, s in svc.items() if str(s.get("build", {}).get("context", "")).startswith("http")}
@@ -74,6 +75,7 @@ assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
 assert any("/heartbeat" in t for t in svc["rookery"]["healthcheck"]["test"]), \
     "the rookery gets a healthcheck, on its tokenless /heartbeat"
+assert env["MLFLOW_URL"] == "http://mlflow:5000", env  # dreams: the snapshot of an agent's model calls
 # The Rookery's Multica token is its own: only it and the bootstrap jobs see it, and no
 # agent container is built by this file at all. The sign-in codes it reads to create the
 # runtime accounts are in multica-api's logs, which only the host (the Docker socket)
