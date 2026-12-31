@@ -37,7 +37,7 @@ c = json.load(open(os.path.join(d, "config.json")))
 sources = {"setup.sh": "bootstrap/setup.sh", "providers.toml": "providers/providers.toml", "forgejo-init.sh": "bootstrap/forgejo-init.sh",
            "multica-init.py": "bootstrap/multica-init.py", "agents-init.py": "bootstrap/agents-init.py",
            "front-door.Caddyfile": "doors/front-door.Caddyfile", "agent-door.Caddyfile": "doors/agent-door.Caddyfile",
-           "index.html": "home/index.html", "northworld-tokens.css": "theme/northworld-tokens.css",
+           "index.html": "home/index.html", "credentials.html": "home/credentials.html", "northworld-tokens.css": "theme/northworld-tokens.css",
            "forgejo-theme.css": "theme/forgejo-theme.css", "forgejo-logo.svg": "theme/forgejo-logo.svg",
            "forgejo-favicon.svg": "theme/forgejo-favicon.svg", "mlflow-theme.css": "theme/mlflow-theme.css",
            "forgejo-extra-links.tmpl": "theme/forgejo-extra-links.tmpl",
@@ -131,6 +131,13 @@ assert set(re.findall(r'env "(\w+)"', home)) == set(page_env), "the page reads e
 assert "${" not in home, "the home page is not interpolated by Compose"
 assert "http://git.{{$domain}}{{$port}}/" in home
 assert 'fetch("/heartbeat"' in home and "hb-services" in home and "hb-agents" in home
+# The credentials page (generated from the provider table) is served by the front door and linked from Access.
+assert 'href="/credentials.html"' in home, "the home page's Access panel links the credentials page"
+assert any(c["source"] == "credentials.html" and c["target"] == "/srv/northworld/credentials.html"
+           for c in svc["front-door"]["configs"]), svc["front-door"]["configs"]
+cred = read("credentials.html")
+assert "{{" not in cred, "the credentials page is not a Caddy template"
+assert 'href="/"' in cred and "/northworld-tokens.css" in cred and 'fetch("/heartbeat"' in cred
 caddy = read("front-door.Caddyfile")
 assert re.search(r"root \* /srv/northworld\s+templates\s+file_server", caddy), "the front door renders the home page"
 assert re.search(r"handle\s+/heartbeat\s*\{[^}]*reverse_proxy rookery:8000", caddy), "the front door must proxy /heartbeat to the Rookery"
@@ -288,6 +295,8 @@ EOF
 # The provider table (providers/providers.toml) is valid, and its validator holds.
 python3 -I providers/providers.py check
 python3 -I providers/test_providers.py
+python3 -I providers/test_render.py
+python3 -I providers/render.py check
 echo "ok: the provider table validates, and so does its validator"
 
 PYTHONPYCACHEPREFIX=$tmp/pycache python3 -m py_compile bootstrap/multica-init.py bootstrap/agents-init.py
@@ -607,6 +616,10 @@ printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse 
   '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
+# A credential every agent holds is warned about, in the table's words; a gateway-held one is not.
+grep -q "so every agent container holds this one" "$tmp/wizard.out"
+grep -q "never enters an agent" "$tmp/wizard.out" && { echo "FAIL: the wizard warned about a gateway-held key"; exit 1; }
+grep -q "/credentials.html on the home page" "$tmp/wizard.out"
 grep -q "1 to 10 letters or digits" "$tmp/wizard.out"
 grep -q "'notarepo' isn't a git URL" "$tmp/wizard.out"
 grep -q "two repositories would be northworld/wuji" "$tmp/wizard.out"

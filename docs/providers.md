@@ -28,6 +28,7 @@ Today the table is read by its validator, its tests, the install wizard (`instal
 | `expect`, `expect_note` | optional. A pattern the value usually matches, and the warning when it doesn't. The wizard warns and carries on; it never refuses |
 | `risk` | what holding the secret there means, in plain words |
 | `leak` | what someone who gets the secret can do |
+| `revoke` | what to do after a leak |
 | `wuji_connection` | the wuji connection (in `wuji.toml`) that serves it. A `gateway` secret needs one, and no two providers share one |
 
 The order of the file is the order the wizard asks in. The first provider whose secret is set decides the harness an agent gets when it is added by name alone.

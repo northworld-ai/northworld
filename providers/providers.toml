@@ -53,6 +53,7 @@ expect = "^sk-ant-"
 expect_note = "that doesn't look like a `claude setup-token` login (sk-ant-oat…); using it anyway"
 risk = "MLflow cannot hold a subscription login, so every agent container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it."
 leak = "Whoever has the token can use your Claude subscription until you revoke it."
+revoke = "Revoke it in your Claude account, make a new one with `claude setup-token`, put it in `.env` and run `just up`. Every agent then uses the new one."
 wuji_connection = "anthropic-placeholder"
 
 [provider.ollama-key]
@@ -64,6 +65,7 @@ prompt = "Ollama Cloud key"
 hint = "Ollama Cloud: an API key from https://ollama.com/settings/keys, for OpenCode."
 risk = "Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded."
 leak = "Whoever has the key can run Ollama Cloud models on your account until you revoke it."
+revoke = "Delete the key at https://ollama.com/settings/keys, make another, put it in `.env` and run `just up`."
 wuji_connection = "ollama-cloud"
 
 [provider.codex-key]
@@ -77,4 +79,5 @@ expect = "^sk-"
 expect_note = "that doesn't look like an OpenAI API key (sk-…); using it anyway"
 risk = "Stored in MLflow, behind wuji. It never enters an agent: agents call wuji with their own tokens, and every call is recorded. Every call is billed to your OpenAI account."
 leak = "Whoever has the key can use your OpenAI account's API, and be billed to it, until you revoke it. A spend limit in OpenAI's dashboard caps what a leaked or runaway key costs."
+revoke = "Delete the key in OpenAI's dashboard (https://platform.openai.com/api-keys), make another, put it in `.env` and run `just up`."
 wuji_connection = "openai"

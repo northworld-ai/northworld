@@ -39,7 +39,8 @@
 #                agents-init.py: the first-start steps, safe to re-run
 #   doors/       front-door.Caddyfile (yours) and agent-door.Caddyfile (the
 #                agents'): what each door lets through
-#   home/        index.html, the home page the front door serves
+#   home/        index.html, the home page the front door serves, and credentials.html
+#                (generated from providers/providers.toml: where model credentials live)
 #   theme/       the Northworld look ("Cradle"): northworld-tokens.css (the design
 #                tokens, shared by the home page and Forgejo's theme), its fonts
 #                (fonts/, served next to it), the Forgejo theme and logo, the
@@ -148,6 +149,8 @@ services:
         target: /etc/caddy/Caddyfile
       - source: index.html
         target: /srv/northworld/index.html
+      - source: credentials.html
+        target: /srv/northworld/credentials.html
       - source: northworld-tokens.css
         target: /srv/northworld/northworld-tokens.css
       - source: mlflow-theme.css
@@ -573,6 +576,8 @@ configs:
     file: ./doors/agent-door.Caddyfile
   index.html:
     file: ./home/index.html
+  credentials.html:
+    file: ./home/credentials.html
   northworld-tokens.css:
     file: ./theme/northworld-tokens.css
   ibm-plex-sans.woff2:

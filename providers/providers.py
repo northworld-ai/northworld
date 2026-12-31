@@ -41,7 +41,7 @@ HELD_BY = ("gateway", "agent")
 HARNESS_KEYS = {"title": True, "multica_provider": True, "model": True}
 PROVIDER_KEYS = {
     "title": True, "harness": True, "secret": True, "held_by": True,
-    "prompt": True, "hint": True, "risk": True, "leak": True,
+    "prompt": True, "hint": True, "risk": True, "leak": True, "revoke": True,
     "expect": False, "expect_note": False,
     "wuji_connection": False,
 }
