@@ -42,7 +42,9 @@ OK = {"created": "Agent added. Its setup steps below finish on their own; this p
       "repair": "Setup checked again; anything missing is being redone below.",
       "dream": "Dream started. Bedtime waits for the agent to finish its task, then stops it; Dreams below "
                "shows how far it got.",
-      "delete": "Agent deleted.", "rebuild": "Image rebuilt."}
+      "delete": "Agent deleted.", "rebuild": "Image rebuilt.",
+      "reload": "Dreamers read again from the dreamers folder.",
+      "dreamers": "Dreamers saved. They run in this agent's next dream; its container is not touched."}
 STEP_TITLES = {"rookery": "Container and credentials", "forgejo_team": "Forgejo team", "multica_agent": "Multica agent",
                "dreams": "Dreams repository"}
 
@@ -115,7 +117,8 @@ def page(title: str, body: str, req: Request | None = None, error: str | None = 
     # No "Log out" when a proxy signs you in: it would sign you straight back in.
     logout = "" if req and by_bearer(req) else \
         f'<form method="post" action="{ROOT}/logout"><button>Log out</button></form>'
-    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">Add agent</a>{logout}</nav>'
+    nav = (f'<nav><a href="{ROOT}/">Agents</a> <a href="{ROOT}/new">Add agent</a> '
+           f'<a href="{ROOT}/dreamers">Dreamers</a>{logout}</nav>'
            if req and logged_in(req) else "")
     return HTMLResponse(
         f'<!doctype html><html><head><meta charset="utf-8"><title>{escape(title)} · AgentHost</title>'
@@ -213,13 +216,37 @@ def dreams_section(v: dict) -> str:
                  ("Started", escape(last.get("started") or "–")),
                  ("Window", escape(f'{last.get("from") or "–"} → {last.get("to") or "–"}')),
                  ("Outcome", escape(last.get("detail") or ("under way" if st == "running" else "–")))]
+        if last.get("dreamers"):
+            rows.append(("Dreamers", "<br>".join(escape(f"{k}: {t}") for k, t in last["dreamers"].items())))
     else:
         rows.append(("Last dream", "none yet"))
     rows.append(("Next window starts", escape(d["next_from"] or f"{ah.DREAM_FIRST_HOURS:g} h before its first dream")))
     button = ('<p class="muted">Dreaming: Start, Restart, Repair and Delete wait until it is over.</p>'
               if d["running"] else f'<p><a class="btn" href="{ROOT}/agents/{n}/dream">Dream now</a></p>')
     return ("<h2>Dreams</h2><table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows)
-            + "</table>" + button)
+            + "</table>" + button + dreamers_form(v))
+
+
+def dreamers_form(v: dict) -> str:
+    """One checkbox per Dreamer: valid ones can be turned on; one that is on but gone from the folder
+    (missing) or no longer valid stays listed, checked, so it can be turned off."""
+    n = escape(v["name"])
+    boxes = []
+    for x in v["dreamers"]:
+        usable = x["state"] == "ok" or x["on"]
+        note = {"missing": ' <span class="s s-failed">missing</span> gone from the dreamers folder: its dreams '
+                           "skip it",
+                "invalid": f' <span class="s s-failed">invalid</span> {escape(x.get("error", ""))}'}.get(x["state"], "")
+        boxes.append(f'<label class="check"><input type="checkbox" name="on" value="{escape(x["name"])}"'
+                     f'{" checked" if x["on"] else ""}{"" if usable else " disabled"}> <b>{escape(x["name"])}</b> '
+                     f'{escape(x["title"]) if x["title"] != x["name"] else ""}{note}</label>')
+    if not boxes:
+        return (f'<p class="muted">No Dreamers in <code>{escape(str(ah.DREAMERS_DIR))}</code>: a dream records only '
+                f'its <code>bedtime.md</code>. See <a href="{ROOT}/dreamers">Dreamers</a>.</p>')
+    return (f'<form method="post" action="{ROOT}/agents/{n}/dreamers" class="card">'
+            '<p><b>Dreamers</b></p><p class="muted">Each Dreamer turned on reads this agent\'s snapshot in its next dreams and writes one '
+            'file next to <code>bedtime.md</code>. Changing this doesn\'t touch its container.</p>'
+            + "".join(boxes) + '<button>Save Dreamers</button></form>')
 
 
 def harness_label(v: dict) -> str:
@@ -411,6 +438,55 @@ async def detail(req: Request, name: str):
             "<table>" + "".join(f"<tr><th>{k}</th><td>{val}</td></tr>" for k, val in rows) + "</table>"
             f"<p>{buttons(name, v['status'], repair=True, deleting=v['deleting'])}</p>")
     return page(name, body, req, refresh=f"/agents/{name}")
+
+
+def dreamer_row(x: dict) -> str:
+    state = (badge("failed") + " " + escape(x["error"])) if x["error"] else (badge("done") + " " + escape(x["about"] or ""))
+    services = "<br>".join(escape(f"{svc}: {s['image']}") + (" (built here)" if s["built"] else "")
+                           for svc, s in x["services"].items()) or "–"
+    limit = "–" if x["error"] else escape(ah.duration_text(x["timeout"]))
+    return (f'<tr><td><b>{escape(x["name"])}</b><br><small>{escape(x["title"] or "")}</small></td><td>{state}</td>'
+            f'<td>{limit}</td><td>{services}</td><td>{escape(", ".join(x["on_for"])) or "–"}</td></tr>')
+
+
+@ui.get("/dreamers")
+async def dreamers_page(req: Request):
+    r = await run_in_threadpool(ah.dreamers_view)
+    rows = "".join(dreamer_row(x) for x in r["dreamers"])
+    body = (f'<p class="muted">Dreamers are folders in <code>{escape(r["dir"])}</code> '
+            "(<code>AGENTHOST_DREAMERS_DIR</code>), each with a <code>compose.yaml</code>. They were read "
+            f'{escape(r["read"] or "never")}; add, change or remove a folder, then press Reload dreamers. '
+            "Turn them on for an agent on its page.</p>"
+            + (f'<p class="err">{escape(r["error"])}</p>' if r["error"] else "")
+            + '<table><tr><th>Dreamer</th><th>State</th><th>Time limit</th><th>Services</th><th>On for</th></tr>'
+            + (rows or '<tr><td colspan="5" class="muted">No Dreamers in the folder.</td></tr>') + "</table>"
+            + f'<form method="post" action="{ROOT}/dreamers/reload"><button>Reload dreamers</button></form>'
+            '<p class="muted">The Rookery reads each compose file itself and never hands it to Docker. A service may '
+            "only have <code>" + "</code>, <code>".join(ah.SERVICE_KEYS) + "</code>; anything else is refused, and "
+            "that Dreamer can't be turned on. Every container is made from the Rookery's own template: uid 1000, no "
+            "capabilities, a read-only root filesystem, limits, a time limit, and a network that reaches nothing "
+            "outside its run.</p>")
+    return page("Dreamers", body, req)
+
+
+@ui.post("/dreamers/reload")
+async def dreamers_reload(req: Request):
+    await run_in_threadpool(ah.reload_dreamers)
+    return go("/dreamers", "reload")
+
+
+@ui.post("/agents/{name}/dreamers")
+async def save_dreamers(req: Request, name: str):
+    body = (await req.body())[:200_000].decode(errors="replace")
+    on = urllib.parse.parse_qs(body).get("on", [])
+    try:
+        await run_in_threadpool(ah.set_dreamers, name, ah.DreamersOn(on=on))
+    except HTTPException as e:
+        return page("Error", f'<p><a href="{ROOT}/agents/{escape(name)}">Back</a></p>', req, problem(e),
+                    status=e.status_code)
+    except ValidationError as e:
+        return page("Error", "", req, problem(e), status=422)
+    return go(f"/agents/{name}", "dreamers")
 
 
 @ui.get("/agents/{name}/{action}")

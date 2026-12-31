@@ -208,7 +208,10 @@ def test_dream_now_on_an_idle_agent(dreamy):
     assert ah.state["nw50"]["dream"]["to"] == "2026-12-31T04:12:00Z"
     # The snapshot: what it held, and that it is gone.
     (snap,) = dreamy["seen"]["nw50"]
-    assert set(snap) == {"bedtime.md", "mlflow/traces.jsonl"} and snap["bedtime.md"].decode() == md
+    # The snapshot's bedtime.md is the record's without its Dreamers' outcomes (written before they run).
+    assert "## Dreamers\n\nNone is turned on for this agent.\n" in md
+    assert set(snap) == {"bedtime.md", "mlflow/traces.jsonl"}
+    assert snap["bedtime.md"].decode() == md.replace("## Dreamers\n\nNone is turned on for this agent.\n\n", "")
     lines = [json.loads(x) for x in snap["mlflow/traces.jsonl"].decode().splitlines()]
     assert [x["trace_id"] for x in lines] == ["tr-0000", "tr-0001", "tr-0002"]  # oldest first
     assert [x["spans"][0]["outputs"]["content"][0]["name"] for x in lines] == ["Bash", "Edit", "Bash"]
@@ -224,6 +227,7 @@ def test_dream_now_on_an_idle_agent(dreamy):
     # The API and the page show it.
     v = c.get("/agents/nw50", headers=H).json()["dream"]
     assert v == {"on": True, "running": False, "next_from": "2026-12-31T04:12:00Z", "last": last}
+    assert last["dreamers"] is None
 
 
 def test_busy_agent_is_never_interrupted(dreamy):

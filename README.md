@@ -73,14 +73,53 @@ A **dream** runs **bedtime** for one agent: it stops the agent safely, takes a s
    - `mlflow/traces.jsonl`: the agent's model calls in the window, oldest first, one JSON object per line: the trace's info and tags, and its spans with their inputs and outputs in full. Whose calls they are is the `wuji.token` tag, the name of the token wuji verified, never `multica.agent`, which the container sends about itself. At most `AGENTHOST_DREAM_TRACES_MAX_MB` (128): past that the window's first calls are kept and the manifest says so.
    - `bedtime.md`: the manifest: the agent, the dream, its window, and what each source returned (counts, errors, truncation).
    - No credentials: every one AgentHost holds for the agent, and its own, is replaced by `[REDACTED]` wherever it appears (in a tool call's output, say), and the manifest counts them.
-4. **Record the dream.** `<dream>/bedtime.md` is committed to `dreams/<name>`, one commit per dream, and `/dreams` is brought up to date while the agent is still stopped. The dream is named after its window's end, in UTC: `2026-12-31T041200Z`.
-5. **Clean up and restore**, whatever happened: the snapshot is deleted, and the agent is started again if it was running before bedtime.
+4. **Dreamers.** Every [Dreamer](#dreamers-compose-files-configured-at-run-time) turned on for the agent runs on the snapshot, all at once. Each one's output, if it passes the checks, becomes `<dream>/<dreamer>.md`.
+5. **Record the dream.** `<dream>/bedtime.md`, now listing each Dreamer's outcome, and the Dreamers' files are committed to `dreams/<name>`, one commit per dream, and `/dreams` is brought up to date while the agent is still stopped. The dream is named after its window's end, in UTC: `2026-12-31T041200Z`.
+6. **Clean up and restore**, whatever happened: the snapshot is deleted, and the agent is started again if it was running before bedtime.
 
 **The window** runs from the previous dream's end (kept in `agents.json`, `dream.to`) to the moment the agent stopped. An agent's first dream starts `AGENTHOST_DREAM_FIRST_HOURS` (24) before it. Only a recorded dream moves it: a skipped or failed one leaves it, and the next dream covers that time too.
 
 **Bedtime's stop is not a stop here.** It doesn't set `stopped`. An agent you stopped still dreams (the snapshot doesn't need it running) and stays stopped afterwards, and so does one you stop during its dream. One dream per agent at a time: while one runs, a second, and Start, Restart, Repair and Delete, are refused (`409`); Stop is not. A dream cut short by AgentHost stopping is recorded as failed when it starts again, which also starts the agent (it isn't stopped here).
 
-There are no Dreamers yet: a dream records its `bedtime.md` only.
+### Dreamers: compose files, configured at run time
+
+A **Dreamer** is a folder in the dreamers directory, `AGENTHOST_DREAMERS_DIR` (default `/dreamers`; AgentHost only reads it, so mount it read-only), named like an agent, with a `compose.yaml` and whatever it builds:
+
+```yaml
+# <dreamers dir>/activity/compose.yaml
+x-dreamer:
+  title: Activity
+  about: Counts what happened in the window
+  timeout: 10m          # optional, default 10m, at most 60m
+  model: false          # `true` is not supported yet
+services:
+  dreamer:              # required: the service that gets /snapshot and /out
+    build: .            # or `image: registry/name:tag`
+    command: ["python", "/app/activity.py"]
+    environment: {LEVEL: brief}
+  helper:               # optional extra services, e.g. a small classifier server
+    image: example/classifier:1.2
+```
+
+AgentHost reads the folder when it starts and on **Reload dreamers** (the Dreamers page, or `POST /dreamers/reload`). Adding a Dreamer needs no change to AgentHost: add its folder and press Reload. The Dreamers page lists each one; one AgentHost can't use is listed with the reason, and can't be turned on. Turn Dreamers on per agent with the checkboxes on its page (or `PUT /agents/{name}/dreamers`). The choice is kept in the agent's record, not in its container's config, so changing it never recreates the container. A Dreamer that is turned on and then disappears from the folder is shown as missing, and its dreams record it as `skipped: missing`.
+
+**AgentHost never hands a compose file to Docker**, and never runs `docker compose`. It parses the file itself and keeps only this subset:
+
+- per service: `image`, or `build` (a folder, or `{context, dockerfile}`, inside the Dreamer's folder); `command`, `entrypoint`, `working_dir`; and `environment`, as a map of literal values. Interpolation (`${VAR}`, `$VAR`) is refused; `$$` is a literal `$`, as in compose. Names follow the same rules as an agent's `env`, so nothing that looks like a credential goes in a Dreamer's compose file, and `DREAM_*` are AgentHost's;
+- at the top: `x-dreamer` (`title`, `about`, `timeout`, `model`) and `services`, which must include `dreamer`.
+
+**Every other key is refused, by name**: `volumes`, `privileged`, `cap_add`, `network_mode`, `ports`, `devices`, `user`, `pid`, `security_opt`, `deploy`, and so on, and the top-level `networks`, `volumes`, `secrets` and `configs`. A `build` is built through the Docker API from the Dreamer's folder, tagged `agenthost/dreamer-<name>:<content hash>`, so a changed folder is built again (after a Reload). An `image` is pulled when it isn't there.
+
+**A run.** Every container a Dreamer gets is made from AgentHost's own template: uid 1000, no capabilities, `no-new-privileges`, a read-only root filesystem with a small `/tmp` in memory, CPU, memory and PID limits (`AGENTHOST_DREAMER_CPUS`, `_MEMORY_MB`, `_PIDS_LIMIT`), no restart, and no credential of any kind. Each run has a private network of its own, `internal`, on which its services find each other by service name and reach nothing else. Only `dreamer` gets mounts, both volumes: the snapshot read-only at `/snapshot`, and an empty `/out`. It also gets `DREAM_AGENT`, `DREAM_FROM` and `DREAM_TO`. The helpers start first. When `dreamer` exits, or at its time limit, everything the run made is removed. At most `AGENTHOST_DREAMERS_PARALLEL` (4) Dreamers run at once; none sees another's output.
+
+**The outcome** of each Dreamer, in `bedtime.md` and on the agent page, is one of:
+
+- `ok`: it exited 0 and left exactly one file, `/out/dream.md`, that is UTF-8 text, at most `AGENTHOST_DREAMER_OUTPUT_MAX_KB` (256), and holds none of the credentials AgentHost holds for this agent (an exact match: AgentHost issued them all). It is committed as `<dream>/<dreamer>.md`, in the same commit as `bedtime.md`.
+- `nothing`: it exited 0 and left nothing.
+- `failed: <why>`: it exited non-zero, hit its time limit, or its output failed a check. Nothing of it is committed.
+- `skipped: missing` (or `skipped: invalid (<why>)`): it is turned on, but is gone from the folder, or no longer valid.
+
+A Dreamer that fails fails only itself: the dream is still recorded, and the window moves.
 
 ### wuji: model calls through MLflow
 
@@ -105,7 +144,8 @@ Which model an agent uses is otherwise chosen in Multica.
 - **Ownership:** the service only touches containers named `agenthost-*` that carry the `agenthost.managed=true` label. A name that collides with an unmanaged container returns `409`.
 - **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage. When `agenthost/images/` changes (a new `entrypoint.sh` with a new AgentHost), the image is rebuilt on the next start, reusing cached layers, and each agent moves to it then.
 - **Secrets** (yours, each agent's Forgejo, wuji and Multica tokens, `MULTICA_TOKEN`, the Forgejo team and dreams tokens, the Claude login) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
-- **Dreams:** bedtime never interrupts a task, and its stop is not a stop here (see [Dreams](#dreams-bedtime-and-dream-now)). Its snapshot is made by AgentHost alone: it reads MLflow (which has no login) for the agent's own calls only, by the token wuji verified, replaces every credential it holds wherever one appears, and puts the files on a volume of their own that no agent container mounts and that is deleted when the dream ends. Only `bedtime.md` is committed.
+- **Dreams:** bedtime never interrupts a task, and its stop is not a stop here (see [Dreams](#dreams-bedtime-and-dream-now)). Its snapshot is made by AgentHost alone: it reads MLflow (which has no login) for the agent's own calls only, by the token wuji verified, replaces every credential it holds wherever one appears, and puts the files on a volume of their own that no agent container mounts and that is deleted when the dream ends. Only `bedtime.md` and the Dreamers' checked outputs are committed.
+- **Dreamers:** a Dreamer's compose file is never given to Docker; AgentHost keeps an image or build, a command and literal environment values, refuses every other key, and makes every container from its own template: uid 1000, no capabilities, read-only root, limits, a time limit, an internal network of its own, no host mounts and no credentials (see [Dreamers](#dreamers-compose-files-configured-at-run-time)). A Dreamer's *build* runs with Docker's default build network, like the agent image's. Its output is committed only after the checks, including that it holds none of the agent's credentials.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
 - **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off. One exception: `GET /heartbeat` answers without the token, for the Northworld home page (the front door proxies it). It reports states only — compose services (name, state, health; set `AGENTHOST_HEARTBEAT_STACK` to name the stack, else it is detected), agent names, statuses and capacity in use, and, with a provider table (`AGENTHOST_PROVIDERS_FILE`) and `AGENTHOST_PROVIDERS_ON` (the names of the providers whose secret is set, which Northworld sets), a `providers` list of each one's name, title, who holds its secret (`gateway` or `agent`) and whether it is on — never env, secrets, error texts or logs.
 - **Audit:** every mutation logs one JSON line to stdout (`docker logs agenthost`).
@@ -135,6 +175,9 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 | `POST` | `/agents/{name}/repair` | check every setup step again and redo what is missing |
 | `POST` | `/agents/{name}/stop` | stop, and keep it stopped until it is started here (see [Behaviour on restart](#behaviour-on-restart)) |
 | `POST` | `/agents/{name}/dream` | Dream now: run bedtime in the background (`202`); `dream.last` in the agent shows its progress and outcome (see [Dreams](#dreams-bedtime-and-dream-now)). `409` while one runs, `422` without `MLFLOW_URL` and the dreams repository |
+| `PUT` | `/agents/{name}/dreamers` | which Dreamers run in its dreams: `{"on": ["activity"]}`. `422` for one that isn't valid; one already on may stay on. Never recreates its container |
+| `GET` | `/dreamers` | the Dreamers in `AGENTHOST_DREAMERS_DIR` as last read, each valid or with why not, and which agents have it on |
+| `POST` | `/dreamers/reload` | read the dreamers folder again |
 | `DELETE` | `/agents/{name}` | remove the container, its home, dreams and snapshot volumes, archive its dreams repository, delete its Forgejo user's tokens and SSH keys and stop it signing in, and revoke its wuji and Multica tokens (the Forgejo user and the Multica account are kept). `502` while any of them can't be revoked, or the repository archived: the agent is kept, marked `deleting`; delete again to finish |
 | `GET` | `/agents/{name}/logs?tail=200` | container logs with secrets redacted |
 | `POST` | `/images/rebuild` | rebuild the agent image with the latest upstream CLIs; each agent is recreated with it on its next start/restart |
@@ -209,6 +252,8 @@ uv venv && uv pip install -r requirements.txt pytest httpx && PYTHONPATH=. .venv
 `tests/test_forgejo_ssh.py` registers an agent's SSH key on a real Forgejo and pushes a branch of a private repository over SSH with it, and checks the message when Forgejo refuses the key. It also checks the agent's dreams repository there: AgentHost makes it with a token like Northworld's dreams user's, the agent's own token (with its user in a write-everything team) can neither see it nor push to it, a dream written to it reaches the copy, and delete archives it. With Docker it runs `codeberg.org/forgejo/forgejo:15-rootless` (`FORGEJO_IMAGE`), makes the key pair in a real home volume and pushes from a container on the agents' network. Without Docker, point `FORGEJO_BIN` at a Forgejo 15 binary. With neither, it is skipped. It also records a dream there: one commit through the contents API.
 
 `tests/test_bedtime.py` covers dreams against the same stubs and a stub MLflow: the safe stop (a busy agent is never paused or stopped, a claim that lands while it is frozen is waited for, the skip at the deadline), the window, the snapshot and its cap, the record, and the restore. With `MLFLOW_PYTHON` set to a Python that has `mlflow` (3.17), it also takes a snapshot from a real MLflow server it starts (a few minutes).
+
+`tests/test_dreamers.py` covers Dreamers without Docker: the registry against stub folders (each refused key, interpolation, secret-looking names, a missing `dreamer` service, invalid YAML, builds outside the folder), turning them on and off (which never recreates the container), and runs against a fake Docker that records every option: the template on every service, and each outcome (nothing, a non-zero exit, the time limit, two files, invalid UTF-8, too large, a credential in it), none of which is committed. `tests/test_app.py::test_a_dreamer_runs_in_the_template` runs a real one on a Docker host.
 
 ## License
 
