@@ -45,6 +45,7 @@ def retire(n: str, a: dict):
 def archive(n: str):
     """On delete: nothing of the agent's is kept here to make read-only."""
 
+
 # --- wuji --------------------------------------------------------------------
 def wuji(method: str, path: str, body=None):
     """Call wuji's token admin API, at WUJI_ADMIN_URL (never its gateway, which has no /tokens). Errors become

@@ -289,22 +289,29 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         assert r.status_code == 201, r.text
         assert r.json()["forgejo_user"] == "ahtest-f1" and "fj-agent-token-" not in r.text
         assert FakeForgejo.users["ahtest-f1"]["full_name"] == "AgentHost f1"
-        c1, c2, c3, *rest = FakeForgejo.calls
-        key_calls = [c for c in rest if "/keys" in c[1]]  # then the team's and the dreams repository's calls
-        assert auth(c1) == auth(c2) == "token fj-admin-token" and c3[1] == "/api/v1/users/ahtest-f1/tokens"
-        assert auth(c3).startswith("Basic ")
-        # The SSH key pair is made in its home volume; its public key is registered with the admin token.
-        assert [(m, p.partition("?")[0]) for m, p, _, _ in key_calls] == [
-            ("GET", "/api/v1/users/ahtest-f1/keys"), ("POST", "/api/v1/admin/users/ahtest-f1/keys")]
-        assert all(auth(c) == "token fj-admin-token" for c in key_calls)
+        # Step 1 with the admin token (the user's own token minted signed in as it), the SSH key pair made in its
+        # home volume and its public key registered with the admin token; then step 2 with the team's token, and
+        # step 4 with the dreams token.
+        admin, team, dreams = "token fj-admin-token", "token fj-team-token", f"token {FakeForgejo.DREAMS_TOKEN}"
+        got = [(c[0], c[1].partition("?")[0], "Basic" if auth(c).startswith("Basic ") else auth(c))
+               for c in FakeForgejo.calls]
+        assert got == [("GET", "/api/v1/users/ahtest-f1", admin), ("POST", "/api/v1/admin/users", admin),
+                       ("POST", "/api/v1/users/ahtest-f1/tokens", "Basic"),
+                       ("GET", "/api/v1/users/ahtest-f1/keys", admin),
+                       ("POST", "/api/v1/admin/users/ahtest-f1/keys", admin),
+                       ("GET", "/api/v1/orgs/northworld/teams", team),
+                       ("PUT", "/api/v1/teams/7/members/ahtest-f1", team),
+                       ("GET", "/api/v1/repos/dreams/f1", dreams), ("POST", "/api/v1/orgs/dreams/repos", dreams),
+                       ("GET", "/api/v1/repos/dreams/f1/contents/README.md", dreams),
+                       ("POST", "/api/v1/repos/dreams/f1/contents/README.md", dreams),
+                       ("GET", "/api/v1/repos/dreams/f1/archive/main.tar.gz", dreams)], got
         pub = ah.dk.containers.run(ah.IMAGE, entrypoint=["cat", "/home/node/.ssh/id_ed25519.pub"],
                                    volumes={"ahtest-f1-home": {"bind": "/home/node", "mode": "ro"}},
                                    remove=True).decode()
         assert [k["key"] for k in FakeForgejo.keys["ahtest-f1"]] == [" ".join(pub.split()[:2])]
         assert "SSH key SHA256:" in r.json()["setup"]["steps"][0]["detail"]
         assert client.post("/agents/f1/restart", headers=H).status_code == 200
-        assert len(FakeForgejo.keys["ahtest-f1"]) == 1 \
-            and len([c for c in FakeForgejo.calls if c[0] == "POST" and "/users" in c[1]]) == 3
+        assert len(FakeForgejo.keys["ahtest-f1"]) == 1 and len([c for c in FakeForgejo.calls if c[0] == "POST"]) == 5
         env = ah.dk.api.inspect_container("ahtest-f1")["Config"]["Env"]
         assert "FORGEJO_USER=ahtest-f1" in env and "FORGEJO_TOKEN=fj-agent-token-1" in env
         assert not any("fj-admin-token" in e for e in env)  # the admin token never reaches an agent

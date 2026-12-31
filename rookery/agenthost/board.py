@@ -51,6 +51,7 @@ def retire(n: str, a: dict):
 def archive(n: str):
     """On delete: the agent's runtime account is kept as it is, for its history; there is nothing to archive."""
 
+
 def workspace() -> str:
     return MULTICA_WORKSPACE
 
@@ -239,12 +240,8 @@ def multica_agent(n: str) -> str:
     return f"{agent_name(n)} in Multica (created: {provider}, {model})"
 
 
-def agent_step(n: str) -> str:
-    """Setup step 3, one look: multica_agent, looked up when called (so a test can replace it)."""
-    return multica_agent(n)
-
-
-AGENT = ("multica_agent", agent_step)  # setup step 3: (its name, one look), waiting for the container's runtime
+# Setup step 3: (its name, one look, looked up when called), waiting for the container's runtime.
+AGENT = ("multica_agent", lambda n: multica_agent(n))
 
 
 def share_runtimes(n: str, call, mine: list):

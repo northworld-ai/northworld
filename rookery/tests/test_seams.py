@@ -14,15 +14,18 @@ import pytest
 
 ROOKERY = Path(__file__).resolve().parents[1]
 PACKAGE = ROOKERY / "agenthost"
-OWNER = {"forgejo": "forge.py", "multica": "board.py"}  # a service, and the one module that may name it
-EXEMPT = {"config.py"}  # every setting is read there, by its name in .env
+OWNER = {"forgejo": PACKAGE / "forge.py", "multica": PACKAGE / "board.py"}  # a service, and the one module naming it
+EXEMPT = {PACKAGE / "config.py"}  # every setting is read there, by its name in .env
+LOOKUPS = {"getattr", "hasattr", "setattr", "delattr"}  # a string there is a name in code
+NAMESPACES = {"globals", "vars", "locals"}
 QUOTED = re.compile(r'"[^"\n]*"|(?<!\w)\'[^\'\n]*\'(?!\w)|`[^`\n]*`')  # not an apostrophe (an agent's)
 CONTRACT = ("CREDENTIAL", "SOURCES", "enroll", "agent_env", "summary", "retire", "archive")
 
 
 def said(path: Path) -> list[tuple[int, str]]:
     """What a module says as code: every name in it (variables, attributes, functions, classes, arguments, imports),
-    its comments and its docstrings, with anything quoted in a comment or docstring taken out (a state key or a wire
+    every string it decides by (one side of a comparison, a name looked up with getattr() or in globals()), its
+    comments and its docstrings, with anything quoted in a comment or docstring taken out (a state key or a wire
     name, which are data). Its other strings are data too, and left out: text the UI or an error shows (the goldens
     hold that still), state keys, step names and the names on the wire. The package's own docstring is the audit
     documentation, and is left out as docs are."""
@@ -40,9 +43,19 @@ def said(path: Path) -> list[tuple[int, str]]:
             out.append((getattr(node, "lineno", 0), node.name))
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             out += [(node.lineno, n) for n in node.names]
+        decided = []
+        if isinstance(node, ast.Compare):
+            decided = [node.left, *node.comparators]
+            decided += [e for x in decided if isinstance(x, (ast.Tuple, ast.List, ast.Set)) for e in x.elts]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in LOOKUPS:
+            decided = node.args[1:2]
+        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call) \
+                and isinstance(node.value.func, ast.Name) and node.value.func.id in NAMESPACES:
+            decided = [node.slice]
+        out += [(x.lineno, x.value) for x in decided if isinstance(x, ast.Constant) and isinstance(x.value, str)]
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             doc = ast.get_docstring(node, clean=False)
-            if doc and not (isinstance(node, ast.Module) and path.name == "__init__.py" and path.parent == PACKAGE):
+            if doc and not (isinstance(node, ast.Module) and path == PACKAGE / "__init__.py"):
                 out.append((node.body[0].lineno, QUOTED.sub("", doc)))
     for tok in tokenize.generate_tokens(io.StringIO(src).readline):
         if tok.type == tokenize.COMMENT:
@@ -51,26 +64,30 @@ def said(path: Path) -> list[tuple[int, str]]:
 
 
 def modules() -> list[Path]:
-    return sorted(p for p in PACKAGE.rglob("*.py") if p.name not in EXEMPT and "__pycache__" not in p.parts)
+    return sorted(p for p in PACKAGE.rglob("*.py") if p not in EXEMPT and "__pycache__" not in p.parts)
 
 
 @pytest.mark.parametrize("service", sorted(OWNER))
 def test_only_its_role_names_a_service(service):
     """A module that isn't the service's role reaches it through the role (forge.enroll, board.claimed_tasks), and
     says what it does in the roles' words: the forge, the board."""
-    found = [f"{p.relative_to(ROOKERY)}:{line}: {text.strip()[:100]}" for p in modules() if p.name != OWNER[service]
+    found = [f"{p.relative_to(ROOKERY)}:{line}: {text.strip()[:100]}" for p in modules() if p != OWNER[service]
              for line, text in said(p) if service in text.lower()]
     assert found == [], "\n".join(found)
 
 
 def test_the_check_finds_a_mention(tmp_path):
-    """The check sees names, comments and docstrings, and only those: a quoted name and plain text are data."""
+    """The check sees names, strings code decides by, comments and docstrings; a quoted name in prose and the text a
+    module shows are data."""
     p = tmp_path / "m.py"
     p.write_text('"""Reads the forge."""\nimport x\n\n\ndef f(a):\n    """It calls `forgejo_x`."""\n'
                  '    return a["forgejo"] + "Forgejo user"  # see "multica"\n\n\n'
-                 'def g():\n    return x.forgejo_pages()  # the agent\'s Multica, and \'its\'\n')
-    assert [(line, t.strip()) for line, t in said(p) if "forgejo" in t.lower() or "multica" in t.lower()] \
-        == [(11, "forgejo_pages"), (11, "# the agent's Multica, and")]
+                 'def g(k):\n    if k in ("wuji", "multica") or k == "forgejo":\n'
+                 '        return getattr(x, "forgejo_retire"), globals()["multica_revoke"]\n'
+                 '    return x.forgejo_pages()  # the agent\'s Multica, and \'its\'\n')
+    assert sorted((line, t.strip()) for line, t in said(p) if "forgejo" in t.lower() or "multica" in t.lower()) \
+        == [(11, "forgejo"), (11, "multica"), (12, "forgejo_retire"), (12, "multica_revoke"),
+            (13, "# the agent's Multica, and"), (13, "forgejo_pages")]
 
 
 def test_every_role_offers_the_same_set():

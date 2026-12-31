@@ -296,7 +296,7 @@ def join_team(n: str):
           else a["setup"]["forgejo_team"]["detail"])
 
 
-TEAM = ("forgejo_team", join_team)  # setup step 2: (its name, what does it)
+TEAM = ("forgejo_team", lambda n: join_team(n))  # setup step 2: (its name, what does it, looked up when called)
 
 
 # --- Step 4: the dreams repository and its copy at /dreams --------------------
@@ -435,7 +435,7 @@ def dreams_step(n: str):
     audit("dreams", n, None if a["setup"]["dreams"]["state"] == "done" else a["setup"]["dreams"]["detail"])
 
 
-DREAMS = ("dreams", dreams_step)  # setup step 4
+DREAMS = ("dreams", lambda n: dreams_step(n))  # setup step 4, as TEAM
 
 
 def dreams_commit(n: str, files: list[tuple[str, bytes]], message: str):
