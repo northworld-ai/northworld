@@ -394,7 +394,7 @@ def test_multica_account_per_agent(client, monkeypatch):
 
 
 def test_wuji_unreachable(client, monkeypatch):
-    monkeypatch.setattr(ah, "WUJI_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(ah, "WUJI_ADMIN_URL", "http://127.0.0.1:9")  # its token admin API
     r = client.post("/agents", json=spec("w4"), headers=H)
     assert r.status_code == 502 and "wuji: cannot reach" in r.text
     assert ah.state["w4"]["wuji"] is None

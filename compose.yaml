@@ -63,7 +63,9 @@
 #     Multica token never enters an agent container, so nothing an agent can
 #     read can act as you or reach another workspace.
 #   * The Rookery holds the Docker socket and the admin tokens, and is never on
-#     the agents' network. MLflow holds the provider keys; only wuji calls it.
+#     the agents' network. It issues the agents' wuji tokens on the control network,
+#     where wuji's token admin API alone listens. MLflow holds the provider keys; only
+#     wuji calls it.
 #   * Each service mounts only its own share of the generated secrets.
 #   * Your front door signs you in to everything, but only for a browser that
 #     holds the northworld_you cookie, which it hands out for your password or
@@ -452,10 +454,20 @@ services:
     # routes answer 401) arrive in its share of the secrets volume.
     environment:
       WUJI_MLFLOW_URL: http://mlflow:5000
+      # Its token admin API (the Rookery's: issue, list and revoke tokens) is a listener
+      # of its own, bound to wuji's address on the control network alone: the name
+      # wuji-admin, which only that network has (below). No agent is on it, so nothing an
+      # agent can reach answers /tokens. The gateway, on 8080, has no /tokens at all.
+      WUJI_ADMIN_HOST: wuji-admin
+      WUJI_ADMIN_PORT: "8081"
     volumes:
       - wuji-data:/data
       - {type: volume, source: secrets, target: /run/northworld/wuji, read_only: true, volume: {subpath: wuji}}
-    networks: [agents, control, models]
+    networks:
+      agents: {}
+      control:
+        aliases: [wuji-admin]
+      models: {}
 
   # --- The Rookery: creates and supervises the agents -------------------------
   rookery:
@@ -506,6 +518,8 @@ services:
       AGENTHOST_DREAM_TZ: ${AGENTHOST_DREAM_TZ:-UTC}
       MULTICA_WORKSPACE: northworld
       WUJI_URL: http://wuji:8080
+      # wuji's token admin API, on the control network only (see wuji above).
+      WUJI_ADMIN_URL: http://wuji-admin:8081
       # Whose containers the heartbeat reports on the home page: this compose project.
       AGENTHOST_HEARTBEAT_STACK: northworld
       # Its top bar links back to the home page.
@@ -568,6 +582,7 @@ networks:
   # recreates the agents it starts on the new one, their homes kept.
   agents:
     name: northworld-agents
+  # The Rookery and wuji alone: wuji's token admin API listens here and nowhere else.
   control:
     name: northworld-control
   rookery: {}

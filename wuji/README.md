@@ -37,17 +37,23 @@ Out of scope here: context rewriting.
 The forgejo pattern: the rookery asks `wuji` for a token, using `wuji`'s admin token, and
 hands that token to the agent. One token per agent. Tokens can be revoked one at a time.
 
+The token admin API is not on the gateway the agents call: it is a listener of its own,
+on `WUJI_ADMIN_HOST:WUJI_ADMIN_PORT` (`127.0.0.1:8081` unless set), sharing the one token
+list, so a token issued there works on the gateway at once. The gateway has no `/tokens`
+at all. Bind it only where agents can't connect: in Northworld it is `wuji-admin:8081`, a
+name wuji has on the control network alone, which the rookery is on and no agent is.
+
 ```
 # issue (the token is shown once, here only)
-curl -s -X POST http://wuji:8080/tokens -H "Authorization: Bearer $WUJI_ADMIN_TOKEN" \
+curl -s -X POST http://wuji-admin:8081/tokens -H "Authorization: Bearer $WUJI_ADMIN_TOKEN" \
      -H 'content-type: application/json' -d '{"name": "bernard-north"}'
 # -> {"id": "8986ddd15ea46261", "name": "bernard-north", "created_at": "...", "token": "wuji_..."}
 
 # list (no token values)
-curl -s http://wuji:8080/tokens -H "Authorization: Bearer $WUJI_ADMIN_TOKEN"
+curl -s http://wuji-admin:8081/tokens -H "Authorization: Bearer $WUJI_ADMIN_TOKEN"
 
 # revoke one
-curl -s -X DELETE http://wuji:8080/tokens/8986ddd15ea46261 -H "Authorization: Bearer $WUJI_ADMIN_TOKEN"
+curl -s -X DELETE http://wuji-admin:8081/tokens/8986ddd15ea46261 -H "Authorization: Bearer $WUJI_ADMIN_TOKEN"
 ```
 
 The agent sends its token as `X-Wuji-Token: wuji_...` on every call. On the OpenAI route
@@ -193,7 +199,8 @@ Environment:
 | `WUJI_SYNC_INTERVAL` | `[mlflow].sync_interval` (600) | Seconds between catalog syncs; `0` syncs only at startup and on unknown models. |
 | `WUJI_MLFLOW_URL` | `[mlflow].url` | Required (or `[mlflow].url`): the MLflow server, e.g. `http://mlflow:5000` or `https://mlflow.example.com`. No default; without one `wuji` exits with an error before it makes any request. In the Northworld stack its compose sets `http://mlflow:5000`. |
 | `WUJI_CONFIG` | `wuji.toml` | |
-| `WUJI_HOST` / `WUJI_PORT` | `0.0.0.0` / `8080` | |
+| `WUJI_HOST` / `WUJI_PORT` | `0.0.0.0` / `8080` | The gateway, which the agents call. |
+| `WUJI_ADMIN_HOST` / `WUJI_ADMIN_PORT` | `127.0.0.1` / `8081` | The token admin API, and nothing else of wuji's: an address, or a name to bind to its addresses. Never where agents can connect. The port is not `WUJI_PORT`. |
 | `WUJI_LOG_LEVEL` | `INFO` | |
 
 ```

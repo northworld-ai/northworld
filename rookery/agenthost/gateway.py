@@ -5,7 +5,9 @@ import urllib.parse
 from datetime import datetime, timezone
 
 from agenthost.client import gone_is_fine, json_call
-from agenthost.config import CLAUDE_CODE_OAUTH_TOKEN, MLFLOW_URL, WUJI_ADMIN_TOKEN, WUJI_AGENT_URL, WUJI_URL
+from agenthost.config import (
+    CLAUDE_CODE_OAUTH_TOKEN, MLFLOW_URL, WUJI_ADMIN_TOKEN, WUJI_ADMIN_URL, WUJI_AGENT_URL, WUJI_URL,
+)
 from agenthost.state import (
     audit, dreamer_registry, dreamer_token_trouble, dreamer_tokens, lock, log, save_dreamer_tokens, state,
 )
@@ -17,8 +19,9 @@ def wuji_configured() -> bool:
 
 
 def wuji(method: str, path: str, body=None):
-    """Call wuji's admin API. Errors become ApiError("wuji: ...") so they land in last_error."""
-    return json_call("wuji", WUJI_URL, path, method, body, {"Authorization": f"Bearer {WUJI_ADMIN_TOKEN}"})
+    """Call wuji's token admin API, at WUJI_ADMIN_URL (never its gateway, which has no /tokens). Errors become
+    ApiError("wuji: ...") so they land in last_error."""
+    return json_call("wuji", WUJI_ADMIN_URL, path, method, body, {"Authorization": f"Bearer {WUJI_ADMIN_TOKEN}"})
 
 
 def wuji_revoke_token(token_id: str):

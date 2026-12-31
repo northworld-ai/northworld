@@ -5,6 +5,7 @@ import stat
 import httpx
 import pytest
 
+from wuji.admin import create_admin_app
 from wuji.proxy import create_app
 from wuji.tokens import TokenError, TokenStore
 
@@ -31,12 +32,20 @@ def store():
 
 @pytest.fixture
 def app(seen, store):
+    """The gateway, which the agents call."""
+
     def handler(request):
         seen.append(request)
         return streamed(200, {"ok": True})
 
     upstream = httpx.AsyncClient(base_url="http://mlflow.test", transport=httpx.MockTransport(handler))
-    return create_app(upstream, None, tokens=store, admin_token=ADMIN)
+    return create_app(upstream, None, tokens=store)
+
+
+@pytest.fixture
+def admin_app(store):
+    """The token admin API, on the same token list."""
+    return create_admin_app(store, ADMIN)
 
 
 async def req(app, method, path, **kw):
@@ -49,8 +58,8 @@ def admin(**headers):
     return {"authorization": f"Bearer {ADMIN}", **headers}
 
 
-async def issue(app, name="bernard-north"):
-    r = await req(app, "POST", "/tokens", json={"name": name}, headers=admin())
+async def issue(admin_app, name="bernard-north"):
+    r = await req(admin_app, "POST", "/tokens", json={"name": name}, headers=admin())
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -58,8 +67,8 @@ async def issue(app, name="bernard-north"):
 # --- Done when: a call with a valid token is forwarded, one without is rejected ---
 
 
-async def test_valid_token_is_forwarded_and_not_passed_on(app, seen):
-    tok = (await issue(app))["token"]
+async def test_valid_token_is_forwarded_and_not_passed_on(app, admin_app, seen):
+    tok = (await issue(admin_app))["token"]
     r = await req(
         app,
         "POST",
@@ -74,9 +83,9 @@ async def test_valid_token_is_forwarded_and_not_passed_on(app, seen):
     assert fwd.headers["authorization"] == "Bearer sk-ant-oat01-login"
 
 
-async def test_token_as_bearer_on_openai_route_is_forwarded_and_stripped(app, seen):
+async def test_token_as_bearer_on_openai_route_is_forwarded_and_stripped(app, admin_app, seen):
     # opencode puts its apiKey in Authorization; that can simply be the wuji token
-    tok = (await issue(app))["token"]
+    tok = (await issue(admin_app))["token"]
     r = await req(
         app,
         "POST",
@@ -102,19 +111,19 @@ async def test_token_as_bearer_on_openai_route_is_forwarded_and_stripped(app, se
 @pytest.mark.parametrize(
     "path", ["/gateway/anthropic/v1/messages", "/gateway/openai/v1/chat/completions"]
 )
-async def test_call_without_valid_token_is_rejected(app, seen, headers, path):
-    await issue(app)  # a token exists, but the caller doesn't have it
+async def test_call_without_valid_token_is_rejected(app, admin_app, seen, headers, path):
+    await issue(admin_app)  # a token exists, but the caller doesn't have it
     r = await req(app, "POST", path, json={"model": "praxis-xl"}, headers=headers)
     assert r.status_code == 401
     assert r.headers["www-authenticate"] == "Bearer"
     assert seen == []
 
 
-async def test_revoked_token_is_rejected_others_keep_working(app, seen):
-    a = await issue(app, "agent-a")
-    b = await issue(app, "agent-b")
+async def test_revoked_token_is_rejected_others_keep_working(app, admin_app, seen):
+    a = await issue(admin_app, "agent-a")
+    b = await issue(admin_app, "agent-b")
 
-    r = await req(app, "DELETE", f"/tokens/{a['id']}", headers=admin())
+    r = await req(admin_app, "DELETE", f"/tokens/{a['id']}", headers=admin())
     assert r.status_code == 200
     assert r.json() == {"id": a["id"], "name": "agent-a", "created_at": a["created_at"], "revoked": True}
 
@@ -124,30 +133,59 @@ async def test_revoked_token_is_rejected_others_keep_working(app, seen):
     assert len(seen) == 1
 
     # Revoking again: nothing to revoke
-    assert (await req(app, "DELETE", f"/tokens/{a['id']}", headers=admin())).status_code == 404
+    assert (await req(admin_app, "DELETE", f"/tokens/{a['id']}", headers=admin())).status_code == 404
 
 
-async def test_health_needs_no_token(app):
-    assert (await req(app, "GET", "/health")).status_code == 200
+async def test_health_needs_no_token(app, admin_app):
+    for a in (app, admin_app):
+        r = await req(a, "GET", "/health")
+        assert (r.status_code, r.json()) == (200, {"status": "ok"})
 
 
-# --- admin API ---
+# --- admin API: an app of its own; the gateway has none of it ---
 
 
-async def test_issue_and_list(app):
-    t = await issue(app, "bernard-north")
+@pytest.mark.parametrize("headers", [admin(), {}])
+async def test_gateway_has_no_token_api(app, store, seen, headers):
+    """/tokens is the admin app's alone: on the gateway every call to it is not found, even
+    with the admin token, and nothing is issued, listed, revoked or forwarded."""
+    rec, _ = store.create("bernard-north")
+    for method, path, kw in [
+        ("POST", "/tokens", {"json": {"name": "x"}}),
+        ("GET", "/tokens", {}),
+        ("DELETE", f"/tokens/{rec.id}", {}),
+    ]:
+        r = await req(app, method, path, headers=headers, **kw)
+        assert (r.status_code, r.json()) == (404, {"error": "not found"}), (method, path)
+    assert [r.id for r in store.list()] == [rec.id]
+    assert seen == []
+
+
+async def test_a_token_issued_on_the_admin_app_works_on_the_gateway_at_once(app, admin_app, seen):
+    path, body = "/gateway/openai/v1/chat/completions", {"model": "praxis-xl"}
+    t = await issue(admin_app, "bernard-north")
+    auth = {"x-wuji-token": t["token"]}
+    assert (await req(app, "POST", path, json=body, headers=auth)).status_code == 200
+    assert (await req(app, "GET", "/gateway/openai/v1/models", headers=auth)).status_code == 200
+    await req(admin_app, "DELETE", f"/tokens/{t['id']}", headers=admin())
+    assert (await req(app, "POST", path, json=body, headers=auth)).status_code == 401
+    assert len(seen) == 1
+
+
+async def test_issue_and_list(admin_app):
+    t = await issue(admin_app, "bernard-north")
     assert t["token"].startswith("wuji_")
     assert set(t) == {"id", "name", "created_at", "token"}
 
-    r = await req(app, "GET", "/tokens", headers=admin())
+    r = await req(admin_app, "GET", "/tokens", headers=admin())
     assert r.status_code == 200
     (listed,) = r.json()["tokens"]
     assert listed == {"id": t["id"], "name": "bernard-north", "created_at": t["created_at"]}
     assert t["token"] not in r.text
 
 
-async def test_each_issue_gives_a_new_token(app):
-    a, b = await issue(app, "same"), await issue(app, "same")
+async def test_each_issue_gives_a_new_token(admin_app):
+    a, b = await issue(admin_app, "same"), await issue(admin_app, "same")
     assert a["token"] != b["token"] and a["id"] != b["id"]
 
 
@@ -155,32 +193,31 @@ async def test_each_issue_gives_a_new_token(app):
     "headers",
     [{}, {"authorization": "Bearer wrong"}, {"authorization": f"Basic {ADMIN}"}],
 )
-async def test_admin_api_needs_admin_token(app, store, headers):
-    tok = (await issue(app))["token"]
+async def test_admin_api_needs_admin_token(admin_app, store, headers):
+    tok = (await issue(admin_app))["token"]
     for method, path, kw in [
         ("POST", "/tokens", {"json": {"name": "x"}}),
         ("GET", "/tokens", {}),
         ("DELETE", f"/tokens/{store.list()[0].id}", {}),
     ]:
-        r = await req(app, method, path, headers=headers, **kw)
+        r = await req(admin_app, method, path, headers=headers, **kw)
         assert r.status_code == 401, (method, path)
     # nor does an agent token open it
-    r = await req(app, "GET", "/tokens", headers={"authorization": f"Bearer {tok}"})
+    r = await req(admin_app, "GET", "/tokens", headers={"authorization": f"Bearer {tok}"})
     assert r.status_code == 401
     assert len(store) == 1
 
 
 @pytest.mark.parametrize("body", [{}, {"name": ""}, {"name": "has space"}, {"name": 5}, [], "x"])
-async def test_issue_rejects_bad_names(app, body):
-    r = await req(app, "POST", "/tokens", json=body, headers=admin())
+async def test_issue_rejects_bad_names(admin_app, body):
+    r = await req(admin_app, "POST", "/tokens", json=body, headers=admin())
     assert r.status_code == 400
 
 
 async def test_admin_api_off_without_admin_token(store):
-    upstream = httpx.AsyncClient(base_url="http://mlflow.test", transport=httpx.MockTransport(lambda r: streamed(200, {})))
-    app = create_app(upstream, None, tokens=store)
+    app = create_admin_app(store, None)
     r = await req(app, "POST", "/tokens", json={"name": "x"}, headers={"authorization": "Bearer "})
-    assert r.status_code == 404
+    assert (r.status_code, r.json()) == (404, {"error": "token admin API is disabled"})
     assert len(store) == 0
 
 

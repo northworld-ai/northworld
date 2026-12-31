@@ -2,14 +2,21 @@
 """wuji entrypoint.
 
   wuji serve      sync MLflow's endpoints with the providers' model catalogs, then serve
-                  the proxy and keep syncing (default)
+                  the proxy and keep syncing (default). Two listeners, in one process and
+                  sharing one token list: the gateway (proxy.py, which the agents call) on
+                  WUJI_HOST:WUJI_PORT, and the token admin API (admin.py, the rookery's)
+                  on WUJI_ADMIN_HOST:WUJI_ADMIN_PORT alone
   wuji reconcile  sync once and exit (--dry-run to only print the plan)
 
 Environment:
   WUJI_CONFIG       path to the config file (default: ./wuji.toml)
   WUJI_MLFLOW_URL   MLflow base URL (overrides [mlflow].url); one of them is required
-  WUJI_HOST         bind address (default 0.0.0.0, i.e. inside the container)
-  WUJI_PORT         bind port (default 8080)
+  WUJI_HOST         the gateway's bind address (default 0.0.0.0, i.e. inside the container)
+  WUJI_PORT         the gateway's bind port (default 8080)
+  WUJI_ADMIN_HOST   the token admin API's bind address, an address or a name (default
+                    127.0.0.1). Bind it only where the agents can't connect: Northworld
+                    gives it wuji's name on the control network, which no agent is on
+  WUJI_ADMIN_PORT   the token admin API's bind port (default 8081; not WUJI_PORT)
   WUJI_LOG_LEVEL    default INFO
   OLLAMA_API_KEY    Ollama Cloud key, written into the `ollama-cloud` connection
   WUJI_ADMIN_TOKEN  secret the rookery uses to issue and revoke agent tokens (required to serve)
@@ -26,12 +33,14 @@ import asyncio
 import contextlib
 import logging
 import os
+import signal
 import sys
 
 import httpx
 import uvicorn
 
 from . import config as config_mod
+from .admin import create_admin_app
 from .mlflow_api import MlflowApi, MlflowError
 from .proxy import create_app
 from .reconcile import ReconcileError, reconcile
@@ -108,23 +117,70 @@ def _token_store() -> TokenStore:
     return store
 
 
-def _serve(cfg, plan, tokens: TokenStore, admin_token: str) -> None:
+class _Server(uvicorn.Server):
+    """One of `wuji serve`'s two servers. They share the process, so _serve_all takes the
+    signals for both, where uvicorn would give them to whichever server started last."""
+
+    @contextlib.contextmanager
+    def capture_signals(self):
+        yield
+
+
+async def _serve_all(servers: list[uvicorn.Server], signals: bool = True) -> None:
+    """Run `servers` in this event loop until a signal (SIGINT or SIGTERM) stops them all, or one
+    stops by itself (it could not bind, say), which stops the others too. A second SIGINT
+    stops them without waiting for open calls, as uvicorn does."""
+
+    def stop(sig: int) -> None:
+        for s in servers:
+            if s.should_exit and sig == signal.SIGINT:
+                s.force_exit = True
+            s.should_exit = True
+
+    loop = asyncio.get_running_loop()
+    if signals:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop, sig)
+    tasks = [asyncio.ensure_future(s.serve()) for s in servers]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        stop(signal.SIGTERM)
+        await asyncio.gather(*tasks)
+    finally:
+        if signals:
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.remove_signal_handler(sig)
+
+
+def _listeners() -> tuple[str, int, str, int]:
+    """Where the gateway and the token admin API listen: host, port, admin host, admin port."""
     host = os.environ.get("WUJI_HOST", "0.0.0.0")
     port = int(os.environ.get("WUJI_PORT", "8080"))
+    admin_host = os.environ.get("WUJI_ADMIN_HOST", "127.0.0.1")
+    admin_port = int(os.environ.get("WUJI_ADMIN_PORT", "8081"))
+    if admin_port == port:
+        raise config_mod.ConfigError(f"WUJI_ADMIN_PORT must not be WUJI_PORT ({port})")
+    return host, port, admin_host, admin_port
 
+
+def _servers(gateway, admin, listen: tuple[str, int, str, int]) -> list[uvicorn.Server]:
+    """The gateway's server (it runs the lifespan) and the token admin API's."""
+    host, port, admin_host, admin_port = listen
+    return [
+        _Server(uvicorn.Config(gateway, host=host, port=port, log_level="warning", proxy_headers=False)),
+        _Server(uvicorn.Config(admin, host=admin_host, port=admin_port, log_level="warning",
+                               proxy_headers=False, lifespan="off")),
+    ]
+
+
+def _serve(cfg, plan, tokens: TokenStore, admin_token: str, listen: tuple[str, int, str, int]) -> None:
     upstream = httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=UPSTREAM_TIMEOUT)
     api_client = httpx.AsyncClient(base_url=cfg.mlflow_url, timeout=API_TIMEOUT)
     api = MlflowApi(api_client)
     tagger = Tagger(api, ExperimentLookup(api))
     syncer = Syncer(api, cfg, plan)
-    app = create_app(
-        upstream,
-        tagger,
-        mlflow_health=api.health,
-        tokens=tokens,
-        admin_token=admin_token,
-        syncer=syncer,
-    )
+    app = create_app(upstream, tagger, mlflow_health=api.health, tokens=tokens, syncer=syncer)
+    admin = create_admin_app(tokens, admin_token, mlflow_health=api.health)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
@@ -138,7 +194,9 @@ def _serve(cfg, plan, tokens: TokenStore, admin_token: str) -> None:
         await api_client.aclose()
 
     app.router.lifespan_context = lifespan
-    uvicorn.run(app, host=host, port=port, log_level="warning", proxy_headers=False)
+    servers = _servers(app, admin, listen)
+    log.info("gateway on %s:%d, token admin API on %s:%d only", *listen)
+    asyncio.run(_serve_all(servers))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -160,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             # Checked before touching MLflow, so a bad setup fails fast.
             admin_token = _admin_token()
+            listen = _listeners()
             tokens = _token_store()
         plan = asyncio.run(_reconcile_with_retry(cfg, dry_run=args.dry_run))
     except (config_mod.ConfigError, ReconcileError) as e:
@@ -187,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     for w in plan.warnings:
         log.warning("%s", w)
     log.info("serving %d models", len(plan.index))
-    _serve(cfg, plan, tokens, admin_token)
+    _serve(cfg, plan, tokens, admin_token, listen)
     return 0
 
 
