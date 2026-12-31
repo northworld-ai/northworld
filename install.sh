@@ -234,7 +234,7 @@ normalize_agents() {
 # valid_agents LIST (LIST normalized): each harness must be in the table, and its
 # provider's secret must be set.
 valid_agents() {
-  local item name rest harness model p h other examples
+  local item name rest harness model p h other
   for item in $(printf '%s' "$1" | tr ',' ' '); do
     name=${item%%=*} rest=${item#*=}
     harness=${rest%%:*} model=${rest#*:}
