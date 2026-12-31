@@ -13,6 +13,10 @@ os.environ.update(AGENTHOST_TOKEN="t" * 32, AGENTHOST_PREFIX="ahtest", AGENTHOST
                   AGENTHOST_MAX_CPUS="1", AGENTHOST_MAX_MEMORY_MB="512",
                   AGENTHOST_TOTAL_CPUS="1.2", AGENTHOST_TOTAL_MEMORY_MB="1024")
 docker = pytest.importorskip("docker")
+try:  # agenthost.app connects to Docker as it is imported
+    docker.from_env().ping()
+except docker.errors.DockerException as e:
+    pytest.skip(f"needs a Docker daemon, and none answers: {e}", allow_module_level=True)
 from fastapi.testclient import TestClient  # noqa: E402
 
 from agenthost import app as ah  # noqa: E402

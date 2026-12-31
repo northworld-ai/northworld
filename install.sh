@@ -8,10 +8,12 @@
 # anything that already exists. Run it again to change a setting, or to carry
 # on after fixing a problem it reported.
 #
-#   ./install.sh          the guided install (also: just install)
-#   ./install.sh --yes    the same with no questions, using .env as it is
-#   ./install.sh check    only check this machine
-#   ./install.sh hosts    only add Northworld's names to /etc/hosts
+#   ./install.sh              the guided install (also: just install)
+#   ./install.sh --yes        the same with no questions, using .env as it is
+#   ./install.sh check        only check this machine
+#   ./install.sh hosts        only add Northworld's names to /etc/hosts
+#   ./install.sh bootstrap    only hand multica-init the newest sign-in code (just bootstrap)
+#   ./install.sh signin-code  only print that code's line from Multica's logs (just show does)
 #
 # Runs on macOS, Linux and WSL, with bash 3.2 or later. Needs Docker; uses curl
 # for the network checks when it's installed.
@@ -518,16 +520,45 @@ diagnose() {
 }
 
 # Multica sends no email: it prints each sign-in code to multica-api's logs.
-# When multica-init is waiting for one (its last line says it asked), hand it
-# the newest code from those logs, as `just bootstrap` does. A stale code makes
-# multica-init ask again, and the fresh code is handed over on the next pass.
+# These two are the only place that reads them (`just show` and `just bootstrap`
+# come here too): the newest code's line, with its time (empty when there is none
+# yet), and the code in such a line.
+signin_line() { docker compose logs -t multica-api 2>/dev/null | grep -a "Verification code for" | tail -n 1 || true; }
+code_in() { printf '%s\n' "$1" | sed -nE 's/.*Verification code for [^:]*: ([0-9]{6}).*/\1/p'; }
+
+# `just bootstrap`: wait for a sign-in code, then hand the newest to multica-init.
+bootstrap() {
+  local line='' waited=0 code
+  echo "Waiting for multica-init to ask for a sign-in code (first start: a few minutes)..."
+  while [ -z "$line" ]; do
+    line=$(signin_line)
+    [ -n "$line" ] && break
+    if [ "$waited" -ge 900 ]; then
+      echo "bootstrap: no sign-in code in multica-api's logs after 15 minutes." >&2
+      echo "Check: docker compose logs multica-init multica-api" >&2
+      exit 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  echo "$line"
+  code=$(code_in "$line")
+  [ -n "$code" ] || { echo "bootstrap: could not read the code from the line above" >&2; exit 1; }
+  echo "Delivering it to multica-init..."
+  docker compose run --rm --no-deps setup signin-code "$code"
+  echo "multica-init has the code and finishes Multica setup on its own."
+  echo "Progress: just ps, or just logs multica-init"
+}
+
+# When multica-init is waiting for a code (its last line says it asked), hand it
+# the newest, as `just bootstrap` does. A stale code makes multica-init ask
+# again, and the fresh code is handed over on the next pass.
 LAST_CODE=''
 hand_over_code() {
   local last code
   last=$(docker compose logs --no-log-prefix --tail 1 multica-init 2>/dev/null || true)
   case $last in *"sign-in code for "*" requested"*) ;; *) return 0 ;; esac
-  code=$(docker compose logs --no-log-prefix multica-api 2>/dev/null | grep -a 'Verification code for' | tail -n 1 |
-         sed -nE 's/.*Verification code for [^:]*: ([0-9]{6}).*/\1/p' || true)
+  code=$(code_in "$(signin_line)")
   if [ -z "$code" ] || [ "$code" = "$LAST_CODE" ]; then return 0; fi
   if docker compose run --rm --no-deps setup signin-code "$code" >/dev/null 2>&1; then
     LAST_CODE=$code
@@ -858,7 +889,7 @@ main() {
   for a in "$@"; do
     case $a in
       -y | --yes) YES=1 ;;
-      check | hosts | install) cmd=$a ;;
+      check | hosts | install | bootstrap | signin-code) cmd=$a ;;
       -h | --help | help) usage; exit 0 ;;
       *) usage >&2; exit 2 ;;
     esac
@@ -874,6 +905,8 @@ main() {
   STARTED=0
 
   case $cmd in
+    bootstrap) bootstrap; exit 0 ;;
+    signin-code) signin_line; exit 0 ;;
     hosts)
       check_docker; [ "$FAILURES" = 0 ] || exit 1
       names_step; exit 0 ;;

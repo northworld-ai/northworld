@@ -1,0 +1,21 @@
+# The Rookery as a member of the repository's uv workspace (the root pyproject.toml),
+# for development and tests only. Its dependencies are requirements.txt's pins,
+# read from there; the image installs that file itself (see Dockerfile).
+[project]
+name = "rookery"
+version = "0.1.0"
+requires-python = ">=3.12"
+dynamic = ["dependencies"]
+
+[build-system]
+requires = ["hatchling", "hatch-requirements-txt"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata.hooks.requirements_txt]
+files = ["requirements.txt"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["agenthost"]
+
+[tool.uv]
+cache-keys = [{file = "pyproject.toml"}, {file = "requirements.txt"}]

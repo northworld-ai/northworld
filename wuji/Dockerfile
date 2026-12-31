@@ -1,15 +1,16 @@
+# Built with the repository's root as its context (compose.yaml), for the licence;
+# Dockerfile.dockerignore next to this file lets in only what it copies.
 FROM python:3.12-slim
 
 RUN useradd --create-home --uid 10001 wuji
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
-# The licence is at the repository's root, given to the build as the context `repo`.
-COPY --from=repo LICENSE ./
-COPY src ./src
+COPY wuji/pyproject.toml wuji/README.md ./
+COPY LICENSE ./
+COPY wuji/src ./src
 RUN pip install --no-cache-dir .
 
-COPY wuji.toml ./
+COPY wuji/wuji.toml ./
 
 # Issued agent tokens (hashed) live here; mount a volume so they survive rebuilds.
 RUN mkdir /data && chown wuji:wuji /data

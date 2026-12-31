@@ -126,11 +126,11 @@ Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and 
 |---|---|---|
 | `just install` | `./install.sh` | the wizard: check, settings, names, start, Multica sign-in, agents. Again to change a setting |
 | `just up` | `docker compose up -d` | start, or apply changes to `.env` (new agents included; listed agents are repaired) |
-| `just bootstrap` | `logs`, `run --rm --no-deps setup signin-code <code>` | hand multica-init the newest sign-in code (the wizard does this for you) |
-| `just show` | `setup show`; `logs -t multica-api \| grep Verification` | addresses, your login and sign-in link, and the newest Multica code with its time |
+| `just bootstrap` | `./install.sh bootstrap` | hand multica-init the newest sign-in code (the wizard does this for you) |
+| `just show` | `setup show`; `./install.sh signin-code` | addresses, your login and sign-in link, and the newest Multica code with its time |
 | `just ps` | `docker compose ps -a` | what's running |
 | `just logs rookery` | `docker compose logs -f rookery` | a service's logs (an agent's: `docker logs agenthost-richard`) |
-| `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | everything at its latest version |
+| `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | every image at its latest version; the Rookery and wuji are built from this checkout (`git pull` first) |
 | `just stop` | `stop rookery`, `docker stop` each agent, `stop` | stop Northworld: no agent keeps running. `just up` brings back the agents that ran (`just down` does the same as `just stop`) |
 | `just backup` | `./backup.sh backup` | back up everything to one `.tar.gz`: `.env` and every volume, agent homes too |
 | `just recover <file>` | `./backup.sh recover <file>` | replace all of Northworld's data here with a backup's |
