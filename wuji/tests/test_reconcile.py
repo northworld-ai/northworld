@@ -14,6 +14,7 @@ import httpx
 import pytest
 from fake_mlflow import FakeMlflow
 
+from wuji import catalog as catalog_mod
 from wuji import config as config_mod
 from wuji.mlflow_api import MlflowApi
 from wuji.reconcile import ReconcileError, endpoint_name, reconcile
@@ -361,6 +362,36 @@ def test_shipped_config_has_no_per_model_entries():
     assert openai.api_key is None and openai.catalog == "openai"
     assert load_cfg(CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-x").connections[
         "anthropic-placeholder"].catalog_key == "sk-ant-oat01-x"
+
+
+@pytest.mark.parametrize("value", [None, "", "not-set"])
+def test_catalog_key_without_a_value_is_no_key(value):
+    """A catalog_key_env that is unset, empty or Northworld's `not-set` gives no catalog key, the
+    same as for api_key_env: the catalog is read without one (Anthropic's then can't be read)."""
+    cfg = load_plain(**({} if value is None else {"CLAUDE_CODE_OAUTH_TOKEN": value}))
+    anthropic = cfg.connections["anthropic-placeholder"]
+    assert anthropic.catalog_key is None
+    assert not catalog_mod.available(anthropic)
+
+
+@pytest.mark.parametrize("value", [None, "", "not-set"])
+async def test_openai_catalog_with_no_catalog_key_is_read_without_one(tmp_path, value):
+    """The same for an OpenAI-style catalog: it is still listed, with no authorization header."""
+    f = tmp_path / "wuji.toml"
+    f.write_text('[mlflow]\nurl = "http://m"\n[connections.c]\nprovider = "ollama"\n'
+                 'api_base = "https://ollama.test/v1"\napi_key_env = "KEY"\ncatalog_key_env = "LIST_KEY"\n')
+    env = {"KEY": "k"} | ({} if value is None else {"LIST_KEY": value})
+    conn = config_mod.load(f, env=env).connections["c"]
+    assert conn.catalog_key is None
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"id": "glm-5.3"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        assert await catalog_mod.fetch(conn, c) == ["glm-5.3"]
+    assert "authorization" not in seen[0].headers
 
 
 async def test_reconcile_names_the_mlflow_version(caplog):
