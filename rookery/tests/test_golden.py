@@ -399,7 +399,8 @@ def scene(modelled, monkeypatch):
 def plain(text: str, scene) -> str:
     """`text` with what differs from run to run (the fakes' ports, the temporary folder) put as fixed names."""
     for url, name in ((ah.FORGEJO_URL, "http://forgejo.test"), (ah.MULTICA_API_URL, "http://multica-api.test"),
-                      (ah.MLFLOW_URL, "http://mlflow.test"), (ah.WUJI_URL, "http://wuji.test")):
+                      (ah.MLFLOW_URL, "http://mlflow.test"), (ah.WUJI_URL, "http://wuji.test"),
+                      (ah.WUJI_ADMIN_URL, "http://wuji-admin.test")):
         text = text.replace(url, name)
     return text.replace(str(scene["root"].parent), "/tmp/golden")
 

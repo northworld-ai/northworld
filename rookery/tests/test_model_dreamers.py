@@ -43,6 +43,22 @@ def test_model_true_is_accepted_only_with_wuji(tmp_path, monkeypatch):
 
 def test_a_dreamers_token_name_can_never_be_an_agents():
     assert ah.dreamer_token_name("summary") == "dreamer:summary"
+
+
+def test_tokens_are_issued_and_revoked_through_the_admin_url(wuji, monkeypatch):
+    """wuji's token admin API is its own listener (WUJI_ADMIN_URL), not on the gateway the agents call
+    (WUJI_URL): the Rookery issues and revokes there, and calls the gateway for nothing."""
+    t = ah.wuji_token("w1")
+    assert t == {"id": "id1", "token": "wuji_secret1"} and wuji.tokens() == {"id1": "w1"}
+    ah.wuji_revoke("w1", {"wuji": t})
+    assert [(m, p, h["authorization"]) for m, p, h, _ in wuji.calls] == [
+        ("POST", "/tokens", f"Bearer {wuji.ADMIN}"), ("DELETE", "/tokens/id1", f"Bearer {wuji.ADMIN}")]
+    assert wuji.tokens() == {} and wuji.gateway_calls == []
+    # The gateway has no /tokens at all: pointed there, the Rookery gets no token.
+    monkeypatch.setattr(ah, "WUJI_ADMIN_URL", wuji.url)
+    with pytest.raises(ValueError, match=r'^wuji: 404 Not Found: \{"error":"not found"\}$'):
+        ah.wuji_token("w2")
+    assert wuji.tokens() == {} and [(m, p) for m, p, _, _ in wuji.gateway_calls] == [("POST", "/tokens")]
     with pytest.raises(ValidationError):
         ah.Spec(name="dreamer:summary")
     assert ah.DREAMER_NAME.match("summary") and not ah.DREAMER_NAME.match("dreamer:summary")

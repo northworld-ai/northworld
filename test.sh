@@ -66,6 +66,21 @@ assert "agents" not in nets["rookery"] and "agents" not in nets["front-door"]
 assert sorted(n for n, ns in nets.items() if "rookery" in ns) == ["agents-init", "front-door", "rookery"]
 assert sorted(n for n, ns in nets.items() if "models" in ns) == ["front-door", "mlflow", "rookery", "wuji"], \
     "MLflow: wuji, your door, and the Rookery (it reads an agent's traces for its dreams); never an agent"
+# wuji's token admin API (the Rookery's) listens on wuji's address on the control network
+# alone: WUJI_ADMIN_HOST is a name that only wuji has, and only on that network, which only
+# the Rookery shares. Not a service or container name, which every network of it would
+# answer. The Rookery calls it there, for its tokens; agents keep the gateway's address.
+assert sorted(n for n, ns in nets.items() if "control" in ns) == ["rookery", "wuji"], nets
+wenv, renv = svc["wuji"]["environment"], svc["rookery"]["environment"]
+admin_host, admin_port = wenv["WUJI_ADMIN_HOST"], wenv["WUJI_ADMIN_PORT"]
+named = [(n, net) for n, s in svc.items() for net, cfg in (s.get("networks") or {}).items()
+         if admin_host in ((cfg or {}).get("aliases") or [])]
+assert named == [("wuji", "control")], named
+assert admin_host not in svc and admin_host not in [s.get("container_name") or s.get("hostname") for s in svc.values()]
+assert admin_port != "8080", "the admin API has a port of its own, not the gateway's"
+assert renv["WUJI_ADMIN_URL"] == f"http://{admin_host}:{admin_port}", renv
+assert renv["WUJI_URL"] == "http://wuji:8080" and "WUJI_AGENT_URL" not in renv, renv
+print(f"ok: wuji's token admin API listens on its control network address alone ({admin_host}:{admin_port}), where the Rookery calls it")
 # The Rookery and wuji build from their folders here (from the repository's root, which
 # each one's Dockerfile.dockerignore narrows), nothing builds from elsewhere, and wuji
 # uses the bundled MLflow, with no settings at all.

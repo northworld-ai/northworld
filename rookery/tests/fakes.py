@@ -4,7 +4,7 @@ helpers the tests use to drive it. conftest.py builds the fixtures from these.
 
   * Fake, the base of every HTTP fake: it records each call and replies with what `answer()` says.
     FakeForgejo, FakeMultica and FakeMLflow are its subclasses; serve() runs one on a free port.
-  * Wuji is not a fake: it is wuji itself (wuji.proxy.create_app) running in this process.
+  * Wuji is not a fake: it is wuji itself (its gateway and its token admin API) running in this process.
   * FakeDocker stands in for the agents' containers, FakeDreamerDocker for Docker during a Dreamer's run.
   * ah is AgentHost's modules as one (AgentHost below): what a test reads or replaces there, it reads or replaces
     in every module that holds it.
@@ -44,6 +44,7 @@ try:  # the repository's uv environment has wuji (just test)
 except ImportError:  # a Rookery-only one (rookery/requirements.txt) has what it needs: its source is next door
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "wuji" / "src"))
 from wuji import tokens as wuji_tokens  # noqa: E402
+from wuji.admin import create_admin_app as wuji_admin_app  # noqa: E402
 from wuji.proxy import create_app as wuji_app  # noqa: E402
 
 # Forced, not defaults: a shell that exports AGENTHOST_PREFIX=agenthost (say) must not make the tests act on the
@@ -636,31 +637,38 @@ class CountingSecrets:
 
 
 class Wuji:
-    """wuji itself, not a fake: its app (wuji.proxy.create_app) with its token store in memory, served by
-    uvicorn on a free port in this process, so the Rookery calls wuji's real token admin API over HTTP.
+    """wuji itself, not a fake: its two apps on one token store in memory, each served by uvicorn on a free port
+    in this process, as `wuji serve` serves them: the gateway (wuji.proxy.create_app) at `url` and the token admin
+    API (wuji.admin.create_admin_app) at `admin_url`. So the Rookery calls wuji's real token admin API over HTTP.
 
-    `calls` records each request as (method, path, headers, body), with the header names in lower case.
-    `fail`, an HTTP status, makes wuji answer every call with it, as a wuji that is down. Its admin token
-    is ADMIN. conftest's wuji fixture puts CountingSecrets in wuji.tokens, for tokens a test can name."""
+    `calls` records each request to the admin API as (method, path, headers, body), with the header names in
+    lower case, and `gateway_calls` each one to the gateway. `fail`, an HTTP status, makes wuji answer every call
+    with it, as a wuji that is down. Its admin token is ADMIN. conftest's wuji fixture puts CountingSecrets in
+    wuji.tokens, for tokens a test can name."""
     ADMIN = "wuji-admin"
 
     def __init__(self):
         self.store = wuji_tokens.TokenStore(None)
         # The Rookery only issues and revokes tokens: nothing is forwarded to MLflow.
         upstream = httpx.AsyncClient(base_url="http://mlflow.invalid")
-        self.app = wuji_app(upstream, None, tokens=self.store, admin_token=self.ADMIN)
-        self.calls, self.fail = [], None
+        self.calls, self.gateway_calls, self.fail = [], [], None
+        self.servers = []
+        self.url = self._serve(wuji_app(upstream, None, tokens=self.store), self.gateway_calls)
+        self.admin_url = self._serve(wuji_admin_app(self.store, self.ADMIN), self.calls)
+
+    def _serve(self, app, calls) -> str:
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
-        self.url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        self.server = uvicorn.Server(uvicorn.Config(self.recorded, interface="asgi3", lifespan="off",
-                                                    log_config=None, log_level="warning", access_log=False))
-        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [sock]}, daemon=True)
-        self.thread.start()
+        server = uvicorn.Server(uvicorn.Config(self.recorded(app, calls), interface="asgi3", lifespan="off",
+                                               log_config=None, log_level="warning", access_log=False))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        self.servers.append((server, thread))
         deadline = time.monotonic() + 10
-        while not self.server.started:
-            assert time.monotonic() < deadline and self.thread.is_alive(), "wuji did not start"
+        while not server.started:
+            assert time.monotonic() < deadline and thread.is_alive(), "wuji did not start"
             time.sleep(0.005)
+        return f"http://127.0.0.1:{sock.getsockname()[1]}"
 
     def tokens(self) -> dict:
         """The tokens wuji holds now: {id: name}."""
@@ -671,32 +679,36 @@ class Wuji:
             self.store.revoke(r.id)
 
     def stop(self):
-        self.server.should_exit = True
-        self.thread.join(10)
+        for server, _ in self.servers:
+            server.should_exit = True
+        for _, thread in self.servers:
+            thread.join(10)
 
-    async def recorded(self, scope, receive, send):
-        if scope["type"] != "http":
-            return await self.app(scope, receive, send)
-        chunks, more = [], True
-        while more:
-            m = await receive()
-            chunks.append(m.get("body", b""))
-            more = m.get("more_body", False)
-        raw = b"".join(chunks)
-        headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope["headers"]}
-        self.calls.append((scope["method"], scope["path"], headers, json.loads(raw) if raw else None))
-        if self.fail:
-            return await JSONResponse({"error": "wuji is having a bad day"}, status_code=self.fail)(
-                scope, receive, send)
-        given = False
+    def recorded(self, app, calls):
+        async def recorded(scope, receive, send):
+            if scope["type"] != "http":
+                return await app(scope, receive, send)
+            chunks, more = [], True
+            while more:
+                m = await receive()
+                chunks.append(m.get("body", b""))
+                more = m.get("more_body", False)
+            raw = b"".join(chunks)
+            headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope["headers"]}
+            calls.append((scope["method"], scope["path"], headers, json.loads(raw) if raw else None))
+            if self.fail:
+                return await JSONResponse({"error": "wuji is having a bad day"}, status_code=self.fail)(
+                    scope, receive, send)
+            given = False
 
-        async def again():
-            nonlocal given
-            if not given:
-                given = True
-                return {"type": "http.request", "body": raw, "more_body": False}
-            return await receive()
-        await self.app(scope, again, send)
+            async def again():
+                nonlocal given
+                if not given:
+                    given = True
+                    return {"type": "http.request", "body": raw, "more_body": False}
+                return await receive()
+            await app(scope, again, send)
+        return recorded
 
 
 # --- The container side, stubbed --------------------------------------------------------

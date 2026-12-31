@@ -122,8 +122,11 @@ MULTICA_PAT_DAYS = int(E.get("MULTICA_PAT_DAYS", "90"))
 MULTICA_CODE_WAIT = float(E.get("MULTICA_CODE_WAIT", "120"))
 # wuji: the model proxy in front of MLflow's AI Gateway. Its admin token is used only here, to issue
 # and revoke one token per agent. WUJI_URL is how AgentHost reaches wuji; WUJI_AGENT_URL is how agents do.
+# WUJI_ADMIN_URL is wuji's token admin API, which is not on its gateway: a listener of its own that only
+# AgentHost can reach (in Northworld, on the control network). AgentHost calls it for /tokens, and only it.
 WUJI_URL = E.get("WUJI_URL", "").rstrip("/")
 WUJI_AGENT_URL = E.get("WUJI_AGENT_URL", WUJI_URL).rstrip("/")
+WUJI_ADMIN_URL = E.get("WUJI_ADMIN_URL", WUJI_URL).rstrip("/")
 WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
 # The Claude subscription login (`claude setup-token`) given to every agent's Claude Code.
 # There is no API key: MLflow cannot hold this login, so each Claude Code container sends it itself.

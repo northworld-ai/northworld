@@ -118,10 +118,11 @@ def dreamers(dreamy, tmp_path, monkeypatch):
 @pytest.fixture
 def wuji(monkeypatch):
     """wuji itself (fakes.Wuji), with its tokens counted (id1 and wuji_secret1, then id2 ...), and AgentHost
-    pointed at it with its admin token."""
+    pointed at it with its admin token: WUJI_URL at its gateway, WUJI_ADMIN_URL at its token admin API."""
     monkeypatch.setattr(wuji_tokens, "secrets", CountingSecrets())
     w = Wuji()
     monkeypatch.setattr(ah, "WUJI_URL", w.url)
+    monkeypatch.setattr(ah, "WUJI_ADMIN_URL", w.admin_url)
     monkeypatch.setattr(ah, "WUJI_ADMIN_TOKEN", w.ADMIN)
     yield w
     w.stop()

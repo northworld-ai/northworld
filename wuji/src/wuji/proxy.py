@@ -24,16 +24,14 @@ reports the model unknown, wuji syncs with the providers once and retries.
   GET /gateway/openai/v1/models      the models usable on the OpenAI route (OpenAI format)
   GET /gateway/anthropic/v1/models   the models usable on the Anthropic route (Anthropic format)
 
-Token admin API, for the rookery (needs `Authorization: Bearer <admin token>`):
+  GET /health                        no token needed; `?deep=1` also asks MLflow
 
-  POST   /tokens          {"name": "<agent>"} -> {"id", "name", "created_at", "token"}
-  GET    /tokens          list (no token values)
-  DELETE /tokens/{id}     revoke
+The token admin API, for the rookery, is not here: it is admin.py's app, on a listener
+of its own that the agents cannot reach. This app has no /tokens at all.
 """
 
 from __future__ import annotations
 
-import hmac
 import json
 import logging
 import re
@@ -49,7 +47,7 @@ from starlette.routing import Route
 
 from .reconcile import Entry, ModelIndex
 from .tagging import CallLabels, Tagger, caller_for
-from .tokens import TOKEN_PREFIX, TokenError, TokenStore
+from .tokens import TOKEN_PREFIX, TokenStore
 
 log = logging.getLogger("wuji.proxy")
 
@@ -196,63 +194,8 @@ def _unauthorized(message: str) -> JSONResponse:
     )
 
 
-def create_app(
-    upstream: httpx.AsyncClient,
-    tagger: Tagger | None,
-    mlflow_health=None,
-    *,
-    tokens: TokenStore,
-    admin_token: str | None = None,
-    syncer=None,
-) -> Starlette:
-    """`upstream` must have base_url set to the MLflow server.
-
-    Without `admin_token` the token admin API is off (tokens can still be checked).
-    `syncer` (sync.Syncer) supplies the model index; without it model names pass
-    through unchanged and the model lists are empty.
-    """
-
-    def index() -> ModelIndex:
-        return syncer.index if syncer is not None else ModelIndex()
-
-    def is_admin(request: Request) -> bool:
-        given = _bearer(request.headers.get("authorization"))
-        return bool(admin_token and given) and hmac.compare_digest(
-            given.encode(), admin_token.encode()
-        )
-
-    def admin_guard(request: Request) -> Response | None:
-        if not admin_token:
-            return JSONResponse({"error": "token admin API is disabled"}, status_code=404)
-        if not is_admin(request):
-            return _unauthorized("admin token required")
-        return None
-
-    async def tokens_collection(request: Request) -> Response:
-        if denied := admin_guard(request):
-            return denied
-        if request.method == "GET":
-            return JSONResponse({"tokens": [r.public() for r in tokens.list()]})
-        try:
-            payload = await request.json()
-        except ValueError:
-            payload = None
-        name = payload.get("name") if isinstance(payload, dict) else None
-        try:
-            rec, token = tokens.create(name)
-        except TokenError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
-        log.info("token issued id=%s name=%s", rec.id, rec.name)
-        return JSONResponse({**rec.public(), "token": token}, status_code=201)
-
-    async def token_item(request: Request) -> Response:
-        if denied := admin_guard(request):
-            return denied
-        rec = tokens.revoke(request.path_params["token_id"])
-        if rec is None:
-            return JSONResponse({"error": "no such token"}, status_code=404)
-        log.info("token revoked id=%s name=%s", rec.id, rec.name)
-        return JSONResponse({**rec.public(), "revoked": True})
+def health_endpoint(mlflow_health=None):
+    """GET /health, on both apps (this one and admin.py's)."""
 
     async def health(request: Request) -> Response:
         body = {"status": "ok"}
@@ -267,6 +210,27 @@ def create_app(
                 body["status"] = "degraded"
                 return JSONResponse(body, status_code=503)
         return JSONResponse(body)
+
+    return health
+
+
+def create_app(
+    upstream: httpx.AsyncClient,
+    tagger: Tagger | None,
+    mlflow_health=None,
+    *,
+    tokens: TokenStore,
+    syncer=None,
+) -> Starlette:
+    """The gateway: `upstream` must have base_url set to the MLflow server.
+
+    `tokens` is only checked here; admin.py's app issues and revokes them.
+    `syncer` (sync.Syncer) supplies the model index; without it model names pass
+    through unchanged and the model lists are empty.
+    """
+
+    def index() -> ModelIndex:
+        return syncer.index if syncer is not None else ModelIndex()
 
     def check_token(request: Request):
         token = _wuji_token(request)
@@ -378,9 +342,7 @@ def create_app(
     methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
     return Starlette(
         routes=[
-            Route("/health", health, methods=["GET"]),
-            Route("/tokens", tokens_collection, methods=["GET", "POST"]),
-            Route("/tokens/{token_id}", token_item, methods=["DELETE"]),
+            Route("/health", health_endpoint(mlflow_health), methods=["GET"]),
             Route(f"{OPENAI_PREFIX}/models", list_models, methods=["GET"]),
             Route(f"{ANTHROPIC_PREFIX}/v1/models", list_models, methods=["GET"]),
             Route("/{path:path}", forward, methods=methods),
