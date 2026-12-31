@@ -1,6 +1,6 @@
 # Northworld. `just` lists the recipes. `install`, `check` and `hosts` run the
-# wizard (install.sh); the rest are plain docker (mostly docker compose)
-# commands, so you can also run them by hand.
+# wizard (install.sh), `backup` and `recover` run backup.sh; the rest are plain
+# docker (mostly docker compose) commands, so you can also run them by hand.
 
 set dotenv-load := false
 
@@ -123,6 +123,17 @@ stop:
 
 # The same as stop
 down: stop
+
+# FILE, or northworld-backup-<time>.tar.gz here. Northworld stops while it copies.
+# Back up everything to one .tar.gz: .env and every volume, agent homes too
+[no-cd]
+backup file="":
+    "{{justfile_directory()}}/backup.sh" backup {{quote(file)}}
+
+# Replace all Northworld data here with a backup's (asks first; --yes doesn't)
+[no-cd]
+recover file *args:
+    "{{justfile_directory()}}/backup.sh" recover {{quote(file)}} {{args}}
 
 # Delete everything: every repository, issue, agent home and secret
 [confirm("This deletes all Northworld data, and every Rookery agent (agenthost-*) on this Docker. Continue?")]

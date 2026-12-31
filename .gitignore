@@ -2,3 +2,5 @@
 northworld-multica-theme.zip
 __pycache__/
 *.pyc
+northworld-backup-*.tar.gz
+.env.before-recover-*

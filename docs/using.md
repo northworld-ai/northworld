@@ -87,6 +87,8 @@ Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and 
 | `just logs rookery` | `docker compose logs -f rookery` | a service's logs (an agent's: `docker logs agenthost-richard`) |
 | `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | everything at its latest version |
 | `just stop` | `stop rookery`, `docker stop` each agent, `stop` | stop Northworld: no agent keeps running. `just up` brings back the agents that ran (`just down` does the same as `just stop`) |
+| `just backup` | `./backup.sh backup` | back up everything to one `.tar.gz`: `.env` and every volume, agent homes too |
+| `just recover <file>` | `./backup.sh recover <file>` | replace all of Northworld's data here with a backup's |
 | `just destroy` | | delete everything: repositories, issues, agents, secrets |
 
 - **Stopping and starting** keeps everything: `just stop` stops the Rookery, then every agent, then the other services; `just up` starts them again, with every agent that was running, in its own container with its home. An agent you **stopped in the Rookery** stays stopped, through `just stop`, `just up` and reboots, until you start it there. Stop Northworld with `just stop`, not `docker compose stop` or `down`: those don't know the agents, which keep running.
@@ -95,6 +97,20 @@ Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and 
 - **Changing `NORTHWORLD_ISSUE_PREFIX`** works: the next start sets it in Multica, which renames every existing issue (`NW-7` becomes `XY-7`), so links that use the old names stop working.
 - **Changing `NORTHWORLD_SSH_PORT`** is fine: `just up` (or `./install.sh`) applies it, Forgejo shows the new port in its SSH URLs, and agents need nothing. Point your own SSH clones at the new port: `git remote set-url origin ssh://git@git.northworld.internal:<port>/<owner>/<repo>.git` (Forgejo shows the exact URL). The first fetch asks you to trust the host key on the new port; it is the same Forgejo key. If your `~/.ssh/config` sets a `Port` for `git.northworld.internal`, change it too.
 - **Setup runs on every start** and changes nothing that already exists. If a step fails, `just ps` shows which one, `just logs <it>` shows why, and `just up` tries again.
+
+## Back up and recover
+
+```sh
+just backup                        # northworld-backup-<time>.tar.gz, here
+just backup ~/nw-friday.tar.gz     # or a file you name
+just recover ~/nw-friday.tar.gz    # asks first; --yes doesn't
+```
+
+- **A backup is everything Northworld keeps:** your `.env`, and every Docker volume of the compose project and of its agents. That is the secrets, Forgejo's repositories, Multica's issues and uploads, MLflow's traces, wuji's tokens, the Rookery's agents, and each agent's home. It holds no images (the next start builds or pulls them), and nothing an agent installed outside its home.
+- **Backing up stops Northworld** while it copies, so the databases are copied at rest, and starts it again afterwards (only if it was running). The volumes are copied by a container of `python:3.12-slim` (the image `multica-init` uses), with no network, keeping each file's owner and mode.
+- **The file holds every secret Northworld has**, so only you can read it. Keep it like `.env`.
+- **Recovering replaces all of Northworld's data on this Docker** with the backup's: the repositories, issues, agent homes and secrets that are here now are deleted. Run `just backup` first if you may want them back. A different `.env` that was here is kept as `.env.before-recover-<time>`. Northworld is left stopped; `just up` starts it, and the Rookery gives each agent a new container with its home.
+- **To move Northworld to another machine**, clone this repository there, `just recover` the file, then `just hosts` and `just up`. Use the version of this repository the backup was made with (`git checkout` that commit; `just update` after, if you like): the databases are copied as files, so they should first be opened by the versions that wrote them.
 
 ## Updating
 
