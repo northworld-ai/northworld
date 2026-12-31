@@ -39,7 +39,8 @@ model = "gpt-5.5"
 # held_by says where the secret lives, and is the one fact the docs, the wizard's
 # warning and test.sh all rely on:
 #   gateway  only wuji and MLflow hold it; an agent never sees it
-#   agent    every agent container holds it
+#   agent    every agent container whose harness it enables holds it; the
+#            Rookery hands it over by this name, so a new one needs no code
 # A provider enables its harness: the harness is usable once the secret is set.
 
 [provider.claude-login]
@@ -51,7 +52,7 @@ prompt = "Claude Code login"
 hint = "Claude Code: run `claude setup-token` (any machine with Claude Code) and paste the token."
 expect = "^sk-ant-"
 expect_note = "that doesn't look like a `claude setup-token` login (sk-ant-oat…); using it anyway"
-risk = "MLflow cannot hold a subscription login, so every agent container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it."
+risk = "MLflow cannot hold a subscription login, so every Claude Code agent's container holds this one. Its calls still go through wuji and are recorded, but nothing stops an agent calling Anthropic directly with it."
 leak = "Whoever has the token can use your Claude subscription until you revoke it."
 revoke = "Revoke it in your Claude account, make a new one with `claude setup-token`, put it in `.env` and run `just up`. Every agent then uses the new one."
 wuji_connection = "anthropic-placeholder"

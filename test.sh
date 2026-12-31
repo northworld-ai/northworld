@@ -826,8 +826,8 @@ printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse 
   '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
-# A credential every agent holds is warned about, in the table's words; a gateway-held one is not.
-grep -q "so every agent container holds this one" "$tmp/wizard.out"
+# A credential agents hold is warned about, in the table's words; a gateway-held one is not.
+grep -q "so every Claude Code agent's container holds this one" "$tmp/wizard.out"
 grep -q "never enters an agent" "$tmp/wizard.out" && { echo "FAIL: the wizard warned about a gateway-held key"; exit 1; }
 grep -q "/credentials.html on the home page" "$tmp/wizard.out"
 grep -q "1 to 10 letters or digits" "$tmp/wizard.out"

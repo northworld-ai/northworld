@@ -16,7 +16,9 @@ stops AgentHost at start and says why (config.py), instead of it guessing what t
 
 What each harness needs on the agent's side (files, environment) is code in gateway.py
 and the image, by harness name. A new harness is written there once; a new provider
-for an existing harness is a table entry only.
+for an existing harness is a table entry only, an agent-held one included: the Rookery
+gives its secret, by the name the table gives, to each agent whose harness it enables
+(`load_secrets`).
 """
 from pathlib import Path
 
@@ -46,6 +48,16 @@ def load_providers(path: str) -> list:
     t = read(path)
     table.usable(t, path)  # the same checks as the harness list
     return table.public(t, path)
+
+
+def load_secrets(path: str) -> list:
+    """The table's providers as [{"name", "harness", "secret", "held_by"}], in its order: which secret, by name,
+    enables which harness and who holds it. The Rookery gives each agent-held one (held_by = "agent") to every
+    agent whose harness it enables (gateway.py's wuji_env), so a new one is a table entry only. Names only: the
+    values are in this service's environment (config.py)."""
+    t = read(path)
+    table.usable(t, path)
+    return table.secrets(t, path)
 
 
 def parse(t: dict, where: str = "the provider table") -> dict:

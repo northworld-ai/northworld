@@ -80,7 +80,7 @@ def test_heartbeat_shows_which_credentials_are_on_by_name_only(world, monkeypatc
     monkeypatch.setattr(ah, "PROVIDERS_ON", None)
     assert "providers" not in c.get("/heartbeat").json(), "unset: unknown, so not shown"
     monkeypatch.setattr(ah, "PROVIDERS_ON", "ollama-key")
-    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-heartbeat-secret")
+    monkeypatch.setitem(ah.AGENT_SECRETS, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-heartbeat-secret")
     r = c.get("/heartbeat")  # no token: the home page reads it
     assert r.json()["providers"] == [{**table[0], "on": False}, {**table[1], "on": True}]
     assert "sk-ant-oat01-heartbeat-secret" not in r.text
@@ -386,7 +386,7 @@ def test_name_taken_by_an_agent_the_account_cant_see(world):
 
 def test_runtime_that_never_registers_fails_the_step(world, monkeypatch):
     monkeypatch.setattr(ah, "MULTICA_RUNTIME_WAIT", 0.2)
-    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "")  # no Claude login: OpenCode
+    monkeypatch.setitem(ah.AGENT_SECRETS, "CLAUDE_CODE_OAUTH_TOKEN", "")  # no Claude login: OpenCode
     c = world["client"]
     c.post("/agents", json={"name": "nw4", "cpus": 0.5, "memory_mb": 256}, headers=H)
     s = wait_step("nw4", "multica_agent", "failed")
@@ -589,7 +589,7 @@ def test_harness_refused(world, monkeypatch):
     assert r.status_code == 422 and "unknown harness" in r.text and "claude, opencode" in r.text
     assert c.post("/agents", json=base | {"model": "x y"}, headers=H).status_code == 422
     assert c.post("/agents", json=base | {"model": "a" * 200}, headers=H).status_code == 422
-    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "")
+    monkeypatch.setitem(ah.AGENT_SECRETS, "CLAUDE_CODE_OAUTH_TOKEN", "")
     r = c.post("/agents", json=base | {"harness": "claude"}, headers=H)
     assert r.status_code == 422 and "CLAUDE_CODE_OAUTH_TOKEN" in r.text and "nw12" not in ah.state
     ui = TestClient(ah.app, base_url="https://testserver")
@@ -603,7 +603,7 @@ def test_harness_ready_follows_the_enabled_list(world, monkeypatch):
     decides, whatever this process holds; unset, Claude Code needs the login and the rest are ready."""
     c = world["client"]
     base = {"name": "nw14", "cpus": 0.5, "memory_mb": 256}
-    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-x")
+    monkeypatch.setitem(ah.AGENT_SECRETS, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-x")
     monkeypatch.setattr(ah, "ENABLED_HARNESSES", "opencode")
     assert not ah.HARNESSES["claude"]["ready"]() and ah.HARNESSES["opencode"]["ready"]()
     assert ah.default_harness() == "opencode"
@@ -617,7 +617,7 @@ def test_harness_ready_follows_the_enabled_list(world, monkeypatch):
     r = c.post("/agents", json=base, headers=H)
     assert r.status_code == 422 and "needs" in r.text and "nw14" not in ah.state
     monkeypatch.setattr(ah, "ENABLED_HARNESSES", None)
-    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "")
+    monkeypatch.setitem(ah.AGENT_SECRETS, "CLAUDE_CODE_OAUTH_TOKEN", "")
     assert not ah.HARNESSES["claude"]["ready"]() and ah.HARNESSES["opencode"]["ready"]()
 
 

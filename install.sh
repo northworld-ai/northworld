@@ -748,7 +748,7 @@ settings_step() {
             printf -v "K_$secret" '%s' "$REPLY"
             cur=$(table_get "provider.$p" expect)
             if [ -n "$cur" ] && ! printf '%s' "$REPLY" | grep -Eq -- "$cur"; then warn "$(table_get "provider.$p" expect_note)"; fi
-            # A credential every agent holds is the one to be careful with: say so, in the table's words.
+            # A credential agents hold is the one to be careful with: say so, in the table's words.
             if [ "$(table_get "provider.$p" held_by)" = agent ]; then warn "$(table_get "provider.$p" risk)"; fi
           else hint "$why"; continue 2
           fi ;;

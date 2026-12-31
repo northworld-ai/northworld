@@ -32,12 +32,13 @@ def world(monkeypatch, tmp_path):
                      MULTICA_SERVER_URL="http://multica.example", MULTICA_API_URL=f"http://127.0.0.1:{mu.server_port}",
                      MULTICA_WORKSPACE="northworld", MULTICA_POLL=0.05, MULTICA_RUNTIME_WAIT=10.0,
                      MULTICA_CODE_WAIT=0.5,
-                     WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin", CLAUDE_CODE_OAUTH_TOKEN="sk-ant-login",
+                     WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin",
                      run=docker_.run, container=docker_.container,
                      wuji_token=lambda n: {"id": f"w-{n}", "token": f"wuji-{n}"}, wuji_revoke=lambda n, a: None,
                      home_pubkey=homes(tmp_path), dreams_copy=copies(tmp_path),
                      ).items():
         monkeypatch.setattr(ah, k, v)
+    monkeypatch.setitem(ah.AGENT_SECRETS, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-login")
     monkeypatch.setattr(ah, "multica_code_container", lambda: FakeCodeSource())
     ah.workers.clear()
     yield {"forgejo": FakeForgejo, "multica": FakeMultica, "running": docker_.running, "docker": docker_,
