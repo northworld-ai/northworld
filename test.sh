@@ -19,7 +19,7 @@ unset NORTHWORLD_USER NORTHWORLD_EMAIL NORTHWORLD_PASSWORD NORTHWORLD_DOMAIN \
       NORTHWORLD_PORT NORTHWORLD_SSH_PORT NORTHWORLD_BIND NORTHWORLD_ORG NORTHWORLD_AGENTS \
       NORTHWORLD_ISSUE_PREFIX NORTHWORLD_REPOS NORTHWORLD_DREAMERS_DIR \
       CLAUDE_CODE_OAUTH_TOKEN OLLAMA_API_KEY OPENAI_API_KEY DOCKER_SOCKET \
-      MULTICA_VERSION MLFLOW_VERSION || true
+      MULTICA_VERSION MLFLOW_VERSION AGENTHOST_DREAM_TZ || true
 
 : > "$tmp/empty.env"
 printf 'NORTHWORLD_PORT=8080\nNORTHWORLD_SSH_PORT=2223\nNORTHWORLD_DOMAIN=nw.example.com\n' > "$tmp/custom.env"
@@ -85,6 +85,7 @@ assert env["MLFLOW_URL"] == "http://mlflow:5000", env  # dreams: the snapshot of
 # Dreamers: the folder is mounted read-only into the Rookery alone, from NORTHWORLD_DREAMERS_DIR
 # (default dreamers/ here); nothing else mounts it.
 assert env["AGENTHOST_DREAMERS_DIR"] == "/dreamers", env
+assert env["AGENTHOST_DREAM_TZ"] == "UTC", env  # daily dream schedules: UTC unless .env says otherwise
 dm = [(n, v) for n, s in svc.items() for v in s.get("volumes", []) if v.get("target") == "/dreamers"]
 assert [(n, v["type"], v.get("read_only")) for n, v in dm] == [("rookery", "bind", True)], dm
 assert dm[0][1]["source"] == os.path.join(os.getcwd(), "dreamers"), dm

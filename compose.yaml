@@ -506,6 +506,8 @@ services:
       # mounted read-only below. The Rookery reads each compose file itself and
       # never hands it to Docker (docs/using.md, "Adding a Dreamer").
       AGENTHOST_DREAMERS_DIR: /dreamers
+      # The time zone of a daily dream schedule (an agent's page, Dreams): an IANA name.
+      AGENTHOST_DREAM_TZ: ${AGENTHOST_DREAM_TZ:-UTC}
       MULTICA_WORKSPACE: northworld
       WUJI_URL: http://wuji:8080
       # Whose containers the heartbeat reports on the home page: this compose project.
