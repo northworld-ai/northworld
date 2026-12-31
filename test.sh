@@ -487,11 +487,7 @@ if out=$(NW_ORG=northworld NW_AGENTS='richard,Bad_Name!' python3 -I bootstrap/ag
   echo "FAIL: agents-init accepted a bad agent name"; exit 1
 fi
 case $out in *"lowercase letters"*) ;; *) echo "FAIL: agents-init, bad name: $out"; exit 1 ;; esac
-if out=$(NW_ORG=northworld NW_AGENTS='richard,wuji-admin=claude' python3 -I bootstrap/agents-init.py); then
-  echo "FAIL: agents-init accepted a service's name"; exit 1
-fi
-case $out in *"Northworld's services' names"*"'wuji-admin'"*) ;; *) echo "FAIL: agents-init, a service's name: $out"; exit 1 ;; esac
-echo "ok: agents-init runs on its own and refuses bad agent names, and services' names, before it calls anything"
+echo "ok: agents-init runs on its own and refuses bad agent names before it calls anything"
 
 # multica-init against a stand-in Multica: the workspace is created as NW, follows
 # NORTHWORLD_ISSUE_PREFIX, and its repository list gets each URL in
@@ -693,6 +689,11 @@ echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privatel
   [ "$why" = "'wuji-admin' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
   why=$(valid_agents "rookery=claude:claude-sonnet-5-5" || true)
   [ "$why" = "'rookery' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
+  # An agent .env already lists (added before the rule) keeps its name; a new one still may not take one.
+  valid_agents "richard=claude:claude-sonnet-5-5,setup=claude:claude-sonnet-5-5" "richard=claude:x,Setup=claude:x" > /dev/null
+  valid_agents "setup=claude:claude-sonnet-5-5" "setup" > /dev/null
+  why=$(valid_agents "setup=claude:claude-sonnet-5-5,wuji=claude:claude-sonnet-5-5" "setup=claude:x,wuji-2=claude:x" || true)
+  [ "$why" = "'wuji' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
   valid_agents "wuji-2=claude:claude-sonnet-5-5" > /dev/null
   K_OPENAI_API_KEY=x
   valid_agents "a=codex:gpt-5.5" > /dev/null
@@ -937,14 +938,19 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 done = {"complete": True, "failed": False, "steps": [{"step": "rookery", "state": "done", "detail": "container"}]}
 waits = {"complete": False, "failed": False, "steps": [
     {"step": "multica_agent", "state": "waiting", "detail": "waits for the agent to start: it is stopped (Start it)"}]}
+# setup is an agent added before services' names were refused: it is repaired as any other.
 agents = {"richard": {"name": "richard", "stopped": False, "setup": done, "multica_agent": "Richard"},
-          "gilfoyle": {"name": "gilfoyle", "stopped": True, "setup": waits}}
+          "gilfoyle": {"name": "gilfoyle", "stopped": True, "setup": waits},
+          "setup": {"name": "setup", "stopped": False, "setup": done, "multica_agent": "Setup"}}
 class Rookery(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers["Authorization"] == "Bearer t0ken"
+        if self.path != "/agents" and self.path.rsplit("/", 1)[1] not in agents:
+            self.send_response(404); self.end_headers(); self.wfile.write(b'{"detail":"no such agent"}'); return
         body = list(agents.values()) if self.path == "/agents" else agents[self.path.rsplit("/", 1)[1]]
         self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(body).encode())
     def do_POST(self):
+        open(sys.argv[1] + "/posts", "a").write(self.path + "\n")
         assert self.path.endswith("/repair"), self.path
         self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
     def log_message(self, *a): pass
@@ -956,13 +962,23 @@ rookery_pid=$!
 # shellcheck disable=SC2064
 trap "kill $rookery_pid 2>/dev/null || true; rm -rf '$tmp'" EXIT
 i=0; until [ -s "$tmp/ai/port" ] || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
-out=$(NW_ORG=northworld NW_AGENTS='richard,gilfoyle' NW_RUN_DIR="$tmp/ai" NW_AGENTS_WAIT=5 \
+out=$(NW_ORG=northworld NW_AGENTS='richard,gilfoyle,setup' NW_RUN_DIR="$tmp/ai" NW_AGENTS_WAIT=5 \
   NW_ROOKERY_URL="http://127.0.0.1:$(cat "$tmp/ai/port")" timeout 20 python3 -I bootstrap/agents-init.py) ||
   { echo "$out"; echo "FAIL: agents-init with an agent stopped in the Rookery"; exit 1; }
-kill "$rookery_pid" 2>/dev/null || true
 case $out in *"gilfoyle: stopped in the Rookery, so left stopped"*) ;; *) echo "$out"; echo "FAIL: agents-init, stopped agent"; exit 1 ;; esac
 case $out in *"richard: ready"*) ;; *) echo "$out"; echo "FAIL: agents-init, running agent"; exit 1 ;; esac
-echo "ok: agents-init brings back the agents and leaves one stopped in the Rookery stopped, without waiting on it"
+case $out in *"setup: ready"*) ;; *) echo "$out"; echo "FAIL: agents-init, an existing agent with a service's name"; exit 1 ;; esac
+grep -qx /agents/setup/repair "$tmp/ai/posts" || { echo "FAIL: agents-init didn't repair setup"; exit 1; }
+# A new agent may not take a service's name: agents-init stops before it adds or repairs any.
+rm "$tmp/ai/posts"
+if out=$(NW_ORG=northworld NW_AGENTS='richard,setup,wuji-admin=claude' NW_RUN_DIR="$tmp/ai" NW_AGENTS_WAIT=5 \
+  NW_ROOKERY_URL="http://127.0.0.1:$(cat "$tmp/ai/port")" timeout 20 python3 -I bootstrap/agents-init.py); then
+  echo "$out"; echo "FAIL: agents-init accepted a service's name for a new agent"; exit 1
+fi
+kill "$rookery_pid" 2>/dev/null || true
+case $out in *"Northworld's services' names"*"['wuji-admin']"*) ;; *) echo "$out"; echo "FAIL: agents-init, a service's name: $out"; exit 1 ;; esac
+[ ! -e "$tmp/ai/posts" ] || { cat "$tmp/ai/posts"; echo "FAIL: agents-init called the Rookery for a refused list"; exit 1; }
+echo "ok: agents-init brings back the agents (one with a service's name too) and leaves one stopped in the Rookery stopped, without waiting on it; a new agent may not take a service's name"
 
 # Backing up and recovering (backup.sh), against a stand-in for Docker whose
 # volumes are folders and whose containers run on this machine's tar. A backup
