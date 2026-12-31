@@ -277,7 +277,7 @@ On rootless Docker, set `DOCKER_SOCKET=/run/user/<uid>/docker.sock` and make sur
 
 ## Tests
 
-Integration tests against the local Docker daemon, with a stand-in image and a stub Forgejo. They use the `ahtest` prefix and clean up after themselves. `tests/test_setup.py` covers the setup steps and Repair against stub Forgejo and Multica servers, and needs no Docker daemon:
+Integration tests against the local Docker daemon, with a stand-in image, stub Forgejo and Multica servers and wuji itself (running in the test process, from `../wuji`). They use the `ahtest` prefix and clean up after themselves. `tests/test_setup.py` covers the setup steps and Repair against the same stubs, and needs no Docker daemon. The stubs are in `tests/fakes.py`, the fixtures in `tests/conftest.py`:
 
 ```sh
 uv venv && uv pip install -r requirements.txt pytest httpx && PYTHONPATH=. .venv/bin/pytest -q tests
@@ -291,7 +291,7 @@ uv venv && uv pip install -r requirements.txt pytest httpx && PYTHONPATH=. .venv
 
 `tests/test_help.py` covers the How dreaming works page: its button on the Dreamers and agent pages, its order, that every value from `app.py` on it follows the code (each is changed and the page must follow), that its compose example is accepted and the keys it names as refused are refused, that its `bedtime.md` is `manifest()`'s, and that it loads nothing from outside the Rookery.
 
-`tests/test_dreamers.py` covers Dreamers without Docker: the registry against stub folders (each refused key, interpolation, secret-looking names, a missing `dreamer` service, invalid YAML, builds outside the folder), turning them on and off (which never recreates the container), and runs against a fake Docker that records every option: the template on every service, and each outcome (nothing, a non-zero exit, the time limit, two files, invalid UTF-8, too large, a credential in it), none of which is committed. `tests/test_app.py::test_a_dreamer_runs_in_the_template` runs a real one on a Docker host. `tests/test_model_dreamers.py` covers Dreamers that use a model, against a fake of wuji's token API: the token issued when one is first turned on (and only then), its name, that only `dreamer` gets it and the agents' network (never a helper, nor a Dreamer that doesn't use a model), that the next snapshot holds none of its calls, the output check for its own token and other Dreamers', and revocation on Reload (also when wuji is down at first).
+`tests/test_dreamers.py` covers Dreamers without Docker: the registry against stub folders (each refused key, interpolation, secret-looking names, a missing `dreamer` service, invalid YAML, builds outside the folder), turning them on and off (which never recreates the container), and runs against a fake Docker that records every option: the template on every service, and each outcome (nothing, a non-zero exit, the time limit, two files, invalid UTF-8, too large, a credential in it), none of which is committed. `tests/test_app.py::test_a_dreamer_runs_in_the_template` runs a real one on a Docker host. `tests/test_model_dreamers.py` covers Dreamers that use a model, against wuji's token API: the token issued when one is first turned on (and only then), its name, that only `dreamer` gets it and the agents' network (never a helper, nor a Dreamer that doesn't use a model), that the next snapshot holds none of its calls, the output check for its own token and other Dreamers', and revocation on Reload (also when wuji is down at first).
 
 ## License
 

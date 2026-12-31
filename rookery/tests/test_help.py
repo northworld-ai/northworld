@@ -2,7 +2,7 @@
 """How dreaming works (/ui/dreaming): the walkthrough behind the help button on the Dreamers page and each
 agent's Dreams. It reads top to bottom in the deck's order, takes every value that lives in app.py from
 app.py (so changing one there changes the page, and these tests fail if the page drifts), and loads nothing
-from outside the Rookery. No Docker daemon: test_dreamers.py's fixtures.
+from outside the Rookery. No Docker daemon: conftest.py's fixtures.
 """
 import re
 from html import escape, unescape
@@ -10,9 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from test_bedtime import add, dreamy  # noqa: F401
-from test_dreamers import dreamers, folder  # noqa: F401
-from test_setup import H, TestClient, ah, world  # noqa: F401
+from fakes import H, TestClient, add, ah, folder
 
 from agenthost import web
 

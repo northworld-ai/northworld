@@ -2,59 +2,19 @@
 """Dreamers: folders with a compose file, read at run time; turned on per agent; run in parallel on a dream's
 snapshot, each from AgentHost's own container template; their one output file checked before it is committed.
 
-No Docker daemon. The registry tests use stub folders only. The runner tests use FakeDreamerDocker below, which
-records every option AgentHost passes to Docker and plays each Dreamer's part (what it exits with and what it
-leaves in /out), on top of test_bedtime.py's world (Forgejo, Multica, MLflow, the snapshot volume as a folder).
+No Docker daemon. The registry tests use stub folders only. The runner tests use conftest.py's `dreamers`: fakes.py's
+FakeDreamerDocker, which records every option AgentHost passes to Docker and plays each Dreamer's part (what it
+exits with and what it leaves in /out), on top of the `dreamy` world (Forgejo, Multica, MLflow, the snapshot
+volume as a folder).
 """
-import io
 import json
 import shutil
-import tarfile
-import textwrap
-import threading
-import time
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
-import requests
 
-from test_bedtime import T0, add, dream_now, dreamy, recorded  # noqa: F401
-from test_setup import H, TestClient, ah, on_disk, world  # noqa: F401
-
-DOCKERFILE = "FROM python:3.12-slim\nCOPY x.py /app/x.py\n"
-COMPOSE = """\
-x-dreamer:
-  title: {title}
-  about: Counts what happened in the window
-  timeout: 10m
-  model: false
-services:
-  dreamer:
-    build: .
-    command: ["python", "/app/x.py"]
-    environment: {{LEVEL: brief}}
-"""
-
-
-def folder(root: Path, name: str, compose: str | None = None, files: dict | None = None) -> Path:
-    p = root / name
-    p.mkdir(parents=True, exist_ok=True)
-    (p / "compose.yaml").write_text(COMPOSE.format(title=name.title()) if compose is None else textwrap.dedent(compose))
-    for k, v in ({"Dockerfile": DOCKERFILE, "x.py": "print('hi')\n"} if files is None else files).items():
-        (p / k).parent.mkdir(parents=True, exist_ok=True)
-        (p / k).write_text(v)
-    return p
-
-
-def parse(tmp_path, compose: str, files: dict | None = None, name="x") -> dict:
-    return ah.parse_dreamer(folder(tmp_path, name, compose, files))
-
-
-def refused(tmp_path, compose: str, files: dict | None = None, name="x") -> str:
-    with pytest.raises(ah.Invalid) as e:
-        parse(tmp_path, compose, files, name)
-    return str(e.value)
+from fakes import (COMPOSE, T0, H, TestClient, add, ah, dream_now, folder, on_disk, parse, recorded, refused,
+                   turn_on)
 
 
 # --- The registry: what a compose file may say -------------------------------------------
@@ -265,158 +225,6 @@ def test_changing_the_selection_never_recreates_the_container(world, tmp_path, m
 
 
 # --- The runner ---------------------------------------------------------------------
-class FakeDreamerDocker:
-    """Docker, for Dreamer runs: records what AgentHost creates and with which options. A container of the
-    `dreamer` service plays `parts[<dreamer>](env)`: (exit code, {path in /out: bytes}), or None to hang
-    until it is killed."""
-    def __init__(self, parts):
-        self.parts, self.created, self.nets, self.vols, self.built, self.pulled = parts, [], [], [], [], []
-        self.removed, self.killed, self.started, self.images_here, self.connected = [], [], [], set(), []
-        self.active = self.most = 0
-        self.mu = threading.Lock()
-        fake = self
-
-        class Images:
-            def get(self, ref):
-                if ref not in fake.images_here:
-                    raise ah.ImageNotFound(ref)
-                return type("Img", (), {"id": f"sha256:{ref}"})()
-
-            def pull(self, ref):
-                fake.pulled.append(ref)
-                fake.images_here.add(ref)
-                return self.get(ref)
-
-            def build(self, **kw):
-                fake.built.append(kw)
-                fake.images_here.add(kw["tag"])
-                return self.get(kw["tag"]), []
-
-        class Containers:
-            def create(self, image, **kw):
-                c = FakeDreamerContainer(fake, image, kw)
-                fake.created.append(c)
-                return c
-
-            def list(self, **kw):
-                return []
-
-        class Network:
-            def __init__(self, name):
-                self.name = name
-
-            def connect(self, c, **kw):
-                assert not kw and not c.up  # joined before it starts, with no options
-                fake.connected.append((self.name, c.kw["name"]))
-
-        class Networks:
-            def create(self, name, **kw):
-                fake.nets.append((name, kw))
-
-            def get(self, name):
-                return Network(name)
-
-            def list(self, **kw):
-                return []
-
-        class Volumes:
-            def create(self, name, **kw):
-                fake.vols.append(name)
-
-            def list(self, **kw):
-                return []
-
-        class Api:
-            def create_endpoint_config(self, **kw):
-                return {"Aliases": kw["aliases"]}
-
-        self.images, self.containers, self.networks, self.volumes, self.api = \
-            Images(), Containers(), Networks(), Volumes(), Api()
-
-
-class FakeDreamerContainer:
-    def __init__(self, fake, image, kw):
-        self.fake, self.image, self.kw, self.files, self.code = fake, image, kw, {}, 0
-        self.svc, self.up = kw["hostname"], False
-        self.dreamer = kw["labels"]["ahtest.dreamer"]
-        self.gone = threading.Event()
-
-    def start(self):
-        self.up = True
-        self.fake.started.append(self.kw["name"])
-        if self.svc != "dreamer":
-            return
-        with self.fake.mu:
-            self.fake.active += 1
-            self.fake.most = max(self.fake.most, self.fake.active)
-        self.part = self.fake.parts[self.dreamer](self.kw["environment"])
-
-    def wait(self, timeout=None):
-        try:
-            if self.part is None:
-                raise requests.exceptions.ReadTimeout("read timed out")
-            time.sleep(0.05)  # long enough for the others to start meanwhile
-            self.code, self.files = self.part
-            return {"StatusCode": self.code}
-        finally:
-            with self.fake.mu:
-                self.fake.active -= 1
-
-    def kill(self):
-        self.fake.killed.append(self.kw["name"])
-
-    def logs(self, tail=None):
-        return b"a log line\n"
-
-    def get_archive(self, path):
-        assert path == "/out"
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as t:
-            info = tarfile.TarInfo("out")
-            info.type = tarfile.DIRTYPE
-            t.addfile(info)
-            for p, data in self.files.items():
-                if data is None:
-                    info = tarfile.TarInfo(f"out/{p}")
-                    info.type = tarfile.DIRTYPE
-                    t.addfile(info)
-                    continue
-                info = tarfile.TarInfo(f"out/{p}")
-                info.size = len(data)
-                t.addfile(info, io.BytesIO(data))
-        raw = buf.getvalue()
-        return (raw[i:i + 65536] for i in range(0, len(raw), 65536)), {}
-
-    def remove(self, force=False):
-        self.fake.removed.append(self.kw["name"])
-
-
-@pytest.fixture
-def dreamers(dreamy, tmp_path, monkeypatch):
-    """dreamy, with a dreamers folder, FakeDreamerDocker, and /out's one-shot preparation recorded."""
-    root = tmp_path / "dreamers"
-    root.mkdir()
-    parts = {}
-    fake = FakeDreamerDocker(parts)
-    prepared = []
-    monkeypatch.setattr(ah, "DREAMERS_DIR", root)
-    monkeypatch.setattr(ah, "dk", fake)
-    monkeypatch.setattr(ah, "volume_job", lambda n, job, volume, mount, script, env, tarball, size, labels=None:
-                        prepared.append((job, volume, mount, script, env, tarball, labels)))
-    ah.dreamer_registry.clear()
-    ah.dreamer_tokens.clear()
-    ah.dreamer_token_trouble.clear()
-    yield {**dreamy, "root": root, "parts": parts, "fake": fake, "prepared": prepared}
-    ah.dreamer_registry.clear()
-    ah.dreamer_tokens.clear()
-    ah.dreamer_token_trouble.clear()
-
-
-def turn_on(c, n, names):
-    r = c.post("/dreamers/reload", headers=H)
-    assert r.status_code == 200, r.text
-    r = c.put(f"/agents/{n}/dreamers", json={"on": names}, headers=H)
-    assert r.status_code == 200, r.text
 
 
 def snapshot_lines(dreamy, n) -> int:

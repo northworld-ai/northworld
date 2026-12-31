@@ -115,15 +115,16 @@ backup file="":
 recover file *args:
     "{{justfile_directory()}}/backup.sh" recover {{quote(file)}} {{args}}
 
-# Run every suite: the Rookery's and wuji's pytest (in one uv environment, .venv),
-# then ./test.sh. All three run; it fails if any one fails. Needs uv.
+# Run every suite: the Rookery's pytest (in the uv environment, .venv), wuji's (in
+# one resolved from wuji/pyproject.toml alone, as its image is), then ./test.sh.
+# All three run; it fails if any one fails. Needs uv.
 test:
     #!/bin/sh
     set -u
     uv sync --quiet || exit 1
     failed=''
     .venv/bin/pytest -q rookery/tests || failed="$failed rookery"
-    .venv/bin/pytest -q wuji/tests || failed="$failed wuji"
+    uv run --quiet --isolated --no-project --with-editable './wuji[dev]' pytest -q wuji/tests || failed="$failed wuji"
     ./test.sh || failed="$failed test.sh"
     if [ -n "$failed" ]; then echo "just test: failed:$failed" >&2; exit 1; fi
     echo "just test: every suite passes"
