@@ -157,7 +157,8 @@ def get(name: str) -> dict:
 def credentials(a: dict) -> list[str]:
     """Every credential AgentHost holds that agent `a` has, or that is AgentHost's own (the model Dreamers'
     wuji tokens included)."""
-    held = ((a.get(k) or {}).get("token") for k in ("forgejo", "wuji", "multica"))  # each role's, of the agent's own
+    from agenthost.setup import CREDENTIALS  # here, not at the top: setup imports the roles, and they import state
+    held = ((a.get(k) or {}).get("token") for k in CREDENTIALS)  # each role's, of the agent's own
     return [v for v in [*a["secrets"].values(), *held, *own_credentials(),
                         *(t.get("token") for t in list(dreamer_tokens.values()))] if v]
 

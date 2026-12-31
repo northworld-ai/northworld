@@ -102,6 +102,39 @@ def test_every_role_offers_the_same_set():
         assert isinstance(key, str) and isinstance(what, str)
 
 
+def listed(path: Path, keys: set[str]) -> list[tuple[int, list[str]]]:
+    """Every tuple, list or set in a module's code that lists two or more of `keys` by hand, with its line. A dict
+    is a record or a table by name (a new agent's record; the snapshot's sources, two of which share their names
+    with the credentials), not a list to go through."""
+    out = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if not isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            continue
+        found = sorted({e.value for e in node.elts if isinstance(e, ast.Constant) and e.value in keys})
+        if len(found) > 1:
+            out.append((node.lineno, found))
+    return out
+
+
+def test_only_the_roles_name_their_credentials():
+    """Which credentials an agent holds is each role's CREDENTIAL, read through setup.CREDENTIALS (redaction and
+    delete): no module lists their keys by hand, where a new role's would be missed."""
+    from agenthost.setup import CREDENTIALS, ROLES
+    assert CREDENTIALS == tuple(role.CREDENTIAL[0] for role in ROLES)
+    keys = set(CREDENTIALS)
+    found = [f"{p.relative_to(ROOKERY)}:{line}: {', '.join(ks)}" for p in sorted(PACKAGE.rglob("*.py"))
+             if "__pycache__" not in p.parts for line, ks in listed(p, keys)]
+    assert found == [], "\n".join(found)
+
+
+def test_the_check_finds_a_list_of_credentials(tmp_path):
+    """The check sees a tuple, list or set of two or more keys; a dict, one key, and keys looked up are not lists."""
+    p = tmp_path / "m.py"
+    p.write_text('A = ("forgejo", "wuji", "multica")\nB = [k for k in ["wuji", "x"]]\n'
+                 'C = {"multica": 1, "forgejo": 2}\nD = {"forgejo", "wuji"}\nE = a["forgejo"], a["multica"]\n')
+    assert listed(p, {"forgejo", "wuji", "multica"}) == [(1, ["forgejo", "multica", "wuji"]), (4, ["forgejo", "wuji"])]
+
+
 def test_every_role_is_required():
     """AgentHost refuses to start without any role's settings, and names every one that is missing."""
     from agenthost import config
