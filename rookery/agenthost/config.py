@@ -133,9 +133,9 @@ WUJI_ADMIN_TOKEN = E.get("WUJI_ADMIN_TOKEN", "")
 CLAUDE_CODE_OAUTH_TOKEN = E.get("CLAUDE_CODE_OAUTH_TOKEN", "")
 # The harnesses an agent can be registered with in Multica. Each is a CLI in the agent image whose
 # runtime the container's daemon registers, under `provider`. They come from Northworld's provider
-# table (AGENTHOST_PROVIDERS_FILE, see harnesses.py), or are the built-in claude and opencode when
-# that is unset. `model` is what an agent gets when none is given (AGENTHOST_<HARNESS>_MODEL
-# overrides it): the provider's own model name, which wuji serves.
+# table (AGENTHOST_PROVIDERS_FILE, see harnesses.py), which is required: without a usable one,
+# AgentHost refuses to start and says why. `model` is what an agent gets when none is given
+# (AGENTHOST_<HARNESS>_MODEL overrides it): the provider's own model name, which wuji serves.
 # `ready` says whether this AgentHost can run it. AGENTHOST_HARNESSES, when set (Northworld sets it,
 # from which model credentials exist), lists the ready ones; when unset, Claude Code is ready with a
 # Claude login and every other harness is. A new harness also needs its CLI in the image and its wiring
@@ -145,7 +145,11 @@ ENABLED_HARNESSES = E.get("AGENTHOST_HARNESSES")  # None: unset
 # Which providers have their secret set, by name (Northworld sets it; no values, only names), and the
 # table's entries for them: the heartbeat shows which credentials are switched on and who holds each.
 PROVIDERS_ON = E.get("AGENTHOST_PROVIDERS_ON")  # None: unset
-PROVIDERS = harness_table.load_providers(PROVIDERS_FILE)
+try:
+    HARNESS_TABLE = harness_table.load(PROVIDERS_FILE)
+    PROVIDERS = harness_table.load_providers(PROVIDERS_FILE)
+except harness_table.TableError as e:
+    raise SystemExit(f"AgentHost needs a usable provider table: {e}")
 
 
 def _ready(name: str):
@@ -158,7 +162,7 @@ def _ready(name: str):
 
 HARNESSES = {
     name: {**h, "model": E.get(f"AGENTHOST_{name.upper().replace('-', '_')}_MODEL", h["model"]), "ready": _ready(name)}
-    for name, h in harness_table.load(PROVIDERS_FILE).items()}
+    for name, h in HARNESS_TABLE.items()}
 MODEL_NAME = rules.MODEL_NAME.pattern
 # Set by AgentHost for Claude Code, so an agent's own env/secrets may not set them.
 WUJI_CLAUDE_OWNED = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_API_KEY",
