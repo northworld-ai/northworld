@@ -233,6 +233,13 @@ normalize_agents() {
   printf '%s' "$out"
 }
 
+# Northworld's name rules: copies of providers/rules.py's, which test.sh keeps equal.
+# RESERVED_AGENT_NAMES: compose.yaml's service names and aliases, which an agent's
+# hostname (its name) would take over on the agents' network.
+AGENT_NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
+MODEL_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'
+RESERVED_AGENT_NAMES='agent-door agents-init forgejo forgejo-init forgejo-volume front-door mlflow multica-api multica-init multica-web postgres rookery setup wuji wuji-admin'
+
 # valid_agents LIST (LIST normalized): each harness must be in the table, and its
 # provider's secret must be set.
 valid_agents() {
@@ -240,8 +247,11 @@ valid_agents() {
   for item in $(printf '%s' "$1" | tr ',' ' '); do
     name=${item%%=*} rest=${item#*=}
     harness=${rest%%:*} model=${rest#*:}
-    printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,30}$' ||
+    printf '%s' "$name" | grep -Eq "$AGENT_NAME_RE" ||
       { echo "'$name': agent names are lowercase letters, digits and '-' (up to 31)"; return 1; }
+    case " $RESERVED_AGENT_NAMES " in
+      *" $name "*) echo "'$name' is one of Northworld's services; an agent can't take its name"; return 1 ;;
+    esac
     table_names harness | grep -qx -- "$harness" ||
       { echo "'$name': the harness is $(table_names harness | join_or), not '$harness'"; return 1; }
     p=$(provider_of_harness "$harness")
@@ -256,7 +266,7 @@ valid_agents() {
       echo "'$name': $(table_get "harness.$harness" title) needs the $(table_get "provider.$p" prompt) above${other:+ (or use $name=$other)}"
       return 1
     fi
-    printf '%s' "$model" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$' ||
+    printf '%s' "$model" | grep -Eq "$MODEL_NAME_RE" ||
       { echo "'$name': '$model' isn't a model name (e.g. $(for h in $(table_names harness); do table_get "harness.$h" model; done | paste -sd, - | sed 's/,/, /g'))"; return 1; }
   done
 }

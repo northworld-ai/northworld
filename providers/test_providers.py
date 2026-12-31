@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Tests for providers.py. Run: python3 -I providers/test_providers.py"""
+"""Tests for table.py (the loader and checks) and providers.py (its command line).
+Run: python3 -I providers/test_providers.py"""
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("providers", HERE / "providers.py")
+spec = importlib.util.spec_from_file_location("table", HERE / "table.py")
 P = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(P)
 
 GOOD = (HERE / "providers.toml").read_text()
+WUJI = (HERE.parent / "wuji" / "wuji.toml").read_text()
 
 
 def check(text: str) -> list:
@@ -98,6 +101,62 @@ class Table(unittest.TestCase):
         got = check("schema = 1\n")
         self.assertIn("no [harness.NAME] section", got)
         self.assertIn("no [provider.NAME] section", got)
+
+
+class Wuji(unittest.TestCase):
+    """The table against wuji/wuji.toml: providers.py check fails when either side changes alone."""
+
+    def problems(self, table=GOOD, wuji=WUJI):
+        import tomllib
+        return P.wuji_problems(tomllib.loads(table), tomllib.loads(wuji))
+
+    def test_shipped_files_agree(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_a_connection_renamed_in_wuji_toml_alone(self):
+        got = self.problems(wuji=WUJI.replace("[connections.ollama-cloud]", "[connections.ollama]"))
+        self.assertEqual(got, ["provider.ollama-key: wuji_connection ollama-cloud is not a connection in "
+                               "wuji/wuji.toml (no [connections.ollama-cloud])"])
+
+    def test_the_secret_is_the_key_the_connection_reads(self):
+        got = self.problems(wuji=WUJI.replace('api_key_env = "OPENAI_API_KEY"', 'api_key_env = "OPENAI_KEY"'))
+        self.assertEqual(len(got), 1)
+        self.assertIn("secret OPENAI_API_KEY is neither api_key_env nor catalog_key_env of connection openai", got[0])
+        # The Claude login is the placeholder connection's catalog key, not its api_key.
+        got = self.problems(wuji=WUJI.replace('catalog_key_env = "CLAUDE_CODE_OAUTH_TOKEN"\n', ""))
+        self.assertEqual(len(got), 1)
+        self.assertIn("(it has neither)", got[0])
+
+    def test_check_runs_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d) / "wuji.toml"
+            w.write_text(WUJI.replace("[connections.openai]", "[connections.openai-api]"))
+            run = lambda *a: subprocess.run([sys.executable, "-I", str(HERE / "providers.py"), "check", *a],
+                                            capture_output=True, text=True)
+            ok = run()
+            self.assertEqual((ok.returncode, ok.stdout), (0, "ok: 3 providers, 3 harnesses\n"), ok.stderr)
+            bad = run(str(HERE / "providers.toml"), str(w))
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("wuji_connection openai is not a connection in " + str(w), bad.stderr)
+
+
+class Lenient(unittest.TestCase):
+    """What the Rookery reads (read, usable, public) accepts more than the strict checks."""
+
+    def usable(self, text):
+        import tomllib
+        t = tomllib.loads(text)
+        P.usable(t, "t.toml")
+        return P.public(t, "t.toml")
+
+    def test_extra_keys_and_an_unused_harness_are_fine(self):
+        text = mutate('title = "OpenCode"', 'title = "OpenCode"\nextra = "x"').replace('harness = "codex"', 'harness = "claude"')
+        self.assertTrue(check(text))
+        self.assertEqual([p["name"] for p in self.usable(text)], ["claude-login", "ollama-key", "codex-key"])
+
+    def test_it_stops_at_the_first_problem(self):
+        with self.assertRaisesRegex(P.TableError, r"^t.toml: schema is 2; this AgentHost reads schema 1$"):
+            self.usable(mutate("schema = 1", "schema = 2"))
 
 
 if __name__ == "__main__":

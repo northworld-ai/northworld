@@ -29,7 +29,7 @@ Today the table is read by its validator, its tests, the install wizard (`instal
 | `risk` | what holding the secret there means, in plain words |
 | `leak` | what someone who gets the secret can do |
 | `revoke` | what to do after a leak |
-| `wuji_connection` | the wuji connection (in `wuji.toml`) that serves it. A `gateway` secret needs one, and no two providers share one |
+| `wuji_connection` | the wuji connection (in `wuji/wuji.toml`) that serves it. A `gateway` secret needs one, and no two providers share one. The connection must exist, and read its key from `secret` (its `api_key_env`, or its `catalog_key_env`) |
 
 The order of the file is the order the wizard asks in. The first provider whose secret is set decides the harness an agent gets when it is added by name alone.
 
@@ -45,10 +45,15 @@ How it is enforced: `setup` is the one service that reads `.env` (`env_file` in 
 
 It is TOML, restricted so a shell can read it with `awk`: one `key = "text"` or `key = 1` per line, text without a quote or a backslash inside, no arrays or inline tables. The validator reads the file twice, as TOML and line by line, and rejects it if the two differ, so every reader sees the same table.
 
+There is one loader, `providers/table.py`. The wizard's check and `render.py` read the table with it strictly. The Rookery reads it with the same loader in a lenient mode: it checks only what the Rookery uses, so extra keys are fine there, and a harness no provider enables is listed last and is never ready. The names a secret, a model or an agent may take are `providers/rules.py`'s.
+
 ## Checking it
 
     python3 -I providers/providers.py check
     python3 -I providers/providers.py list
     python3 -I providers/test_providers.py
+    python3 -I providers/render.py write
 
-`./test.sh` runs the first and the last.
+`check` also reads `wuji/wuji.toml` (or the file given after the table): every `wuji_connection` is a connection there, and each provider's `secret` is that connection's `api_key_env` or `catalog_key_env`. So renaming a connection in one file alone fails. `render.py write` regenerates what is made from the table: the credential docs and page, and the Models section of `.env.example`.
+
+`./test.sh` runs `check`, the tests, and `render.py check`, which fails when a generated file is out of date.

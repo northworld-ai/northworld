@@ -1,40 +1,53 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Read and validate the provider table (providers.toml).
-
-  python3 -I providers/providers.py check [FILE]   validate; print each problem; exit 1 if any
-  python3 -I providers/providers.py list [FILE]    one line per provider: name, harness, secret, held_by
+"""The provider table (providers.toml): its one loader and its checks.
 
 The table is TOML, restricted to what a shell can read with awk: `schema = 1`,
 `[harness.NAME]` and `[provider.NAME]` sections, and one `key = "string"` per
-line. `load` parses it twice, with a line reader of its own and with tomllib, and
-refuses a file where the two disagree, so no consumer can see a different table
-from another. Python 3.11 or later (tomllib).
+line. Python 3.11 or later (tomllib); standard library only, so the Rookery's
+image carries this file (and rules.py) as it is.
 
-Importable: `load(path)` returns the table, `problems(table)` the list of
-problems (empty when valid), `providers(table)` and `harnesses(table)` the
+Two ways to read it:
+  strict   `load(path)` parses it twice, with a line reader of its own and with
+           tomllib, and refuses a file where the two disagree, so no consumer can
+           see a different table from another. `problems(table)` lists every
+           problem (empty when valid). The wizard's table check (providers.py
+           check) and render.py use this.
+  lenient  `read(path)` with tomllib alone, then `usable(table, where)` raises
+           TableError at the first thing the Rookery can't use. Extra keys are
+           fine, and a harness no provider enables is allowed. The Rookery
+           (rookery/agenthost/harnesses.py) uses this, and `public(table, where)`
+           for the heartbeat's list of providers.
+
+`wuji_problems(table, wuji)` checks the table against wuji's wuji.toml: every
+`wuji_connection` is a connection there, and the provider's secret is the key
+that connection reads. `providers(table)` and `harnesses(table)` give the
 sections in file order.
 """
+import importlib.util
 import re
 import sys
 import tomllib
 from pathlib import Path
 
+
+def _rules():
+    """rules.py, next to this file: one module however this one was loaded (by path, everywhere)."""
+    key = "northworld_rules"
+    if key not in sys.modules:
+        spec = importlib.util.spec_from_file_location(key, Path(__file__).with_name("rules.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[key] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[key]
+
+
+rules = _rules()
+
 SCHEMA = 1
 DEFAULT_FILE = Path(__file__).with_name("providers.toml")
+DEFAULT_WUJI = Path(__file__).resolve().parents[1] / "wuji" / "wuji.toml"
 
 NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
-ENV_VAR = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
-# The Rookery shows an agent's `env` on its page and returns it from the API, so it
-# refuses names that look like credentials there; a provider's secret has to be
-# one of those names, or the Rookery would treat it as plain settings.
-SECRET_SHAPE = re.compile(r"(_KEY|_TOKEN|_SECRET)$")
-# Names Northworld and its services use for their own settings. A provider's secret
-# may not take one, and may not be a variable an agent's environment is built from.
-RESERVED_PREFIXES = ("NORTHWORLD_", "WUJI_", "AGENTHOST_", "FORGEJO_", "MULTICA_", "DOCKER_", "MLFLOW_", "LD_")
-RESERVED_NAMES = {"PATH", "HOME", "USER", "GIT_EMAIL"}
-# What an agent's --model may be: the Rookery's own rule for a model name.
-MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 HELD_BY = ("gateway", "agent")
 
 # Every key: (required, kind). A string is single-line text without a quote or a backslash.
@@ -121,7 +134,7 @@ def problems(table: dict) -> list:
         if not NAME.match(name):
             bad(f"{where}: the name is lowercase letters, digits and '-'")
         out.extend(_keys(where, h, HARNESS_KEYS))
-        if isinstance(h.get("model"), str) and not MODEL_NAME.match(h["model"]):
+        if isinstance(h.get("model"), str) and not rules.MODEL_NAME.match(h["model"]):
             bad(f"{where}: model {h['model']!r} isn't a model name")
         mp = h.get("multica_provider")
         if isinstance(mp, str) and not NAME.match(mp):
@@ -138,11 +151,11 @@ def problems(table: dict) -> list:
             bad(f"{where}: harness {p['harness']!r} has no [harness.{p['harness']}] section")
         s = p.get("secret")
         if isinstance(s, str):
-            if not ENV_VAR.match(s):
+            if not rules.SECRET_NAME.match(s):
                 bad(f"{where}: secret {s!r} is an environment variable name (A-Z, 0-9, _)")
-            elif not SECRET_SHAPE.search(s):
+            elif not rules.SECRET_SHAPE.search(s):
                 bad(f"{where}: secret {s} must end in _KEY, _TOKEN or _SECRET, so the Rookery treats it as a credential")
-            if s.startswith(RESERVED_PREFIXES) or s in RESERVED_NAMES:
+            if s.startswith(rules.SECRET_RESERVED_PREFIXES) or s in rules.SECRET_RESERVED_NAMES:
                 bad(f"{where}: secret {s} is a name Northworld or an agent's environment uses itself")
             if s in secrets:
                 bad(f"{where}: secret {s} is already {secrets[s]}'s")
@@ -192,28 +205,80 @@ def _keys(where: str, section: dict, spec: dict) -> list:
     return out
 
 
-def main(argv: list) -> int:
-    if not argv or argv[0] not in ("check", "list") or len(argv) > 2:
-        print(__doc__.split("\n\n")[0], file=sys.stderr)
-        return 2
-    path = argv[1] if len(argv) == 2 else DEFAULT_FILE
+# --- Lenient: what the Rookery reads ---------------------------------------------------
+# The Rookery reads the table with tomllib alone, and only the keys it uses, so the table may
+# carry more. These raise TableError at the first thing it can't use, with the Rookery's own
+# words ("this AgentHost"), since they stop it from starting.
+
+def read(path) -> dict:
+    """The table as tomllib reads it (no line reader): for the lenient checks."""
     try:
-        table = load(path)
-    except (TableError, OSError) as e:
-        print(f"providers: {path}: {e}", file=sys.stderr)
-        return 1
-    found = problems(table)
-    for p in found:
-        print(f"providers: {p}", file=sys.stderr)
-    if found:
-        return 1
-    if argv[0] == "list":
-        for name, p in providers(table).items():
-            print(name, p["harness"], p["secret"], p["held_by"], sep="\t")
-    else:
-        print(f"ok: {len(providers(table))} providers, {len(harnesses(table))} harnesses")
-    return 0
+        return tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise TableError(f"{path}: {e}")
 
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+def usable(table: dict, where: str = "the provider table") -> None:
+    """Whether the Rookery can list the table's harnesses: TableError at the first thing it can't use.
+    Extra keys are fine, and so is a harness no provider enables (the Rookery lists it last, never ready)."""
+    hs, ps = table.get("harness"), table.get("provider") or {}
+    if table.get("schema") != SCHEMA:
+        raise TableError(f"{where}: schema is {table.get('schema')!r}; this AgentHost reads schema {SCHEMA}")
+    if not isinstance(hs, dict) or not hs or not isinstance(ps, dict):
+        raise TableError(f"{where}: no [harness.NAME] sections")
+    for name, h in hs.items():
+        if not isinstance(h, dict):
+            raise TableError(f"{where}: harness.{name} is not a section")
+        for k in ("title", "multica_provider", "model"):
+            if not isinstance(h.get(k), str) or not h[k]:
+                raise TableError(f"{where}: harness.{name}: {k} must be text")
+    for pname, p in ps.items():
+        if not isinstance(p, dict) or p.get("harness") not in hs:
+            raise TableError(f"{where}: provider.{pname}: harness {p.get('harness') if isinstance(p, dict) else p!r} "
+                             "has no [harness.NAME] section")
+        if not isinstance(p.get("secret"), str) or not isinstance(p.get("prompt"), str):
+            raise TableError(f"{where}: provider.{pname}: secret and prompt must be text")
+
+
+def public(table: dict, where: str = "the provider table") -> list:
+    """A usable table's providers as [{"name", "title", "held_by"}], in its order, for the Rookery's
+    heartbeat. Public text only: never a secret's value."""
+    out = []
+    for name, pr in (table.get("provider") or {}).items():
+        if pr.get("held_by") not in HELD_BY or not isinstance(pr.get("title"), str):
+            raise TableError(f"{where}: provider.{name}: held_by is gateway or agent, and title is text")
+        out.append({"name": name, "title": pr["title"], "held_by": pr["held_by"]})
+    return out
+
+
+# --- The contract with wuji --------------------------------------------------------------
+
+def read_wuji(path=DEFAULT_WUJI) -> dict:
+    try:
+        return tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise TableError(f"{path}: {e}")
+
+
+def wuji_problems(table: dict, wuji: dict, where: str = "wuji/wuji.toml") -> list:
+    """The table against wuji's configuration: each provider's wuji_connection is a connection in
+    wuji.toml, and its secret is the variable that connection reads its key from (api_key_env) or
+    lists its models with (catalog_key_env). Otherwise wuji would serve nothing with that secret."""
+    conns = wuji.get("connections")
+    conns = conns if isinstance(conns, dict) else {}
+    out: list = []
+    for name, p in providers(table).items():
+        wc = p.get("wuji_connection")
+        if not isinstance(wc, str):
+            continue
+        c = conns.get(wc)
+        if not isinstance(c, dict):
+            out.append(f"provider.{name}: wuji_connection {wc} is not a connection in {where} "
+                       f"(no [connections.{wc}])")
+            continue
+        reads = [c[k] for k in ("api_key_env", "catalog_key_env") if isinstance(c.get(k), str)]
+        if p.get("secret") not in reads:
+            out.append(f"provider.{name}: secret {p.get('secret')} is neither api_key_env nor catalog_key_env "
+                       f"of connection {wc} in {where} ({', '.join(reads) or 'it has neither'}), so wuji would "
+                       "never use it")
+    return out

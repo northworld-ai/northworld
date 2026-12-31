@@ -49,6 +49,17 @@ class Render(unittest.TestCase):
         self.assertIn("A &lt;b&gt; &amp; B", R.credentials_html(t))
         self.assertIn("a \\| b", R.credentials_md(t))
 
+    def test_env_example_lists_each_secret_once_in_the_models_section(self):
+        env = (R.ROOT / ".env.example").read_text()
+        section = env[env.index(R.ENV_HEAD):].split("\n\n", 1)[0]
+        self.assertEqual([l for l in section.splitlines() if not l.startswith("#")],
+                         [f"{p['secret']}=" for p in self.provs.values()])
+        for p in self.provs.values():
+            self.assertEqual(env.count(f"\n{p['secret']}="), 1, p["secret"])
+        # one more provider is one more entry, with its hint and where it is held
+        t = {**self.t, "provider": {**self.provs, "x-key": {**self.provs["ollama-key"], "secret": "X_API_KEY", "hint": "X: a key."}}}
+        self.assertTrue(R.env_models(t).endswith("\n# X: a key. " + R.KINDS["gateway"]["env"] + "\nX_API_KEY=\n"))
+
 
 if __name__ == "__main__":
     unittest.main(argv=["test_render"], verbosity=1)

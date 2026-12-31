@@ -4,6 +4,5 @@
 !wuji/pyproject.toml
 !wuji/README.md
 !wuji/src
-!wuji/wuji.toml
 **/__pycache__
 **/*.pyc

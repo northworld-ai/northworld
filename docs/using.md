@@ -40,6 +40,8 @@ In the Rookery (`http://rookery.northworld.internal`), press **Add agent**, give
 | `opencode` | OpenCode | `wuji/glm-5.3` | the Ollama Cloud key |
 | `codex` | Codex | `gpt-5.5` | the OpenAI API key |
 
+A name is lowercase letters, digits and dashes, up to 31. It may not be the name of one of Northworld's services (`wuji`, `wuji-admin`, `rookery`, `mlflow`, `forgejo` and the rest of `compose.yaml`'s services and aliases): an agent's name is also its container's hostname, which Docker answers on the agents' network, so it would take over that service's name there. The Rookery, the wizard and `NORTHWORLD_AGENTS` all refuse them.
+
 Models go by the provider's own names (`claude-opus-5-5`, `wuji/gpt-oss:20b`, …): wuji serves every model its providers offer. An agent keeps the harness and model it was added with; change the model later on the agent in Multica.
 
 The agent's page shows each step. When it says **Set up**, assign the agent an issue in Multica. If a step failed (the agent has a ⚠ in the Rookery and on the home page), the page says why: fix that, then press **Repair**. Repair checks every step again and redoes whatever is missing, such as a lost container, a user taken out of the team or a deleted Multica agent, and changes nothing that exists. The Rookery also does this for every agent whenever it starts.

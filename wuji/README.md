@@ -183,7 +183,7 @@ models. They need a wuji token, like every other route.
 
 ## Configuration
 
-`wuji.toml` holds the connections and optional aliases.
+`wuji.toml` holds the connections and optional aliases. In Northworld it is not in the image: `compose.yaml` mounts the repository's `wuji/wuji.toml` at `/app/wuji.toml` (the default `WUJI_CONFIG`), and `providers/providers.py check` holds its connections to the provider table.
 
 A connection whose `api_key_env` variable is unset, empty or `not-set` is **skipped** when MLflow doesn't already have it: wuji logs one warning, creates no endpoints for it, and the other connections and startup carry on. A connection MLflow already has keeps its stored key and its endpoints, as before. So a provider is switched on by setting its key and off by never setting one; there is no other switch.
 
