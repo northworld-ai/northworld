@@ -237,6 +237,8 @@ def dreamers_form(v: dict) -> str:
         note = {"missing": ' <span class="s s-failed">missing</span> gone from the dreamers folder: its dreams '
                            "skip it",
                 "invalid": f' <span class="s s-failed">invalid</span> {escape(x.get("error", ""))}'}.get(x["state"], "")
+        if x.get("model"):
+            note += ' <small class="muted">uses a model, with a wuji token of its own</small>'
         boxes.append(f'<label class="check"><input type="checkbox" name="on" value="{escape(x["name"])}"'
                      f'{" checked" if x["on"] else ""}{"" if usable else " disabled"}> <b>{escape(x["name"])}</b> '
                      f'{escape(x["title"]) if x["title"] != x["name"] else ""}{note}</label>')
@@ -440,8 +442,20 @@ async def detail(req: Request, name: str):
     return page(name, body, req, refresh=f"/agents/{name}")
 
 
+def dreamer_token(x: dict) -> str:
+    """A model Dreamer's own wuji token, as the Dreamers page shows it: its name and state, never its value."""
+    t = x.get("token")
+    if not t:
+        return ""
+    what = ("issued" if t["issued"] else "issued when it is first turned on for an agent") if x.get("model") \
+        else "to be revoked: it no longer uses a model"
+    return (f'<br><small>Uses a model through wuji, as <code>{escape(t["name"])}</code>: {escape(what)}</small>'
+            + (f'<br><span class="err">{escape(t["trouble"])}</span>' if t.get("trouble") else ""))
+
+
 def dreamer_row(x: dict) -> str:
     state = (badge("failed") + " " + escape(x["error"])) if x["error"] else (badge("done") + " " + escape(x["about"] or ""))
+    state += dreamer_token(x)
     services = "<br>".join(escape(f"{svc}: {s['image']}") + (" (built here)" if s["built"] else "")
                            for svc, s in x["services"].items()) or "–"
     limit = "–" if x["error"] else escape(ah.duration_text(x["timeout"]))
@@ -460,12 +474,20 @@ async def dreamers_page(req: Request):
             + (f'<p class="err">{escape(r["error"])}</p>' if r["error"] else "")
             + '<table><tr><th>Dreamer</th><th>State</th><th>Time limit</th><th>Services</th><th>On for</th></tr>'
             + (rows or '<tr><td colspan="5" class="muted">No Dreamers in the folder.</td></tr>') + "</table>"
+            + "".join(f'<p class="err">{escape(u["dreamer"])} is gone from the folder, but its wuji token '
+                      f'<code>{escape(u["name"])}</code> is not revoked yet: {escape(u["trouble"] or "")} '
+                      "Reload tries again.</p>" for u in r["unrevoked"])
             + f'<form method="post" action="{ROOT}/dreamers/reload"><button>Reload dreamers</button></form>'
             '<p class="muted">The Rookery reads each compose file itself and never hands it to Docker. A service may '
             "only have <code>" + "</code>, <code>".join(ah.SERVICE_KEYS) + "</code>; anything else is refused, and "
             "that Dreamer can't be turned on. Every container is made from the Rookery's own template: uid 1000, no "
             "capabilities, a read-only root filesystem, limits, a time limit, and a network that reaches nothing "
-            "outside its run.</p>")
+            "outside its run.</p>"
+            '<p class="muted">A Dreamer with <code>x-dreamer.model: true</code> uses a model: its <code>dreamer</code> '
+            "service, and only it, also gets a wuji token of its own (<code>dreamer:&lt;name&gt;</code>, issued when it "
+            "is first turned on, revoked once it is gone from the folder), <code>WUJI_URL</code>, and the agents' "
+            "network, where it reaches what an agent reaches. Its calls are its own in MLflow, so no agent's snapshot "
+            "holds them.</p>")
     return page("Dreamers", body, req)
 
 

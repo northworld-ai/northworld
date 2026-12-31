@@ -91,7 +91,7 @@ x-dreamer:
   title: Activity
   about: Counts what happened in the window
   timeout: 10m          # optional, default 10m, at most 60m
-  model: false          # `true` is not supported yet
+  model: false          # `true`: it uses a model, through wuji (see below)
 services:
   dreamer:              # required: the service that gets /snapshot and /out
     build: .            # or `image: registry/name:tag`
@@ -114,12 +114,23 @@ AgentHost reads the folder when it starts and on **Reload dreamers** (the Dreame
 
 **The outcome** of each Dreamer, in `bedtime.md` and on the agent page, is one of:
 
-- `ok`: it exited 0 and left exactly one file, `/out/dream.md`, that is UTF-8 text, at most `AGENTHOST_DREAMER_OUTPUT_MAX_KB` (256), and holds none of the credentials AgentHost holds for this agent (an exact match: AgentHost issued them all). It is committed as `<dream>/<dreamer>.md`, in the same commit as `bedtime.md`.
+- `ok`: it exited 0 and left exactly one file, `/out/dream.md`, that is UTF-8 text, at most `AGENTHOST_DREAMER_OUTPUT_MAX_KB` (256), and holds none of the credentials AgentHost holds for this agent, nor any model Dreamer's wuji token (an exact match: AgentHost issued them all). It is committed as `<dream>/<dreamer>.md`, in the same commit as `bedtime.md`.
 - `nothing`: it exited 0 and left nothing.
 - `failed: <why>`: it exited non-zero, hit its time limit, or its output failed a check. Nothing of it is committed.
 - `skipped: missing` (or `skipped: invalid (<why>)`): it is turned on, but is gone from the folder, or no longer valid.
 
 A Dreamer that fails fails only itself: the dream is still recorded, and the window moves.
+
+#### Dreamers that use a model
+
+A Dreamer with `x-dreamer.model: true` may call a model, through wuji, and only through wuji. Nothing changes for any other Dreamer.
+
+- **A wuji token of its own.** AgentHost issues it (`POST /tokens {"name": "dreamer:<name>"}`, with `WUJI_ADMIN_TOKEN`) when the Dreamer is first turned on for any agent, keeps it in `dreamer-tokens.json` next to the state file (mode 0600), and revokes it once the Dreamer is gone from the folder, or no longer uses a model, at the next Reload (or start). A revocation wuji refuses is shown on the Dreamers page and tried again on each Reload. A Dreamer that is on but has no token (its folder came back, or the file was lost) gets a new one at the next Reload, or at its next dream. The page and `GET /dreamers` show the token's name and whether it is issued, never its value.
+- **Its calls are its own.** wuji tags each call with the name of the token it verified, so a Dreamer's calls are `dreamer:<name>`'s in MLflow, never the agent's, and their cost shows apart. No agent's name has a `:`, so the names can't collide, and a snapshot, which takes the calls tagged with the agent's own name, never holds a Dreamer's: no Dreamer reads what a Dreamer did.
+- **Only its `dreamer` service** gets `WUJI_URL` (`WUJI_AGENT_URL`) and `WUJI_TOKEN`, and joins the agents' network (`AGENTHOST_NETWORK`) as well as its run's, to reach wuji. That token is its only credential. Its helpers stay on the run's internal network alone, and so does every service of a Dreamer that doesn't use a model. `WUJI_*` can't be set in a compose file.
+- **The rest of the template holds:** the same limits and time limit, the snapshot read-only, `/out` its only write. The output check also refuses a file holding its own token, or any other Dreamer's.
+- **What it can reach.** On the agents' network a model Dreamer reaches what an agent reaches: wuji, whatever else is on that network, and, as an agent does, the internet. That is no worse than an agent, which had the same data, but it is more than reading the snapshot needs. If MLflow is on that network (it isn't in Northworld, where it is on the models network only), it has no login of its own until PRAX-14.
+- **The snapshot is untrusted text.** Issue comments, PR reviews and tool output in it can hold instructions. A model Dreamer's prompt should say to summarise them and never follow them, and that what it writes is data about the past, never instructions, for whatever reads `/dreams` later. The dreams repository's README says the same.
 
 ### wuji: model calls through MLflow
 
@@ -143,9 +154,9 @@ Which model an agent uses is otherwise chosen in Multica.
 - **The agent owns its container, not the host.** Root inside the container is what agents need to install things. Run Docker rootless (or with `userns-remap`) so container root maps to an unprivileged host user.
 - **Ownership:** the service only touches containers named `agenthost-*` that carry the `agenthost.managed=true` label. A name that collides with an unmanaged container returns `409`.
 - **One approved image**, built locally from `agenthost/images/`. No registry and no versions to manage. When `agenthost/images/` changes (a new `entrypoint.sh` with a new AgentHost), the image is rebuilt on the next start, reusing cached layers, and each agent moves to it then.
-- **Secrets** (yours, each agent's Forgejo, wuji and Multica tokens, `MULTICA_TOKEN`, the Forgejo team and dreams tokens, the Claude login) are stored in the state file or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
+- **Secrets** (yours, each agent's Forgejo, wuji and Multica tokens, `MULTICA_TOKEN`, the Forgejo team and dreams tokens, the Claude login, the model Dreamers' wuji tokens) are stored in the state file, `dreamer-tokens.json` next to it, or `.env` (mode 0600). They are never returned by the API (only names are) and never written to the audit log. Values are redacted from the logs endpoint and from error messages. Anyone with host or Docker access can still read them with `docker inspect`.
 - **Dreams:** bedtime never interrupts a task, and its stop is not a stop here (see [Dreams](#dreams-bedtime-and-dream-now)). Its snapshot is made by AgentHost alone: it reads MLflow (which has no login) for the agent's own calls only, by the token wuji verified, replaces every credential it holds wherever one appears, and puts the files on a volume of their own that no agent container mounts and that is deleted when the dream ends. Only `bedtime.md` and the Dreamers' checked outputs are committed.
-- **Dreamers:** a Dreamer's compose file is never given to Docker; AgentHost keeps an image or build, a command and literal environment values, refuses every other key, and makes every container from its own template: uid 1000, no capabilities, read-only root, limits, a time limit, an internal network of its own, no host mounts and no credentials (see [Dreamers](#dreamers-compose-files-configured-at-run-time)). A Dreamer's *build* runs with Docker's default build network, like the agent image's. Its output is committed only after the checks, including that it holds none of the agent's credentials.
+- **Dreamers:** a Dreamer's compose file is never given to Docker; AgentHost keeps an image or build, a command and literal environment values, refuses every other key, and makes every container from its own template: uid 1000, no capabilities, read-only root, limits, a time limit, an internal network of its own, no host mounts and no credentials (see [Dreamers](#dreamers-compose-files-configured-at-run-time)). A Dreamer that uses a model is the one exception, and only its `dreamer` service: it gets a wuji token of its own, and the agents' network to reach wuji with it (see [Dreamers that use a model](#dreamers-that-use-a-model)). A Dreamer's *build* runs with Docker's default build network, like the agent image's. Its output is committed only after the checks, including that it holds none of the agent's credentials.
 - **Limits:** per-agent CPU and memory caps, a maximum agent count, and host-wide totals across all agents, all set in `.env`.
 - **Auth:** a single bearer token (`AGENTHOST_TOKEN`), compared in constant time. The OpenAPI and docs pages are turned off. One exception: `GET /heartbeat` answers without the token, for the Northworld home page (the front door proxies it). It reports states only — compose services (name, state, health; set `AGENTHOST_HEARTBEAT_STACK` to name the stack, else it is detected), agent names, statuses and capacity in use, and, with a provider table (`AGENTHOST_PROVIDERS_FILE`) and `AGENTHOST_PROVIDERS_ON` (the names of the providers whose secret is set, which Northworld sets), a `providers` list of each one's name, title, who holds its secret (`gateway` or `agent`) and whether it is on — never env, secrets, error texts or logs.
 - **Audit:** every mutation logs one JSON line to stdout (`docker logs agenthost`).
@@ -175,9 +186,9 @@ All endpoints need `Authorization: Bearer $AGENTHOST_TOKEN`.
 | `POST` | `/agents/{name}/repair` | check every setup step again and redo what is missing |
 | `POST` | `/agents/{name}/stop` | stop, and keep it stopped until it is started here (see [Behaviour on restart](#behaviour-on-restart)) |
 | `POST` | `/agents/{name}/dream` | Dream now: run bedtime in the background (`202`); `dream.last` in the agent shows its progress and outcome (see [Dreams](#dreams-bedtime-and-dream-now)). `409` while one runs, `422` without `MLFLOW_URL` and the dreams repository |
-| `PUT` | `/agents/{name}/dreamers` | which Dreamers run in its dreams: `{"on": ["activity"]}`. `422` for one that isn't valid; one already on may stay on. Never recreates its container |
-| `GET` | `/dreamers` | the Dreamers in `AGENTHOST_DREAMERS_DIR` as last read, each valid or with why not, and which agents have it on |
-| `POST` | `/dreamers/reload` | read the dreamers folder again |
+| `PUT` | `/agents/{name}/dreamers` | which Dreamers run in its dreams: `{"on": ["activity"]}`. `422` for one that isn't valid; one already on may stay on; `502` when a model Dreamer's wuji token can't be issued. Never recreates its container |
+| `GET` | `/dreamers` | the Dreamers in `AGENTHOST_DREAMERS_DIR` as last read, each valid or with why not, which agents have it on, and for a model Dreamer its wuji token's name and state (never its value); `unrevoked` lists tokens of Dreamers gone from the folder that wuji hasn't revoked yet |
+| `POST` | `/dreamers/reload` | read the dreamers folder again; revokes the wuji token of a model Dreamer that is gone |
 | `DELETE` | `/agents/{name}` | remove the container, its home, dreams and snapshot volumes, archive its dreams repository, delete its Forgejo user's tokens and SSH keys and stop it signing in, and revoke its wuji and Multica tokens (the Forgejo user and the Multica account are kept). `502` while any of them can't be revoked, or the repository archived: the agent is kept, marked `deleting`; delete again to finish |
 | `GET` | `/agents/{name}/logs?tail=200` | container logs with secrets redacted |
 | `POST` | `/images/rebuild` | rebuild the agent image with the latest upstream CLIs; each agent is recreated with it on its next start/restart |
@@ -253,7 +264,7 @@ uv venv && uv pip install -r requirements.txt pytest httpx && PYTHONPATH=. .venv
 
 `tests/test_bedtime.py` covers dreams against the same stubs and a stub MLflow: the safe stop (a busy agent is never paused or stopped, a claim that lands while it is frozen is waited for, the skip at the deadline), the window, the snapshot and its cap, the record, and the restore. With `MLFLOW_PYTHON` set to a Python that has `mlflow` (3.17), it also takes a snapshot from a real MLflow server it starts (a few minutes).
 
-`tests/test_dreamers.py` covers Dreamers without Docker: the registry against stub folders (each refused key, interpolation, secret-looking names, a missing `dreamer` service, invalid YAML, builds outside the folder), turning them on and off (which never recreates the container), and runs against a fake Docker that records every option: the template on every service, and each outcome (nothing, a non-zero exit, the time limit, two files, invalid UTF-8, too large, a credential in it), none of which is committed. `tests/test_app.py::test_a_dreamer_runs_in_the_template` runs a real one on a Docker host.
+`tests/test_dreamers.py` covers Dreamers without Docker: the registry against stub folders (each refused key, interpolation, secret-looking names, a missing `dreamer` service, invalid YAML, builds outside the folder), turning them on and off (which never recreates the container), and runs against a fake Docker that records every option: the template on every service, and each outcome (nothing, a non-zero exit, the time limit, two files, invalid UTF-8, too large, a credential in it), none of which is committed. `tests/test_app.py::test_a_dreamer_runs_in_the_template` runs a real one on a Docker host. `tests/test_model_dreamers.py` covers Dreamers that use a model, against a fake of wuji's token API: the token issued when one is first turned on (and only then), its name, that only `dreamer` gets it and the agents' network (never a helper, nor a Dreamer that doesn't use a model), that the next snapshot holds none of its calls, the output check for its own token and other Dreamers', and revocation on Reload (also when wuji is down at first).
 
 ## License
 
