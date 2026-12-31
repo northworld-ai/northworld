@@ -10,8 +10,7 @@
 #                                        key pair is already in ~/.ssh and registered on it
 #   MULTICA_SERVER_URL MULTICA_TOKEN     this agent's own Multica account (runtime-<name>):
 #                                        where its daemon registers (optional, AgentHost sets it)
-#   OLLAMA_API_KEY ANTHROPIC_MODEL       from the agent's own env/secrets: Ollama Cloud for Codex (optional)
-#   WUJI_URL WUJI_TOKEN                  this agent's own wuji token: OpenCode through wuji (optional)
+#   WUJI_URL WUJI_TOKEN                  this agent's own wuji token: Codex and OpenCode through wuji (optional)
 set -euo pipefail
 log() { echo "[agenthost] $*"; }
 name=${AGENTHOST_NAME:?}
@@ -34,35 +33,41 @@ if [ -n "${FORGEJO_URL:-}" ]; then
   git config --global url."ssh://git@$host:$port/".insteadOf "${FORGEJO_URL%/}/"
 fi
 
-# 2. Ollama Cloud (the UI's "Ollama Cloud" provider sets OLLAMA_API_KEY). Claude Code and OpenCode
-#    need only env (ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN, and OpenCode's built-in `ollama-cloud`
-#    provider reads OLLAMA_API_KEY). Codex needs a provider in ~/.codex/config.toml, which Multica
-#    copies into each task. We own that file only while it carries our marker line, so a config
-#    you wrote yourself is never touched; ours is removed again when the key goes away.
+# 2. Codex, through wuji (an agent with a wuji token). Codex needs a provider in
+#    ~/.codex/config.toml, which Multica copies into each task. It is a custom provider
+#    pointed at wuji, not Codex's built-in `openai` one (which prefers websockets); wuji
+#    serves the Responses API, the only one Codex speaks. The file holds no secret: Codex
+#    reads the token from WUJI_TOKEN (env_key) and labels each call with this agent's name
+#    and the Multica run, as the OpenCode provider below does. No OpenAI credential is in
+#    this container: wuji forwards with the key MLflow holds. The model is not set here;
+#    Multica passes the agent's. We own the file only while it carries our marker line, so a
+#    config you wrote yourself is never touched; ours is removed again when the token goes.
 codex_cfg=~/.codex/config.toml
-marker="# Managed by AgentHost (Ollama Cloud). Delete this line to edit this file yourself."
-if [ -n "${OLLAMA_API_KEY:-}" ]; then
-  if [ ! -e "$codex_cfg" ] || [ "$(head -n1 "$codex_cfg")" = "$marker" ]; then
+marker="# Managed by AgentHost (wuji). Delete this line to edit this file yourself."
+if [ -n "${WUJI_TOKEN:-}" ] && [ -n "${WUJI_URL:-}" ]; then
+  if [[ ! "$WUJI_URL" =~ ^https?://[A-Za-z0-9._:-]+(/[A-Za-z0-9._~/-]*)?$ ]]; then
+    log "WARNING: WUJI_URL is not an http(s) address; Codex is not configured for wuji"
+  elif [ ! -e "$codex_cfg" ] || [ "$(head -n1 "$codex_cfg")" = "$marker" ]; then
     mkdir -p ~/.codex
     {
       echo "$marker"
-      echo 'model_provider = "ollama-cloud"'
-      if [[ "${ANTHROPIC_MODEL:-}" =~ ^[A-Za-z0-9._:/-]+$ ]]; then echo "model = \"$ANTHROPIC_MODEL\""; fi
+      echo 'model_provider = "wuji"'
       echo
-      echo '[model_providers.ollama-cloud]'
-      echo 'name = "Ollama Cloud"'
-      echo 'base_url = "https://ollama.com/v1"'
-      echo 'env_key = "OLLAMA_API_KEY"'
+      echo '[model_providers.wuji]'
+      echo 'name = "wuji (MLflow)"'
+      echo "base_url = \"${WUJI_URL%/}/gateway/openai/v1\""
+      echo 'env_key = "WUJI_TOKEN"'
       echo 'wire_api = "responses"'
+      echo 'env_http_headers = { "X-Multica-Agent" = "AGENTHOST_NAME", "X-Multica-Run-Id" = "MULTICA_TASK_ID" }'
     } > "$codex_cfg.tmp" && mv "$codex_cfg.tmp" "$codex_cfg"
   else
-    log "WARNING: $codex_cfg is not managed by AgentHost; Codex is not configured for Ollama Cloud"
+    log "WARNING: $codex_cfg is not managed by AgentHost; Codex is not configured for wuji"
   fi
 elif [ -e "$codex_cfg" ] && [ "$(head -n1 "$codex_cfg")" = "$marker" ]; then
   rm "$codex_cfg"
 fi
 
-# 3. wuji (agents created with `wuji`). Claude Code needs only env, which AgentHost sets. OpenCode
+# 3. OpenCode, through wuji. Claude Code needs only env, which AgentHost sets. OpenCode
 #    needs a provider, and the Multica daemon sets OPENCODE_CONFIG_CONTENT itself, so it goes in
 #    OpenCode's global config, which OpenCode merges with the daemon's. The file holds no secret: it
 #    reads WUJI_URL and WUJI_TOKEN from the environment. Same ownership rule as the Codex file above.

@@ -424,6 +424,25 @@ def test_add_agent_does_every_step(world):
     assert hb["agents"] == [{"name": "nw1", "status": "running", "error": False}]
 
 
+def test_heartbeat_shows_which_credentials_are_on_by_name_only(world, monkeypatch):
+    c = world["client"]
+    assert "providers" not in c.get("/heartbeat").json(), "no table, nothing to show"
+    table = [{"name": "claude-login", "title": "Claude Code login", "held_by": "agent"},
+             {"name": "ollama-key", "title": "Ollama Cloud key", "held_by": "gateway"}]
+    monkeypatch.setattr(ah, "PROVIDERS", table)
+    monkeypatch.setattr(ah, "PROVIDERS_ON", None)
+    assert "providers" not in c.get("/heartbeat").json(), "unset: unknown, so not shown"
+    monkeypatch.setattr(ah, "PROVIDERS_ON", "ollama-key")
+    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-heartbeat-secret")
+    r = c.get("/heartbeat")  # no token: the home page reads it
+    assert r.json()["providers"] == [{**table[0], "on": False}, {**table[1], "on": True}]
+    assert "sk-ant-oat01-heartbeat-secret" not in r.text
+    monkeypatch.setattr(ah, "PROVIDERS_ON", " claude-login, ollama-key")
+    assert [p["on"] for p in c.get("/heartbeat").json()["providers"]] == [True, True]
+    monkeypatch.setattr(ah, "PROVIDERS_ON", "")
+    assert [p["on"] for p in c.get("/heartbeat").json()["providers"]] == [False, False]
+
+
 def test_repair_redoes_what_went_missing(world):
     c, mu, fj = world["client"], world["multica"], world["forgejo"]
     mu.runtimes.append(("agenthost-nw2", "claude"))
@@ -918,6 +937,29 @@ def test_harness_refused(world, monkeypatch):
     ui.post("/ui/login", data={"token": "t" * 32})
     new = ui.get("/ui/new").text
     assert '<option value="opencode" selected>OpenCode</option>' in new and 'value="claude" disabled' in new
+
+
+def test_harness_ready_follows_the_enabled_list(world, monkeypatch):
+    """With AGENTHOST_HARNESSES set (Northworld sets it from which model credentials exist) the list
+    decides, whatever this process holds; unset, Claude Code needs the login and the rest are ready."""
+    c = world["client"]
+    base = {"name": "nw14", "cpus": 0.5, "memory_mb": 256}
+    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-x")
+    monkeypatch.setattr(ah, "ENABLED_HARNESSES", "opencode")
+    assert not ah.HARNESSES["claude"]["ready"]() and ah.HARNESSES["opencode"]["ready"]()
+    assert ah.default_harness() == "opencode"
+    r = c.post("/agents", json=base | {"harness": "claude"}, headers=H)
+    assert r.status_code == 422 and "CLAUDE_CODE_OAUTH_TOKEN" in r.text and "nw14" not in ah.state
+    monkeypatch.setattr(ah, "ENABLED_HARNESSES", " claude , opencode")
+    assert ah.HARNESSES["claude"]["ready"]() and ah.default_harness() == "claude"
+    monkeypatch.setattr(ah, "ENABLED_HARNESSES", "")
+    assert not any(h["ready"]() for h in ah.HARNESSES.values())
+    assert ah.default_harness() == "claude", "nothing is ready: the first, which then says what it needs"
+    r = c.post("/agents", json=base, headers=H)
+    assert r.status_code == 422 and "needs" in r.text and "nw14" not in ah.state
+    monkeypatch.setattr(ah, "ENABLED_HARNESSES", None)
+    monkeypatch.setattr(ah, "CLAUDE_CODE_OAUTH_TOKEN", "")
+    assert not ah.HARNESSES["claude"]["ready"]() and ah.HARNESSES["opencode"]["ready"]()
 
 
 def test_existing_multica_agent_with_another_model_is_kept(world):
