@@ -8,7 +8,6 @@ and the compose environment; a missing one fails me, naming the key. See README.
 """
 import re
 import sys
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -291,14 +290,6 @@ def read_answers(r: Rules, text: str, shown: set[str]) -> tuple[dict, int]:
 
 
 # --------------------------------------------------------------------------------------------- the dream
-def flow(token_map: dict, mapping: dict) -> str:
-    """A map as a YAML flow map, the way the front matter writes `sources`. dreamlib writes an extra field's map as
-    a quoted string, so I put a token there and swap it after the dream is rendered."""
-    token = "flow" + uuid.uuid4().hex
-    token_map[token] = "{" + ", ".join(f"{k}: {d.scalar(v, True)}" for k, v in mapping.items()) + "}"
-    return token
-
-
 def build(ctx: d.Context):
     r = Rules(ctx.settings)
     url, token = ctx.wuji()
@@ -327,7 +318,6 @@ def build(ctx: d.Context):
         answers.update(good)
         dropped += bad
     dream = ctx.dream()
-    maps: dict[str, str] = {}
     counts = {label: 0 for label in r.labels}
     for seg in keep:
         a = answers.get(seg.id)
@@ -337,8 +327,7 @@ def build(ctx: d.Context):
         counts[a["label"]] += 1
         first, last = calls[seg.first], calls[seg.last]
         evidence = list(dict.fromkeys([f"trace:{first.trace}", f"trace:{last.trace}"] + ([f"issue:{seg.issue}"] if seg.issue else [])))
-        extra = {"segment": flow(maps, {"from": first.at, "to": last.at, "issue": seg.issue}),
-                 "features": flow(maps, seg.features), "because": a["because"]}
+        extra = {"segment": {"from": first.at, "to": last.at, "issue": seg.issue}, "features": seg.features, "because": a["because"]}
         if a["note"]:
             extra["note"] = a["note"]
         dream.add(d.Item(d.say(lab["claim"]), d.say(r.kind, label=a["label"]), r.by_model, lab["severity"],
@@ -356,10 +345,7 @@ def build(ctx: d.Context):
     said = [d.say(st[k], count=n, min=r.min_calls) for k, n in notes if n]
     story += [""] + said if said else []
     story += ["", st["closing"]]
-    text = dream.render("\n".join(story))
-    for token, mapping in maps.items():
-        text = text.replace(token, mapping)
-    return text
+    return dream.render("\n".join(story))
 
 
 if __name__ == "__main__":
