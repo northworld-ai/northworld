@@ -131,6 +131,44 @@ def test_bedtime_freezes_stops_snapshots_and_restores(client, monkeypatch, tmp_p
     assert c.status == "running" and not ah.state["a1"].get("stopped")
 
 
+DREAMER_SCRIPT = ('{ echo "uid $$(id -u)"; touch /x 2>/dev/null && echo "root writable" || echo "root read-only"; '
+                  'echo "snapshot $$(cat /snapshot/bedtime.md)"; touch /snapshot/x 2>/dev/null && echo "snapshot writable"; '
+                  'nslookup helper >/dev/null 2>&1 && echo "helper resolves"; '
+                  'wget -q -T 3 -O /dev/null http://1.1.1.1/ 2>/dev/null && echo "outside reachable" '
+                  '|| echo "outside unreachable"; echo "agent $$DREAM_AGENT"; } > /out/dream.md')
+
+
+def test_a_dreamer_runs_in_the_template(client, tmp_path):
+    """On a real daemon: a Dreamer built from its folder runs as uid 1000 on a read-only root, reads the snapshot
+    (read-only), finds its helper by name on its own network and nothing outside it; its /out/dream.md comes back,
+    and its containers, network and /out volume are gone afterwards."""
+    root = tmp_path / "dreamers" / "probe"
+    root.mkdir(parents=True)
+    (root / "Dockerfile").write_text("FROM busybox:1.36\n")
+    (root / "compose.yaml").write_text(json.dumps({  # JSON is YAML
+        "x-dreamer": {"timeout": "2m"},
+        "services": {"dreamer": {"build": ".", "command": ["sh", "-c", DREAMER_SCRIPT]},
+                     "helper": {"image": "busybox:1.36", "command": ["sleep", "120"]}}}))
+    dr = ah.parse_dreamer(root)
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "bedtime.md").write_text("manifest\n")
+    ah.snapshot_write("a1", snap)
+    from datetime import datetime, timezone
+    d = {"from": datetime(2026, 12, 30, tzinfo=timezone.utc), "to": datetime(2026, 12, 31, tzinfo=timezone.utc),
+         "outputs": {}}
+    try:
+        r = ah.dream_with("a1", d, dr)
+    finally:
+        ah.snapshot_remove("a1")
+    assert r == {"outcome": "ok", "file": "probe.md"}, r
+    assert d["outputs"]["probe"].decode().splitlines() == [
+        "uid 1000", "root read-only", "snapshot manifest", "helper resolves", "outside unreachable", "agent a1"]
+    flt = {"label": ["ahtest.job=dreamer", "ahtest.name=a1"]}
+    assert not ah.dk.containers.list(all=True, filters=flt) and not ah.dk.networks.list(filters=flt)
+    assert not ah.dk.volumes.list(filters=flt)
+
+
 def test_logs_redacted(client):
     import time
     time.sleep(1)

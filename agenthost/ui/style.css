@@ -330,3 +330,7 @@ li::before { content: counter(step, decimal-leading-zero); position: absolute; l
   th, td { padding: 8px 10px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* Dreamers: one checkbox per Dreamer on the agent page */
+label.check { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; color: var(--nw-fg); font: 400 14px/1.45 var(--nw-font-sans);
+              font-stretch: 100%; letter-spacing: 0; text-transform: none; }
+label.check input { display: inline-block; width: auto; margin: 0; }
