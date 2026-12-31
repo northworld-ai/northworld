@@ -516,11 +516,11 @@ def wuji_revoke(n: str, a: dict):
 
 
 def wuji_env(n: str, a: dict) -> dict:
-    """Environment that sends every runtime's model calls through wuji: its address and token for opencode,
-    and Claude Code's base URL, token header and subscription login.
+    """Environment that sends every runtime's model calls through wuji: its address and token for codex and
+    opencode, and Claude Code's base URL, token header and subscription login.
 
-    opencode is configured by entrypoint.sh (a provider in its global config that reads WUJI_URL and
-    WUJI_TOKEN), because the Multica daemon sets OPENCODE_CONFIG_CONTENT itself. The token is sent as
+    codex and opencode are configured by entrypoint.sh (a provider in each one's global config, reading
+    WUJI_URL and WUJI_TOKEN); the Multica daemon sets OPENCODE_CONFIG_CONTENT itself. The token is sent as
     X-Wuji-Token, and wuji strips it before forwarding. X-Multica-Agent labels each call's trace in MLflow.
     """
     t = a.get("wuji")
