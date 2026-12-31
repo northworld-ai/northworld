@@ -6,6 +6,7 @@ WUJI_TEST_MLFLOW_URL points at a disposable one (it creates endpoints there).
 """
 
 import dataclasses
+import logging
 import os
 from pathlib import Path
 
@@ -279,6 +280,30 @@ def test_shipped_config_has_no_per_model_entries():
     assert cfg.connections["ollama-cloud"].catalog == "openai"
     assert load_cfg(CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-x").connections[
         "anthropic-placeholder"].catalog_key == "sk-ant-oat01-x"
+
+
+async def test_reconcile_names_the_mlflow_version(caplog):
+    """_reconcile_with_retry says which MLflow it talked to; a client passed in
+    (tests) is used, not replaced."""
+    from wuji.__main__ import _reconcile_with_retry
+
+    caplog.set_level(logging.INFO, logger="wuji")
+    fake = FakeMlflow()
+    async with fake.client() as c:
+        await _reconcile_with_retry(load_cfg(), client=c)
+    assert "version 3.17.0" in caplog.text
+    # No /version at all (an older MLflow): it says unknown, and reconciles anyway.
+    class NoVersion(FakeMlflow):
+        def handler(self, request):
+            if request.url.path == "/version":
+                return httpx.Response(404, json={"error": "no version here"})
+            return super().handler(request)
+
+    caplog.clear()
+    async with NoVersion().client() as c:
+        plan = await _reconcile_with_retry(load_cfg(), client=c)
+    assert "version unknown" in caplog.text
+    assert plan.index  # the reconcile still did its work
 
 
 @pytest.mark.skipif(not os.environ.get("WUJI_TEST_MLFLOW_URL"), reason="needs a disposable MLflow")
