@@ -1,0 +1,9 @@
+# The build context is the repository root (compose.yaml): only what Dockerfile copies.
+*
+!LICENSE
+!wuji/pyproject.toml
+!wuji/README.md
+!wuji/src
+!wuji/wuji.toml
+**/__pycache__
+**/*.pyc

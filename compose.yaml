@@ -437,7 +437,10 @@ services:
       retries: 20
 
   wuji:
-    build: https://github.com/northworld-ai/wuji.git#main
+    # Built from this repository, so a Northworld commit says what runs. Its context
+    # is the repository's root (for LICENSE); wuji/Dockerfile.dockerignore lets in
+    # only what the Dockerfile copies.
+    build: {context: ., dockerfile: wuji/Dockerfile}
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
@@ -456,7 +459,9 @@ services:
 
   # --- The Rookery: creates and supervises the agents -------------------------
   rookery:
-    build: https://github.com/northworld-ai/rookery.git#main
+    # Built from this repository, as wuji is (rookery/Dockerfile.dockerignore).
+    # Its healthcheck, on the tokenless /heartbeat, is in the Dockerfile.
+    build: {context: ., dockerfile: rookery/Dockerfile}
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
@@ -465,15 +470,6 @@ services:
       wuji: {condition: service_healthy}
     entrypoint: *with-secrets
     command: [uvicorn, agenthost.app:app, --host, 0.0.0.0, --port, "8000"]
-    # Its tokenless /heartbeat (states only) says the service is up; the first
-    # start is slow — it builds the agent image before it serves — hence the
-    # long grace period.
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/heartbeat', timeout=4).status == 200 else 1)"]
-      interval: 15s
-      timeout: 5s
-      start_period: 300s
-      retries: 20
     environment:
       MULTICA_SERVER_URL: *multica-url
       # The Rookery calls the API directly (it invites each agent's runtime

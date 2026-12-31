@@ -28,6 +28,10 @@ To run a bootstrap step by hand, set the variables its service sets in `compose.
 
 ## Testing
 
+`just test` runs every suite: the Rookery's tests (`rookery/tests`), wuji's (`wuji/tests`) and `./test.sh`. It runs all three and fails if any one fails. It needs [uv](https://docs.astral.sh/uv/): the root `pyproject.toml` makes `rookery/`, `wuji/` and `providers/` one uv workspace, which `just test` sets up in `.venv` (`uv sync`), with one pytest configuration. One suite alone: `.venv/bin/pytest rookery/tests` (or `wuji/tests`, or one file). The images don't use this environment; each installs its own pinned dependencies. Without a Docker daemon, the Rookery's `tests/test_app.py` is skipped, and says so.
+
+Compose builds the Rookery and wuji from `rookery/` and `wuji/` here, so a commit says exactly what runs. Their build context is the repository's root (wuji's image carries the root `LICENSE`); `rookery/Dockerfile.dockerignore` and `wuji/Dockerfile.dockerignore` let in only what each Dockerfile copies.
+
 `./test.sh` checks this repository without a Docker daemon:
 
 - the compose file parses, with no settings and with `.env.example`;

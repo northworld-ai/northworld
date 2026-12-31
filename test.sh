@@ -65,11 +65,13 @@ assert "agents" not in nets["rookery"] and "agents" not in nets["front-door"]
 assert sorted(n for n, ns in nets.items() if "rookery" in ns) == ["agents-init", "front-door", "rookery"]
 assert sorted(n for n, ns in nets.items() if "models" in ns) == ["front-door", "mlflow", "rookery", "wuji"], \
     "MLflow: wuji, your door, and the Rookery (it reads an agent's traces for its dreams); never an agent"
-# The Rookery and wuji build from the public repositories, and wuji uses the
-# bundled MLflow, with no settings at all.
-builds = {n: s["build"]["context"] for n, s in svc.items() if str(s.get("build", {}).get("context", "")).startswith("http")}
-assert builds == {"rookery": "https://github.com/northworld-ai/rookery.git#main",
-                  "wuji": "https://github.com/northworld-ai/wuji.git#main"}, builds
+# The Rookery and wuji build from their folders here (from the repository's root, which
+# each one's Dockerfile.dockerignore narrows), nothing builds from elsewhere, and wuji
+# uses the bundled MLflow, with no settings at all.
+builds = {n: (os.path.relpath(b["context"]), b.get("dockerfile"))
+          for n, s in svc.items() if "build" in s and "dockerfile_inline" not in (b := s["build"])}
+assert builds == {"rookery": (".", "rookery/Dockerfile"), "wuji": (".", "wuji/Dockerfile")}, builds
+assert not [n for n, s in svc.items() if "://" in str(s.get("build", {}).get("context", ""))], "a build from elsewhere"
 assert svc["wuji"]["environment"]["WUJI_MLFLOW_URL"] == "http://mlflow:5000", svc["wuji"]["environment"]
 sock = [n for n, s in svc.items() for v in s.get("volumes", []) if v.get("target") == "/var/run/docker.sock"]
 assert sock == ["rookery"], "only the Rookery gets the Docker socket"
@@ -79,7 +81,9 @@ assert env["MULTICA_API_URL"] == "http://multica-api:8080" and env["MULTICA_WORK
 assert "multica" in nets["rookery"], "the Rookery reaches Multica's API directly, for the runtime accounts"
 assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
-assert any("/heartbeat" in t for t in svc["rookery"]["healthcheck"]["test"]), \
+assert "healthcheck" not in svc["rookery"], "the Rookery's healthcheck is its image's (rookery/Dockerfile)"
+hc = [l for l in open("rookery/Dockerfile").read().replace("\\\n", " ").splitlines() if l.startswith("HEALTHCHECK")]
+assert len(hc) == 1 and "http://127.0.0.1:8000/heartbeat" in hc[0], \
     "the rookery gets a healthcheck, on its tokenless /heartbeat"
 assert env["MLFLOW_URL"] == "http://mlflow:5000", env  # dreams: the snapshot of an agent's model calls
 # Dreamers: the folder is mounted read-only into the Rookery alone, from NORTHWORLD_DREAMERS_DIR
@@ -617,7 +621,7 @@ case "\$*" in
   # A first start: \`up\` waits until multica-init has its sign-in code.
   "compose up -d") [ -f started ] || { i=0; until [ -f code ] || [ \$i -ge 50 ]; do sleep 0.1; i=\$((i + 1)); done; [ -f code ]; } && touch started ;;
   "compose logs --no-log-prefix --tail 1 multica-init") [ -f code ] || echo "multica-init: sign-in code for kaleb@example.com requested; it's in the backend's logs" ;;
-  "compose logs --no-log-prefix multica-api") echo "Verification code for kaleb@example.com: 123456" ;;
+  "compose logs -t multica-api") echo "multica-api-1  | 2026-12-31T10:00:00.000000000Z Verification code for kaleb@example.com: 123456" ;;
   "compose run --rm --no-deps setup signin-code 123456") echo 123456 > code ;;
   "compose ps -a --format {{.State}} {{.ExitCode}} agents-init") echo "exited 0" ;;
   "compose logs --no-log-prefix --since "*" agents-init") echo "agents-init: richard: creating its container (Rookery)" ;;

@@ -33,8 +33,3 @@ packages = ["src/wuji"]
 # its root instead; the wheel built from it (and the image) find it as LICENSE.
 [tool.hatch.build.targets.sdist.force-include]
 "../LICENSE" = "LICENSE"
-
-[tool.pytest.ini_options]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
-testpaths = ["tests"]
