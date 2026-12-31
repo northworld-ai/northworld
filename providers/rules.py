@@ -5,8 +5,8 @@ provider's secret may be called.
 The provider table's checks (table.py) and the Rookery (rookery/agenthost) use these.
 Three places can't import them, so they keep a copy, and test.sh and the Rookery's
 tests check each copy equals this file:
-  install.sh                    AGENT_NAME_RE, MODEL_NAME_RE, RESERVED_AGENT_NAMES
-  bootstrap/agents-init.py      AGENT_NAME, RESERVED_AGENT_NAMES
+  install.sh                    AGENT_NAME_RE, MODEL_NAME_RE, RESERVED_AGENT_NAMES, CONTAINER_PREFIX
+  bootstrap/agents-init.py      AGENT_NAME, RESERVED_AGENT_NAMES, CONTAINER_PREFIX
   rookery/agenthost/web.py      the Add agent form's name `pattern` (HTML)
 
 Standard library only.
@@ -27,6 +27,12 @@ RESERVED_AGENT_NAMES = frozenset({
     "mlflow", "multica-api", "multica-init", "multica-web", "postgres", "rookery", "setup",
     "wuji", "wuji-admin", "northworld-agent-door-1", "northworld-wuji-1",
 })
+# The Rookery's container prefix (AGENTHOST_PREFIX; this is its default, and compose.yaml doesn't
+# set it). Each agent's container is <prefix>-<name>, and Docker answers that name on the agents'
+# network too, so an agent may not be called <prefix>-<anything>: agenthost-richard would take
+# agent richard's container's name there. The Rookery checks its own prefix; install.sh and
+# agents-init.py copy this one.
+CONTAINER_PREFIX = "agenthost"
 
 # A model's name, as its provider names it: an agent's --model, and a harness's default.
 MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")

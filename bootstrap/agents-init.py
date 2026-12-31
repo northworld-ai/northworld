@@ -61,6 +61,9 @@ RESERVED_AGENT_NAMES = frozenset({
     "mlflow", "multica-api", "multica-init", "multica-web", "postgres", "rookery", "setup",
     "wuji", "wuji-admin", "northworld-agent-door-1", "northworld-wuji-1",
 })
+# The Rookery's default container prefix: each agent's container is <prefix>-<name>, so an agent
+# called <prefix>-richard would take agent richard's container name on that network.
+CONTAINER_PREFIX = "agenthost"
 
 
 def entries(text):
@@ -218,10 +221,15 @@ def main():
         raise RuntimeError(f"agent names must be lowercase letters, digits and '-': {bad}")
     ROOKERY_AUTH["Authorization"] = "Bearer " + env_file(f"{RUN_DIR}/agents-init/rookery.env", "AGENTHOST_TOKEN")
     have = {a.get("name") for a in rookery_up(1800) or []}
-    # Only a new agent may not take a service's name: one the Rookery has already is repaired as any other.
+    # Only a new agent may not take a service's name, or one an agent's container has: one the Rookery has
+    # already is repaired as any other.
     taken = [n for n, _, _ in AGENTS if n in RESERVED_AGENT_NAMES and n not in have]
-    if taken:
-        raise RuntimeError(f"these are Northworld's services' names, which an agent can't take: {taken}")
+    prefixed = [n for n, _, _ in AGENTS if n.startswith(CONTAINER_PREFIX + "-") and n not in have]
+    if taken or prefixed:
+        raise RuntimeError("; ".join(
+            ([f"these are Northworld's services' names, which an agent can't take: {taken}"] if taken else [])
+            + ([f"these start with {CONTAINER_PREFIX}-, as agents' containers are named, which an agent can't "
+                f"take: {prefixed}"] if prefixed else [])))
     tried, added, ok = [], set(), True
     for name, harness, model in AGENTS:
         try:

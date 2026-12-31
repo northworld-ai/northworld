@@ -15,7 +15,7 @@ TOKEN = E["AGENTHOST_TOKEN"]
 if len(TOKEN) < 32:
     raise SystemExit("AGENTHOST_TOKEN must be at least 32 characters")
 STATE = Path(E.get("AGENTHOST_STATE", "/data/agents.json"))
-PREFIX = E.get("AGENTHOST_PREFIX", "agenthost")  # container/volume/network/image/Forgejo-user prefix
+PREFIX = E.get("AGENTHOST_PREFIX", rules.CONTAINER_PREFIX)  # container/volume/network/image/Forgejo-user prefix
 NETWORK = E.get("AGENTHOST_NETWORK", PREFIX)
 MAX_AGENTS = int(E.get("AGENTHOST_MAX_AGENTS", "10"))
 MAX_CPUS = float(E.get("AGENTHOST_MAX_CPUS", "4"))  # per agent
