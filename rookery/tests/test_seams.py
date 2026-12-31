@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The seams between the roles (docs/architecture.md): only the forge's module names Forgejo and only the board's
-names Multica, every role offers the same small set, and AgentHost refuses to start without any role's settings."""
+names Multica, every role offers the same small set, AgentHost refuses to start without any role's settings, and
+each of its modules imports on its own."""
 import ast
 import io
 import os
@@ -113,3 +114,18 @@ def test_every_role_is_required():
     missing = [k for k in config.REQUIRED if k not in ("FORGEJO_URL", "MULTICA_TOKEN", "FORGEJO_DREAMS_ORG")]
     assert r.stderr.strip() == ("AgentHost needs every one of its services set up, and these are not set: "
                                 + ", ".join(missing))
+
+
+MODULES = sorted(".".join(p.relative_to(ROOKERY).with_suffix("").parts).removesuffix(".__init__")
+                 for p in PACKAGE.rglob("*.py"))
+
+
+@pytest.mark.parametrize("module", MODULES)
+def test_each_module_imports_on_its_own(module):
+    """Each module imports first, alone, in a fresh Python (a tool or a test may start anywhere, not only at app.py,
+    as uvicorn does): no import cycle breaks it. Importing needs no Docker daemon, so the client is a stand-in."""
+    r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                        "from unittest import mock; import docker, importlib; docker.from_env = mock.MagicMock; "
+                        "importlib.import_module(sys.argv[2])", str(ROOKERY), module],
+                       env=os.environ, capture_output=True, text=True, cwd=ROOKERY)
+    assert r.returncode == 0, r.stderr
