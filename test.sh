@@ -116,6 +116,9 @@ for share_name in holder.values():
     mounted = sorted(n for n in svc if share_name in shares(n))
     assert mounted == [share_name], f"the {share_name} share is mounted by {mounted}"
 assert "agents" not in nets["rookery"], "an agent-held secret reaches agents only through the Rookery"
+# The Rookery reads its harnesses from the same table (a read-only config), and which are ready from its share.
+assert svc["rookery"]["environment"]["AGENTHOST_PROVIDERS_FILE"] == "/northworld/providers.toml"
+assert [c["target"] for c in svc["rookery"]["configs"]] == ["/northworld/providers.toml"], svc["rookery"]["configs"]
 print("ok: no compose service names a provider secret except setup (from .env); the wuji and Rookery shares are mounted by their own service alone")
 
 home = read("index.html")

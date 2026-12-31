@@ -488,7 +488,11 @@ services:
       AGENTHOST_PIDS_LIMIT: ${AGENTHOST_PIDS_LIMIT:-1024}
       # The model credentials every agent holds (the Claude Code login) and the list
       # of harnesses they enable (AGENTHOST_HARNESSES) arrive in its share of the
-      # secrets volume.
+      # secrets volume. The harnesses themselves come from the provider table.
+      AGENTHOST_PROVIDERS_FILE: /northworld/providers.toml
+    configs:
+      - source: providers.toml
+        target: /northworld/providers.toml
     volumes:
       # The Rookery is the only container that gets the Docker socket.
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
