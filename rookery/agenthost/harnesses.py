@@ -2,7 +2,7 @@
 """The harnesses an agent can be registered with, from Northworld's provider table.
 
 A harness is a CLI in the agent image whose runtime the container's daemon registers
-in Multica. Northworld's `providers/providers.toml` lists them (`[harness.NAME]`:
+on the board. Northworld's `providers/providers.toml` lists them (`[harness.NAME]`:
 `title`, `multica_provider`, `model`) and, per way of getting a model, which harness
 it enables and the secret it needs (`[provider.NAME]`: `harness`, `secret`, `prompt`).
 AgentHost reads only those keys, so the table may carry more: it reads the table with

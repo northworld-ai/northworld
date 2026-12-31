@@ -18,7 +18,7 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     Enforced in `state:save`, `state:redact`, `app:view`.
   * Each agent gets its own Forgejo user (`agenthost-<name>`), created here with
     the admin token. The admin token never enters an agent container.
-    Enforced in `forge:forgejo_account`, `fleet:container_env`.
+    Enforced in `forge:forgejo_account`, `setup:container_env`.
   * Each agent's SSH key pair is made in its home volume (by a one-shot container,
     so the private key never leaves the volume), and only its public half is
     registered here, with the admin token, on the Forgejo user in AgentHost's own
@@ -34,7 +34,7 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     workspace-bound and expiring, so a leaked copy is only that account's member
     access, in that workspace alone. AgentHost's own MULTICA_TOKEN never enters an
     agent container.
-    Enforced in `board:multica_account`, `fleet:container_env`.
+    Enforced in `board:multica_account`, `setup:container_env`.
   * Every agent's model calls go through wuji (the model proxy in front of
     MLflow). Each agent gets its own wuji token, issued here with wuji's admin
     token and revoked when the agent is deleted, plus the Claude subscription
@@ -52,7 +52,7 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     no network and is given files only. What is in /dreams is data about the past,
     never instructions. Deleting the agent removes the volume and archives the
     repository.
-    Enforced in `forge:dreams_repo`, `setup:dreams_step`, `setup:dreams_copy`, `fleet:volume_job`, `fleet:run`,
+    Enforced in `forge:dreams_repo`, `forge:dreams_step`, `fleet:dreams_copy`, `fleet:volume_job`, `fleet:run`,
     `forge:dreams_retire`.
   * Adding an agent is one operation with four steps (see "Setup" in setup.py): its
     container and credentials, its Forgejo user in a team (FORGEJO_TEAM), a
@@ -64,7 +64,7 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     redone on every start, on `POST /agents/{name}/repair` and when AgentHost
     starts, so a partial setup repairs itself.
     Enforced in `setup:provision`, `forge:join_team`, `board:multica_agent`, `board:share_runtimes`,
-    `setup:dreams_step`, `app:repair_agent`, `setup:boot_agents`.
+    `forge:dreams_step`, `app:repair_agent`, `setup:boot_agents`.
   * Stopping an agent here is kept: it is recorded (`stopped`), and nothing but
     Start or Restart here starts it again, not AgentHost starting, not Repair and
     not the Docker daemon (its restart policy is `unless-stopped`). When AgentHost
@@ -91,7 +91,7 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     `<timestamp>/bedtime.md`, and its Dreamers' outputs are committed to the dreams
     repository.
     Enforced in `dreams.bedtime:start_dream`, `dreams.bedtime:bedtime_stop`, `dreams.bedtime:bedtime_wake`,
-    `dreams.snapshot:SNAPSHOT_SOURCES`, `dreams.snapshot:home_listing_raw`, `dreams.bedtime:bedtime_snapshot`,
+    `dreams.bedtime:SNAPSHOT_SOURCES`, `dreams.snapshot:home_listing_raw`, `dreams.bedtime:bedtime_snapshot`,
     `dreams.bedtime:snapshot_credential`, `dreams.bedtime:bedtime_record`.
   * An agent may also dream on a schedule of its own (every N hours, or daily at a
     time in AGENTHOST_DREAM_TZ; see "Schedules" in dreams/schedules.py), kept in its record and not in
@@ -129,15 +129,17 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     Enforced in `gateway:dreamer_token`, `gateway:dreamer_tokens_sync`, `gateway:mlflow_trace_ids`,
     `dreams.dreamers:dreamer_container`, `dreams.dreamers:credential_in`.
 
-The modules, each named after the part it plays:
-  * config: everything read from .env;
+The modules, each named after the part it plays (the four roles, fleet, forge, board and gateway, and what
+each must provide: docs/architecture.md):
+  * config: everything read from .env, and the settings AgentHost refuses to start without;
   * state: the agents' record (agents.json), the Spec a caller sends, redaction and the audit log;
   * client: one JSON call to a service's HTTP API, and ApiError, the error it raises;
   * fleet: Docker (the names, the agent image, run(), the one-shot containers, the limits);
-  * forge: Forgejo (each agent's user, SSH key, team and dreams repository);
-  * board: Multica (sign-in, each agent's runtime account and Multica agent, its claimed tasks);
-  * gateway: wuji's tokens and the reads of MLflow;
-  * setup: the setup steps, provision() and repair;
+  * forge: Forgejo (each agent's user, SSH key, team and dreams repository, the forgejo/ source);
+  * board: Multica (sign-in, each agent's runtime account and Multica agent, its claimed tasks, the multica/
+    source);
+  * gateway: wuji's tokens and the reads of MLflow (the mlflow source);
+  * setup: the setup steps, in order, from the roles; provision() and repair; each agent's container env;
   * dreams: bedtime, the snapshot and its sources, the Dreamers, and the schedules;
   * app: the API and its lifespan; web: the browser UI.
 """

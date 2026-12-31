@@ -240,10 +240,10 @@ def test_restore_failure_is_shown_and_the_dream_still_counts(dreamy, monkeypatch
     add(c, "nw59")
     real_run = ah.run
 
-    def run(n, start=True):
+    def run(n, env, start=True):
         if ah.is_dreaming(n):
             raise ah.DockerException("no such image")
-        real_run(n, start)
+        real_run(n, env, start)
     monkeypatch.setattr(ah, "run", run)
     last = dream_now(c, "nw59")
     assert last["state"] == "ok" and "it could not be started again: no such image" in last["detail"]

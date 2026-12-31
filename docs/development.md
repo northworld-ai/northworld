@@ -26,6 +26,8 @@ This repository is a `compose.yaml` that wires the services together, the script
 | `theme/mlflow-head.html` | `mlflow` (its image) | the two lines the image adds to MLflow's page: dark mode on, and a link to `mlflow-theme.css` |
 | `theme/multica/` | you, in Multica | the **Northworld** theme for Multica (a Multica theme package; `just multica-theme` zips it to import) |
 
+The Rookery (`rookery/`) talks to its four services through one module each, its role: the forge (Forgejo), the board (Multica), the gateway (wuji and MLflow) and the fleet (Docker). [architecture.md](architecture.md) says what each role must provide, and what in it is Forgejo's or Multica's alone.
+
 To run a bootstrap step by hand, set the variables its service sets in `compose.yaml`. The paths and addresses a script uses are at its top, each with a variable that changes it (`NW_SECRETS_DIR` for `setup.sh`, `NW_RUN_DIR` for `forgejo-init.sh` and `agents-init.py`, the `NW_*_FILE` variables for `multica-init.py`, and the service addresses), so you can point it at a scratch directory or at stand-ins. `agents-init.py` shows an example in its header.
 
 ## Testing

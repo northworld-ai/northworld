@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Forgejo: each agent's user, its SSH key, its team, and its dreams repository."""
+"""The forge, Forgejo: each agent's user and its SSH key, its team (setup step 2), its dreams repository and the copy
+of it at /dreams (setup step 4), and the snapshot's forgejo/ source."""
 import base64
 import hashlib
 import io
@@ -11,16 +12,69 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from docker.errors import DockerException
 
 from agenthost.client import answers, http_error
 from agenthost.config import (
-    CAP_DROP, DREAMS_MAX_MB, FORGEJO_ADMIN_TOKEN, FORGEJO_DREAMS_ORG, FORGEJO_DREAMS_TOKEN, FORGEJO_TEAM,
-    FORGEJO_TEAM_TOKEN, FORGEJO_URL, LABEL, PREFIX,
+    CAP_DROP, DREAMS_MAX_MB, DREAM_FORGEJO_MAX_MB, DREAM_FORGEJO_PULLS, FORGEJO_ADMIN_TOKEN, FORGEJO_DREAMS_ORG,
+    FORGEJO_DREAMS_TOKEN, FORGEJO_SSH_PORT, FORGEJO_TEAM, FORGEJO_TEAM_TOKEN, FORGEJO_URL, LABEL, PREFIX,
 )
-from agenthost.fleet import build, dk, vname
+from agenthost.dreams import utc
+from agenthost.dreams.snapshot import Source, SourceFiles, file_part, plural, size_text
+from agenthost.fleet import build, dk, dreams_copy, vname
 from agenthost.state import audit, log, redact, state
+
+
+# --- The forge's part in an agent's life (what every role offers: docs/architecture.md) -----------
+CREDENTIAL = ("forgejo", "Forgejo tokens and SSH keys")  # where the agent's record keeps it, and what it is called
+
+
+def enroll(n: str, a: dict):
+    """Its part of setup step 1: the agent's own Forgejo user, and its SSH key on it (before the container starts,
+    so git over SSH works from its first task). Forgejo's HTTP errors come out as ValueError, forgejo_error's text."""
+    try:
+        if not a.get("forgejo"):
+            a["forgejo"] = forgejo_account(n)
+        ssh_key(n)
+    except urllib.error.HTTPError as e:
+        raise ValueError(forgejo_error(e)) from None
+
+
+def agent_env(n: str, a: dict) -> dict:
+    """The agent's own Forgejo user and token, and how to reach Forgejo's Git (entrypoint.sh sets git up with them)."""
+    fj = a.get("forgejo")
+    return {"FORGEJO_URL": FORGEJO_URL, "FORGEJO_SSH_PORT": FORGEJO_SSH_PORT, "FORGEJO_USER": fj["user"],
+            "FORGEJO_TOKEN": fj["token"], "GIT_EMAIL": fj["email"]} if fj else {}
+
+
+def summary(a: dict) -> str:
+    """Its words in step 1's detail."""
+    fj, key = (a.get("forgejo") or {}).get("user"), (a.get("ssh_key") or {}).get("key")
+    return (f", Forgejo user {fj}" if fj else "") + (f", SSH key {fingerprint(key)}" if key else "")
+
+
+def retire(n: str, a: dict):
+    forgejo_retire(n, a)
+    a["ssh_key"] = None  # forgejo_retire deleted it with every other key of that user
+
+
+def archive(n: str):
+    """On delete, after its credentials: what the forge keeps of the agent, for its history, made read-only (its
+    dreams repository, archived). Raises ValueError, saying what is left, when it can't."""
+    try:
+        dreams_retire(n)
+    except ValueError as e:
+        raise ValueError(f"its dreams repository {dreams_repo_name(n)} is not archived: {e}") from None
+
+
+def team_name() -> str:
+    return FORGEJO_TEAM
+
+
+def dreams_org() -> str:
+    return FORGEJO_DREAMS_ORG
 
 
 # --- Forgejo -----------------------------------------------------------------
@@ -204,8 +258,6 @@ def forgejo_retire(n: str, a: dict):
     SSH key it has is deleted and it may no longer sign in, so a copy of its token or private key stops
     working with the container. Raises when it can't be done; adding the agent again reclaims the user."""
     user = a["forgejo"]["user"]
-    if not (FORGEJO_URL and FORGEJO_ADMIN_TOKEN):
-        raise ValueError(f"forgejo: FORGEJO_URL and FORGEJO_ADMIN_TOKEN are not set, so {user} can't be locked")
     with answers("forgejo", FORGEJO_URL):
         try:
             forgejo("GET", f"/users/{user}")
@@ -217,16 +269,9 @@ def forgejo_retire(n: str, a: dict):
         forgejo("PATCH", f"/admin/users/{user}", {"prohibit_login": True, "login_name": user, "source_id": 0})
 
 
-def team_configured() -> bool:
-    return bool(FORGEJO_URL and FORGEJO_TEAM and FORGEJO_TEAM_TOKEN)
-
-
 def join_team(n: str):
     """Step 2: put the agent's Forgejo user in FORGEJO_TEAM. Joining twice is harmless."""
     a = state[n]
-    if not team_configured():
-        a["setup"].pop("forgejo_team", None)
-        return
     user = (a.get("forgejo") or {}).get("user")
     if not user:
         a["setup"]["forgejo_team"] = {"state": "waiting", "detail": "waits for its Forgejo user (step 1)"}
@@ -251,14 +296,13 @@ def join_team(n: str):
           else a["setup"]["forgejo_team"]["detail"])
 
 
+TEAM = ("forgejo_team", join_team)  # setup step 2: (its name, what does it)
+
+
 # --- Step 4: the dreams repository and its copy at /dreams --------------------
 # Forgejo is the record and the volume is a copy of it. AgentHost is the only writer of both: of the
 # repository with FORGEJO_DREAMS_TOKEN, of the volume with a one-shot container that has no network
 # and gets the repository's files (never the token) as a tar it puts in the container itself.
-def dreams_configured() -> bool:
-    return bool(FORGEJO_URL and FORGEJO_DREAMS_ORG and FORGEJO_DREAMS_TOKEN)
-
-
 def dreams_repo_name(n: str) -> str:
     return f"{FORGEJO_DREAMS_ORG}/{n}"
 
@@ -363,3 +407,135 @@ def dreams_retire(n: str):
         if not repo.get("archived"):
             dreams("PATCH", path, {"archived": True})
             audit("dreams-archive", n)
+
+
+def dreams_sync(n: str) -> int:
+    """Bring the copy at /dreams up to date with the repository. Returns how many files it holds."""
+    branch = dreams_repo(n).get("default_branch") or "main"
+    tarball, files = dreams_tarball(n, branch)
+    dreams_copy(n, tarball)
+    return files
+
+
+def dreams_step(n: str):
+    """Step 4: the agent's dreams repository exists, with its README, and its volume holds a copy."""
+    a = state[n]
+    repo = dreams_repo_name(n)
+    try:
+        if FORGEJO_DREAMS_TOKEN in (FORGEJO_ADMIN_TOKEN, FORGEJO_TEAM_TOKEN):
+            raise ValueError("FORGEJO_DREAMS_TOKEN is the Forgejo admin or team token, which reaches more than "
+                             f"{FORGEJO_DREAMS_ORG}: give the user that owns {FORGEJO_DREAMS_ORG} a token of its own")
+        files = dreams_sync(n)
+        a["setup"]["dreams"] = {"state": "done", "detail": f"{repo}, copied to /dreams "
+                                                           f"({files} file{'' if files == 1 else 's'})"}
+    except urllib.error.HTTPError as e:
+        a["setup"]["dreams"] = {"state": "failed", "detail": redact(f"{repo}: {forgejo_error(e)}", a)}
+    except (DockerException, OSError, ValueError, KeyError, TypeError, AttributeError, tarfile.TarError) as e:
+        a["setup"]["dreams"] = {"state": "failed", "detail": redact(f"{repo}: {getattr(e, 'reason', e)}", a)}
+    audit("dreams", n, None if a["setup"]["dreams"]["state"] == "done" else a["setup"]["dreams"]["detail"])
+
+
+DREAMS = ("dreams", dreams_step)  # setup step 4
+
+
+def dreams_commit(n: str, files: list[tuple[str, bytes]], message: str):
+    """One commit in the agent's dreams repository (made sure of first) that creates `files`, (path, content).
+    Raises ValueError, naming the repository, when Forgejo refuses it."""
+    repo, path = dreams_repo(n), f"/repos/{urllib.parse.quote(FORGEJO_DREAMS_ORG)}/{n}/contents"
+    try:
+        dreams("POST", path, {"branch": repo.get("default_branch") or "main",
+                              "files": [{"operation": "create", "path": p, "content": base64.b64encode(data).decode()}
+                                        for p, data in files],
+                              "message": message})
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"recording it in {dreams_repo_name(n)}: {forgejo_error(e)}") from None
+
+
+# --- The snapshot's forgejo/ source --------------------------------------------------
+def forgejo_user(u) -> str | None:
+    return (u or {}).get("login") if isinstance(u, dict) else None
+
+
+def snapshot_forgejo(n: str, d: dict, root: Path) -> dict:
+    """forgejo/: the PRs the agent's Forgejo user opened that were updated in the window, one file each
+    (forgejo/<owner>/<repo>/<number>.json) with their commits, reviews, review comments and conversation,
+    and forgejo/index.json. Read with the agent's own Forgejo token, with GET calls only."""
+    fj = state[n].get("forgejo") or {}
+    if not fj.get("token"):
+        raise ValueError("forgejo: AgentHost has no Forgejo token of the agent")
+
+    def get(path: str):  # read calls only, as the agent
+        with answers("forgejo", FORGEJO_URL):
+            return forgejo("GET", path, auth=f"token {fj['token']}")
+
+    frm, to, q = d["from"], d["to"], urllib.parse.quote
+    hits = forgejo_pages(get, f"/repos/issues/search?type=pulls&state=all&created=true&since={q(utc(frm))}",
+                         DREAM_FORGEJO_PULLS)
+    out, index = SourceFiles(n, root, "forgejo", DREAM_FORGEJO_MAX_MB * 2**20), []
+    for hit in hits:
+        repo, number = ((hit.get("repository") or {}).get("full_name") or ""), hit.get("number")
+        if repo.count("/") != 1 or not isinstance(number, int):
+            continue
+        base = f"/repos/{'/'.join(q(x) for x in repo.split('/'))}"
+        try:
+            pr = get(f"{base}/pulls/{number}")
+            commits = forgejo_pages(get, f"{base}/pulls/{number}/commits?stat=false&verification=false&files=false",
+                                    250)
+            reviews = forgejo_pages(get, f"{base}/pulls/{number}/reviews", 250)
+            for r in reviews:
+                r["comments"] = (get(f"{base}/pulls/{number}/reviews/{r['id']}/comments") or []) \
+                    if r.get("comments_count") else []
+            talk = get(f"{base}/issues/{number}/comments") or []
+        except ValueError as e:
+            index.append({"pull": f"{repo}#{number}", "error": str(e)[:300]})
+            continue
+        doc = {
+            "repository": repo, "number": number, "title": pr.get("title"), "state": pr.get("state"),
+            "draft": pr.get("draft"), "merged": pr.get("merged"), "author": forgejo_user(pr.get("user")),
+            "head": {"ref": (pr.get("head") or {}).get("ref"), "sha": (pr.get("head") or {}).get("sha"),
+                     "repository": ((pr.get("head") or {}).get("repo") or {}).get("full_name")},
+            "base": {"ref": (pr.get("base") or {}).get("ref")},
+            "created_at": pr.get("created_at"), "updated_at": pr.get("updated_at"),
+            "closed_at": pr.get("closed_at"), "merged_at": pr.get("merged_at"), "body": pr.get("body"),
+            "commits": [{"sha": c.get("sha"), "author": forgejo_user(c.get("author")),
+                         "author_name": ((c.get("commit") or {}).get("author") or {}).get("name"),
+                         "date": ((c.get("commit") or {}).get("author") or {}).get("date"),
+                         "message": (c.get("commit") or {}).get("message")} for c in commits],
+            "reviews": [{"id": r.get("id"), "reviewer": forgejo_user(r.get("user")), "state": r.get("state"),
+                         "submitted_at": r.get("submitted_at"), "body": r.get("body"),
+                         "comments": [{"path": c.get("path"), "line": c.get("position") or c.get("original_position"),
+                                       "author": forgejo_user(c.get("user")), "created_at": c.get("created_at"),
+                                       "body": c.get("body"), "diff_hunk": c.get("diff_hunk")}
+                                      for c in r["comments"]]} for r in reviews],
+            "comments": [{"author": forgejo_user(c.get("user")), "created_at": c.get("created_at"),
+                          "body": c.get("body")} for c in talk]}
+        entry = {"pull": f"{repo}#{number}", "title": pr.get("title"), "state": pr.get("state"),
+                 "merged": bool(pr.get("merged")), "commits": len(commits), "reviews": len(reviews),
+                 "review_comments": sum(len(r["comments"]) for r in reviews), "comments": len(talk),
+                 "file": "/".join(file_part(x) for x in repo.split("/")) + f"/{number}.json"}
+        if not out.write(entry["file"], doc):
+            entry["file"] = None
+        index.append(entry)
+    out.write("index.json", {"agent": n, "forgejo_user": fj.get("user"), "from": utc(frm), "to": utc(to),
+                             "pulls": index}, index=True)
+    found = [x for x in index if "error" not in x]
+    return out.result("forgejo/index.json", pulls=len(found), kept=sum(1 for x in found if x["file"]),
+                      commits=sum(x["commits"] for x in found), reviews=sum(x["reviews"] for x in found),
+                      unreadable=len(index) - len(found), most=len(hits) >= DREAM_FORGEJO_PULLS)
+
+
+def forgejo_text(s: dict) -> str:
+    text = (f"{plural(s['pulls'], 'PR')}, {plural(s['commits'], 'commit')}, {plural(s['reviews'], 'review')}, "
+            f"{size_text(s['bytes'])}")
+    if s["truncated"]:
+        text += (f"; truncated: {s['kept']} of the {s['pulls']} PRs kept "
+                 f"(AGENTHOST_DREAM_FORGEJO_MAX_MB is {DREAM_FORGEJO_MAX_MB})")
+    if s["most"]:
+        text += f"; only the first {DREAM_FORGEJO_PULLS} PRs were looked at"
+    if s["unreadable"]:
+        text += f"; {s['unreadable']} could not be read (see the index)"
+    return text
+
+
+SOURCES = (Source("forgejo", snapshot_forgejo, False, forgejo_text,
+                  lambda s: [f"pulls: {s['pulls']}"] if "pulls" in s else [], lambda: f"{DREAM_FORGEJO_MAX_MB} MB"),)

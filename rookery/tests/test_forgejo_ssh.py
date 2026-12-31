@@ -231,14 +231,28 @@ class Running:
 
 @pytest.fixture
 def agenthost(forgejo, monkeypatch, tmp_path):
-    """AgentHost pointed at the real Forgejo; wuji, Multica and the agent container itself stubbed."""
+    """AgentHost pointed at the real Forgejo, with its dreams organisation (dreams_owner), the copy at /dreams in a
+    directory; wuji, Multica and the agent container itself stubbed. Every step is on, as it always is: the team
+    step fails (this Forgejo has no agents' team), and says so on the agent, which these tests don't look at."""
     saved = dict(ah.state)
     ah.state.clear()
     running = set()
+    copies = tmp_path / "dreams-copies"
+
+    def dreams_copy(name, tarball):  # AgentHost's sync script, on a directory standing in for the volume
+        (copies / name).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "dreams-in.tar").write_bytes(tarball)
+        subprocess.run(["sh", "-c", ah.DREAMS_SYNC_SCRIPT], check=True, env={
+            "DREAMS": str(copies / name), "TARBALL": str(tmp_path / "dreams-in.tar"), "PATH": "/usr/bin:/bin"})
     for k, v in dict(STATE=tmp_path / "agents.json", FORGEJO_URL=forgejo.url, FORGEJO_ADMIN_TOKEN=forgejo.token,
-                     FORGEJO_TEAM="", MULTICA_WORKSPACE="", WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin",
+                     FORGEJO_TEAM_TOKEN=forgejo.token, FORGEJO_DREAMS_ORG="dreams",
+                     FORGEJO_DREAMS_TOKEN=dreams_owner(forgejo), dreams_copy=dreams_copy,
+                     WUJI_URL="http://wuji", WUJI_ADMIN_TOKEN="wuji-admin",
                      home_pubkey=forgejo.home_pubkey, wuji_token=lambda n: {"id": n, "token": f"wuji-{n}"},
-                     wuji_revoke=lambda n, a: None, run=lambda n, start=True: running.add(n),
+                     wuji_revoke=lambda n, a: None, run=lambda n, env, start=True: running.add(n),
+                     multica_account=lambda n: {"email": f"runtime-{n}@noreply.example", "token": f"mul-{n}",
+                                                "token_id": f"pat-{n}"},
+                     multica_agent=lambda n: f"{n} in Multica", multica_revoke=lambda n, a: None,
                      container=lambda n: Running() if n in running else None).items():
         monkeypatch.setattr(ah, k, v)
     yield TestClient(ah.app)

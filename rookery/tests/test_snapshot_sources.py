@@ -211,14 +211,6 @@ def test_unreachable_sources_are_named_and_the_dream_completes(worked, monkeypat
     assert ah.state[N]["dream"]["to"] == "2026-12-31T04:12:00Z"  # it counts: the window moved
 
 
-def test_sources_that_are_not_set_up_are_off(worked, monkeypatch):
-    monkeypatch.setattr(ah, "MULTICA_WORKSPACE", "")
-    assert dream_now(worked["client"], N)["state"] == "ok"
-    md = recorded(worked["forgejo"], N)["2026-12-31T041200Z/bedtime.md"]
-    assert "| multica | `–` | off: Multica is not configured (MULTICA_WORKSPACE) |" in md
-    assert "sources_failed: []" in md
-
-
 def test_each_source_has_a_cap(worked, monkeypatch):
     """Past its cap a source keeps what came first, its index still lists everything, and bedtime.md says so."""
     monkeypatch.setattr(ah, "DREAM_MULTICA_MAX_MB", 1500 / 2**20)  # room for one issue file

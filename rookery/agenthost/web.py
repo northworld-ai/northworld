@@ -27,25 +27,22 @@ from pydantic import ValidationError
 
 from agenthost import app as ah
 from agenthost import dreams
-from agenthost.board import CLAIMED, multica_configured
+from agenthost.board import CLAIMED, workspace
 from agenthost.config import (
     DREAMERS_DIR, DREAMERS_PARALLEL, DREAMER_CPUS, DREAMER_MAX_TIMEOUT, DREAMER_MEMORY_MB, DREAMER_OUTPUT_MAX_KB,
     DREAMER_PIDS_LIMIT, DREAMER_TIMEOUT, DREAMS_MAX_MB, DREAM_DEADLINE, DREAM_EVERY_MAX_HOURS, DREAM_FIRST_HOURS,
-    DREAM_FORGEJO_MAX_MB, DREAM_FREEZE, DREAM_LISTING_MAX_LINES, DREAM_LISTING_MAX_MB, DREAM_MULTICA_MAX_MB,
-    DREAM_SCHEDULE_POLL, DREAM_SETTLE, DREAM_TRACES_MAX_MB, DREAM_TZ, DREAM_TZ_ERROR, DREAM_TZ_NAME,
-    FORGEJO_DREAMS_ORG, FORGEJO_TEAM, HARNESSES, HOME_URL, MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, MULTICA_WORKSPACE,
-    PREFIX, SECRET_NAME, TOKEN, TOTAL_CPUS, TOTAL_MEMORY_MB,
+    DREAM_FREEZE, DREAM_SCHEDULE_POLL, DREAM_SETTLE, DREAM_TZ, DREAM_TZ_ERROR, DREAM_TZ_NAME, HARNESSES, HOME_URL,
+    MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, PREFIX, SECRET_NAME, TOKEN, TOTAL_CPUS, TOTAL_MEMORY_MB,
 )
 from agenthost.dreams import dream_configured, parse_utc
-from agenthost.dreams.bedtime import BEDTIME, manifest
+from agenthost.dreams.bedtime import BEDTIME, SNAPSHOT_SOURCES, manifest
 from agenthost.dreams.dreamers import (
     BUILD_KEYS, COMPOSE_KEYS, DREAMER_OUTCOMES, DREAMER_RESERVED, DREAM_ENV, SERVICE_KEYS, X_DREAMER_KEYS,
     dreamers_view, duration_text,
 )
 from agenthost.dreams.schedules import Schedule
-from agenthost.dreams.snapshot import SNAPSHOT_SOURCES
-from agenthost.forge import DREAMS_README, dreams_configured, dreams_repo_name, team_configured
-from agenthost.gateway import DREAMER_TOKEN_PREFIX, wuji_configured
+from agenthost.forge import DREAMS_README, dreams_org, dreams_repo_name, team_name
+from agenthost.gateway import DREAMER_TOKEN_PREFIX
 from agenthost.state import Spec, audit, default_harness, state
 
 ROOT = "/ui"
@@ -194,28 +191,23 @@ def setup_summary(v: dict) -> str:
 
 
 def step_title(step: str, v: dict) -> str:
-    extra = {"forgejo_team": FORGEJO_TEAM, "multica_agent": v.get("multica_agent") or "",
+    extra = {"forgejo_team": team_name(), "multica_agent": v.get("multica_agent") or "",
              "dreams": dreams_repo_name(v["name"])}.get(step, "")
     return escape(STEP_TITLES[step] + (f" {extra}" if extra else ""))
 
 
 def setup_plan() -> str:
-    """What adding an agent does, here: the steps this AgentHost is configured for."""
-    team = (f"Its Forgejo user joins the team <code>{escape(FORGEJO_TEAM)}</code>, so it can work in "
-            "that team's repositories." if team_configured() else
-            "Forgejo team: off (<code>FORGEJO_TEAM</code> not set). Give its Forgejo user access yourself.")
+    """What adding an agent does, here: every setup step."""
+    team = (f"Its Forgejo user joins the team <code>{escape(team_name())}</code>, so it can work in "
+            "that team's repositories.")
     mul = ("It is registered in Multica: an agent of the same name in the workspace "
-           f"<code>{escape(MULTICA_WORKSPACE)}</code>, on its own runtime, with the harness and model you "
+           f"<code>{escape(workspace())}</code>, on its own runtime, with the harness and model you "
            "choose below, ready to be assigned issues. Its daemon signs in with its own runtime account "
            "(a plain member of that workspace), not with AgentHost's token, and that account creates the "
            "agent: the runtime is its own and stays private. This finishes a minute or two "
-           "after the container starts." if multica_configured() else
-           "Multica agent: off (<code>MULTICA_WORKSPACE</code> not set). No agent gets a Multica daemon: "
-           "AgentHost's own token never enters an agent container.")
-    dreams = (f"Its dreams repository <code>{escape(FORGEJO_DREAMS_ORG)}/&lt;name&gt;</code> in Forgejo, which "
-              "only AgentHost can write to, and a read-only copy of it in the container at <code>/dreams</code>."
-              if dreams_configured() else
-              "Dreams repository: off (<code>FORGEJO_DREAMS_TOKEN</code> not set). <code>/dreams</code> stays empty.")
+           "after the container starts.")
+    dreams = (f"Its dreams repository <code>{escape(dreams_org())}/&lt;name&gt;</code> in Forgejo, which "
+              "only AgentHost can write to, and a read-only copy of it in the container at <code>/dreams</code>.")
     return ('<p class="muted">Adding an agent does every step for you, and the agent page shows each one:</p><ol>'
             "<li>Its container, its own Forgejo user with its SSH key (the key pair is made in its home; AgentHost "
             "registers the public key), its wuji token and its Multica runtime account.</li>"
@@ -372,7 +364,7 @@ def style():
 
 @ui.get("/favicon.svg")
 def favicon():
-    return Response((THEME / "forgejo-favicon.svg").read_text(), media_type="image/svg+xml")  # Forgejo's too
+    return Response((THEME / "forgejo-favicon.svg").read_text(), media_type="image/svg+xml")  # the forge's icon too
 
 
 @ui.get("/fonts/{name}")
@@ -436,10 +428,7 @@ async def inventory(req: Request):
 def new_page(req: Request, values: dict | None = None, error: str | None = None):
     # Credentials are never filled back in.
     v = {"name": "", "cpus": "1", "memory_mb": "2048", "env": "", **(values or {})}
-    wuji_note = ("" if wuji_configured() else
-                 '<p class="err">wuji is not configured on this AgentHost: set <code>WUJI_URL</code> and '
-                 '<code>WUJI_ADMIN_TOKEN</code> in its <code>.env</code>. Agents cannot start without it.</p>')
-    body = (wuji_note + setup_plan() + f'<form method="post" action="{ROOT}/new" class="card">'
+    body = (setup_plan() + f'<form method="post" action="{ROOT}/new" class="card">'
             f'<label>Name <input name="name" value="{escape(v["name"])}" required pattern="[a-z0-9][a-z0-9\\-]{{0,30}}">'
             '<small>Lowercase letters, digits and dashes. Also names its Forgejo user.</small></label>'
             f'<label>CPUs <input name="cpus" type="number" step="0.25" min="0.25" max="{MAX_CPUS:g}" '
@@ -631,9 +620,7 @@ def deadline_text() -> str:
 
 
 def source_cap(name: str) -> str:
-    return {"mlflow": f"{DREAM_TRACES_MAX_MB} MB", "multica": f"{DREAM_MULTICA_MAX_MB} MB",
-            "forgejo": f"{DREAM_FORGEJO_MAX_MB} MB",
-            "home": f"{DREAM_LISTING_MAX_LINES} lines, {DREAM_LISTING_MAX_MB} MB"}.get(name, "–")
+    return next((s.cap() for s in SNAPSHOT_SOURCES if s.name == name), "–")
 
 
 def flow(boxes) -> str:
@@ -665,7 +652,7 @@ def sample_dream() -> tuple[str, str]:
         "home": files | {"file": "home/listing.txt", "bytes": 214_016, "lines": 3120},
     }
     d = {"id": dreams.dream_id(to), "from": frm, "to": to, "stop": "it was idle after 42 s, so it was stopped",
-         "sources": {name: examples.get(name, {"off": "an example"}) for name, _, _ in SNAPSHOT_SOURCES},
+         "sources": {name: examples.get(name, {"off": "an example"}) for name, *_ in SNAPSHOT_SOURCES},
          "dreamers": {"activity": {"outcome": "ok", "file": "activity.md"},
                       "summary": {"outcome": "ok", "file": "summary.md"}, "doubt": {"outcome": "nothing"}}}
     return d["id"], manifest("richard", d)
@@ -722,8 +709,8 @@ def help_window_svg() -> str:
 
 def help_sections(dv: dict) -> list[tuple[str, str, str]]:
     """The walkthrough, in the deck's order: (anchor, title, body)."""
-    team = tt(FORGEJO_TEAM) if team_configured() else "the agents' team"
-    org = escape(FORGEJO_DREAMS_ORG)
+    team = tt(team_name())
+    org = escape(dreams_org())
     dream_id, bedtime_md = sample_dream()
     earlier = dreams.dream_id(datetime(2026, 12, 30, 22, 40, 12, tzinfo=timezone.utc))
     readme_rule = (re.search(r"\*\*(.+?)\*\*", DREAMS_README) or [None, ""])[1]
@@ -834,7 +821,7 @@ def help_sections(dv: dict) -> list[tuple[str, str, str]]:
 
     rows = ['<tr><td><code>bedtime.md</code></td><td>The manifest: the agent, the dream, its window, and what each '
             "source returned (counts, errors, truncation).</td><td>–</td><td>always</td></tr>"]
-    for name, _, required in SNAPSHOT_SOURCES:
+    for name, _, required, *_ in SNAPSHOT_SOURCES:
         path, what = SOURCE_TEXT.get(name, (f"{name}/", ""))
         rows.append(f"<tr><td>{tt(path)}</td><td>{what}</td><td>{escape(source_cap(name))}</td><td>"
                     + ("required: without it the dream fails" if required else

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""One JSON call to a service's HTTP API (Multica, wuji, MLflow), and ApiError, what it raises instead of an answer."""
+"""One JSON call to a service's HTTP API (the board, wuji, MLflow), and ApiError, what it raises instead of an
+answer."""
 import json
 import urllib.error
 import urllib.request

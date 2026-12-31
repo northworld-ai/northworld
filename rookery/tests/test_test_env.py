@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 TESTS = Path(__file__).parent
 
 
@@ -23,17 +25,19 @@ def test_ah_is_one_namespace_over_agenthosts_modules(monkeypatch):
     """fakes.ah stands for app.py as it was before the split: a name the modules share is one thing, setting it
     through ah sets it in every module that holds it, and undoing sets it back there."""
     import fakes
-    from agenthost import config, forge, setup
+    from agenthost import board, config
     shared = {}
     for m in fakes.AgentHost.modules():
         if m.__name__ in fakes.OUTSIDE:
             continue
         for k, v in vars(m).items():
-            if not k.startswith("__") and not isinstance(v, type(sys)):
+            if not k.startswith("__") and not isinstance(v, type(sys)) and k not in fakes.PER_ROLE:
                 shared.setdefault(k, set()).add(id(v))
     assert [k for k, ids in shared.items() if len(ids) > 1] == []
     with monkeypatch.context() as mp:
-        mp.setattr(fakes.ah, "FORGEJO_URL", "http://elsewhere")
-        assert config.FORGEJO_URL == forge.FORGEJO_URL == setup.FORGEJO_URL == fakes.ah.FORGEJO_URL \
-            == "http://elsewhere"
-    assert config.FORGEJO_URL == forge.FORGEJO_URL == setup.FORGEJO_URL != "http://elsewhere"
+        mp.setattr(fakes.ah, "MULTICA_TOKEN", "elsewhere")
+        assert config.MULTICA_TOKEN == board.MULTICA_TOKEN == fakes.ah.MULTICA_TOKEN == "elsewhere"
+        assert "elsewhere" in config.own_credentials()  # read where it is, when it is needed
+    assert config.MULTICA_TOKEN == board.MULTICA_TOKEN != "elsewhere"
+    with pytest.raises(AttributeError, match="each role has its own"):
+        fakes.ah.enroll  # noqa: B018 - a role's, never ah's

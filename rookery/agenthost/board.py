@@ -1,20 +1,66 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Multica: AgentHost's sign-in, each agent's runtime account, its Multica agent, and the tasks its daemon has
-claimed."""
+"""The board, Multica: AgentHost's sign-in, each agent's runtime account, its Multica agent (setup step 3), the tasks
+its daemon has claimed, and the snapshot's multica/ source."""
 import re
 import time
 import urllib.parse
 from functools import partial
+from pathlib import Path
 
 from docker.errors import NotFound
 
 from agenthost.client import gone_is_fine, json_call
 from agenthost.config import (
-    HARNESSES, MULTICA_API_CONTAINER, MULTICA_API_URL, MULTICA_CODE_WAIT, MULTICA_PAT_DAYS,
-    MULTICA_SERVER_URL, MULTICA_TOKEN, MULTICA_WORKSPACE, PREFIX,
+    DREAM_MULTICA_ISSUES, DREAM_MULTICA_MAX_MB, DREAM_MULTICA_SCAN, HARNESSES, MULTICA_API_CONTAINER,
+    MULTICA_API_URL, MULTICA_CODE_WAIT, MULTICA_PAT_DAYS, MULTICA_POLL, MULTICA_RUNTIME_WAIT, MULTICA_SERVER_URL,
+    MULTICA_TOKEN, MULTICA_WORKSPACE, PREFIX,
 )
+from agenthost.dreams import utc
+from agenthost.dreams.snapshot import Source, SourceFiles, file_part, plural, size_text, when
 from agenthost.fleet import dk, my_stack
-from agenthost.state import audit, state
+from agenthost.state import audit, save, state
+
+
+# --- The board's part in an agent's life (what every role offers: docs/architecture.md) -----------
+CREDENTIAL = ("multica", "Multica token")  # where the agent's record keeps it, and what it is called
+
+
+def enroll(n: str, a: dict):
+    """Its part of setup step 1: the agent's own runtime account, and the token its daemon registers with."""
+    if not (a.get("multica") or {}).get("token"):
+        a["multica"] = multica_account(n)
+        save()  # Multica shows the token once, like wuji
+
+
+def agent_env(n: str, a: dict) -> dict:
+    """The agent's own runtime account's token, with Multica's address (without it the multica CLI would log in to
+    its built-in default server). AgentHost's own MULTICA_TOKEN never enters a container."""
+    mc = a.get("multica")
+    return {"MULTICA_SERVER_URL": MULTICA_SERVER_URL, "MULTICA_TOKEN": mc["token"]} if mc else {}
+
+
+def summary(a: dict) -> str:
+    """Its words in step 1's detail."""
+    return ", Multica token" if a.get("multica") else ""
+
+
+def retire(n: str, a: dict):
+    multica_revoke(n, a)
+
+
+def archive(n: str):
+    """On delete: the agent's runtime account is kept as it is, for its history; there is nothing to archive."""
+
+def workspace() -> str:
+    return MULTICA_WORKSPACE
+
+
+def patience() -> tuple[float, float]:
+    """Setup step 3 (AGENT, below): how often it looks for the container's runtime, and for how long at most."""
+    return MULTICA_POLL, MULTICA_RUNTIME_WAIT
+
+
+LOOKING = "looking for it in Multica"  # step 3's detail as it starts
 
 
 # --- Multica ------------------------------------------------------------------
@@ -82,7 +128,7 @@ def multica_account(n: str) -> dict:
     with: `runtime-<n>`, a plain member of MULTICA_WORKSPACE, holding one
     workspace-bound, expiring token (Multica refuses to mint tokens for a
     workspace-scoped one). The account is kept when the agent is deleted, like its
-    Forgejo user; an agent of the same name later signs in to it again."""
+    forge user; an agent of the same name later signs in to it again."""
     email = f"runtime-{n}@noreply.{urllib.parse.urlsplit(MULTICA_SERVER_URL).hostname}"
     ws = multica_workspace()
     invitation = None
@@ -116,10 +162,6 @@ class NotYet(Exception):
     """The container's runtime is not in Multica yet."""
 
 
-def multica_configured() -> bool:
-    return bool(MULTICA_SERVER_URL and MULTICA_WORKSPACE and MULTICA_TOKEN and MULTICA_API_URL)
-
-
 def listed(found, key: str) -> list:
     return (found.get(key) or []) if isinstance(found, dict) else (found or [])
 
@@ -131,7 +173,8 @@ def daemon_runtimes(n: str, call) -> list[dict]:
             if r.get("daemon_id") == f"agenthost-{n}"]
 
 
-def multica_name(n: str) -> str:
+def agent_name(n: str) -> str:
+    """The agent's Multica agent's name: its own, capitalised."""
     return n[:1].upper() + n[1:]
 
 
@@ -184,16 +227,24 @@ def multica_agent(n: str) -> str:
         raise NotYet(f"waiting for its container to register its {provider} runtime in Multica")
     try:
         # public_to with no targets is public to the workspace (Multica's default for that mode).
-        call("POST", "/api/agents", {"name": multica_name(n), "runtime_id": rt["id"], "model": model,
+        call("POST", "/api/agents", {"name": agent_name(n), "runtime_id": rt["id"], "model": model,
                                      "permission_mode": "public_to"})
     except ValueError as e:
         if str(e).startswith("multica: 409"):  # a private agent of someone else's has the name
-            raise ValueError(f"Multica already has an agent named {multica_name(n)} that {account} can't see "
+            raise ValueError(f"Multica already has an agent named {agent_name(n)} that {account} can't see "
                              f"({e}): archive or rename it in Multica, then Repair") from None
         raise
     audit("multica-agent", n)
     share_runtimes(n, call, mine)
-    return f"{multica_name(n)} in Multica (created: {provider}, {model})"
+    return f"{agent_name(n)} in Multica (created: {provider}, {model})"
+
+
+def agent_step(n: str) -> str:
+    """Setup step 3, one look: multica_agent, looked up when called (so a test can replace it)."""
+    return multica_agent(n)
+
+
+AGENT = ("multica_agent", agent_step)  # setup step 3: (its name, one look), waiting for the container's runtime
 
 
 def share_runtimes(n: str, call, mine: list):
@@ -225,10 +276,8 @@ CLAIMED = ("dispatched", "running", "waiting_local_directory")  # a task its dae
 def claimed_tasks(n: str) -> list[str]:
     """The tasks the agent's container's daemon holds now (claimed and not finished), from Multica: every
     task on a runtime that daemon registered, read as the agent's own runtime account, from Multica's
-    workspace snapshot of active tasks (read from its primary database, so it is current). Without
-    Multica the container runs no daemon and has no tasks. Raises ValueError when Multica can't say."""
-    if not multica_configured():
-        return []
+    workspace snapshot of active tasks (read from its primary database, so it is current). Raises ValueError
+    when Multica can't say."""
     token = (state[n].get("multica") or {}).get("token")
     if not token:
         raise ValueError(f"multica: AgentHost has no token of runtime-{n}, so it can't see the agent's tasks")
@@ -237,3 +286,125 @@ def claimed_tasks(n: str) -> list[str]:
     tasks = listed(call("GET", "/api/agent-task-snapshot"), "tasks")
     return [t.get("issue_identifier") or t.get("id") or "a task" for t in tasks
             if t.get("runtime_id") in mine and t.get("status") in CLAIMED]
+
+
+# --- The snapshot's multica/ source ------------------------------------------------
+def snapshot_multica(n: str, d: dict, root: Path) -> dict:
+    """multica/: the issues the agent took part in during the window, one file each with its comments
+    (multica/<identifier>.json), and multica/index.json saying which and why. Taking part is: the issue is
+    assigned to the agent's Multica agent, or that agent commented on it in the window (both looked for
+    among the DREAM_MULTICA_SCAN issues most recently active in the window), or the agent's calls in the
+    window name it (their `multica.issue` tag, from snapshot_mlflow). All read as its runtime-<name>
+    account, with the token its daemon has: it sees what the agent sees."""
+    token = (state[n].get("multica") or {}).get("token")
+    if not token:
+        raise ValueError(f"multica: AgentHost has no token of runtime-{n}, the agent's own Multica account")
+
+    def get(path: str, headers: dict | None = None):
+        return multica("GET", path, token=token, workspace=True, headers=headers)
+
+    frm, to, q = d["from"], d["to"], urllib.parse.quote
+    agents = listed(get("/api/agents"), "agents")
+    names = {x["id"]: x.get("name") for x in agents if x.get("id")}
+    me = next((x["id"] for x in agents if (x.get("name") or "").lower() == n and x.get("id")), None)
+
+    def mine(c: dict) -> bool:
+        return c.get("author_type") == "agent" and c.get("author_id") == me and bool(
+            (t := when(c.get("created_at"))) and frm < t <= to)
+
+    why: dict[str, set] = {}  # an issue's id, or its identifier from a tag -> why it is in
+    scanned, scan_full, offset = 0, False, 0
+    while me and not scan_full:  # newest activity first, until activity before the window
+        page = listed(get(f"/api/issues?sort=last_activity&direction=desc&limit=100&offset={offset}"), "issues")
+        for i in page:
+            at = when(i.get("last_activity_at") or i.get("updated_at"))
+            if not i.get("id") or not at or at <= frm:
+                page = []
+                break
+            scanned += 1
+            if i.get("assignee_type") == "agent" and i.get("assignee_id") == me:
+                why.setdefault(i["id"], set()).add("assigned")
+            elif any(mine(c) for c in listed(get(f"/api/issues/{q(i['id'])}/comments?since={q(utc(frm))}"
+                                                 "&summary=true"), "comments")):  # summary: bodies clipped
+                why.setdefault(i["id"], set()).add("commented")
+            if scanned >= DREAM_MULTICA_SCAN:
+                scan_full = True
+                break
+        if len(page) < 100:
+            break
+        offset += 100
+    for tag in sorted(d.get("trace_issues") or ()):
+        why.setdefault(tag, set()).add("in its calls")
+
+    out, index, issues = SourceFiles(n, root, "multica", DREAM_MULTICA_MAX_MB * 2**20), [], {}
+    keys = sorted(why, key=lambda k: (k not in d.get("trace_issues", ()), k))  # those its calls name first
+    for key in keys[:DREAM_MULTICA_ISSUES]:
+        try:
+            issue = get(f"/api/issues/{q(key)}")
+            issues.setdefault(issue["id"], [issue, set()])[1].update(why[key])  # by its id, and by a tag
+        except (ValueError, KeyError, TypeError) as e:
+            index.append({"issue": key, "why": sorted(why[key]), "error": str(e)[:300]})
+    for issue, reasons in issues.values():
+        ident = issue.get("identifier") or issue["id"]
+        headers: dict = {}
+        try:
+            comments = listed(get(f"/api/issues/{q(issue['id'])}/comments?limit=500", headers), "comments")
+        except ValueError as e:
+            index.append({"issue": ident, "why": sorted(reasons), "error": str(e)[:300]})
+            continue
+        reasons |= {"commented"} if any(mine(c) for c in comments) else set()
+        doc = {
+            "identifier": ident, "title": issue.get("title"), "status": issue.get("status"),
+            "priority": issue.get("priority"), "why": sorted(reasons),
+            "assignee": {"type": issue.get("assignee_type"), "id": issue.get("assignee_id"),
+                         "name": names.get(issue.get("assignee_id"))} if issue.get("assignee_id") else None,
+            "creator": {"type": issue.get("creator_type"), "id": issue.get("creator_id"),
+                        "name": names.get(issue.get("creator_id"))},
+            "parent_issue_id": issue.get("parent_issue_id"), "created_at": issue.get("created_at"),
+            "updated_at": issue.get("updated_at"), "last_activity_at": issue.get("last_activity_at"),
+            "description": issue.get("description"),
+            "comments": [{"id": c.get("id"), "parent_id": c.get("parent_id"), "type": c.get("type"),
+                          "author": {"type": c.get("author_type"), "id": c.get("author_id"),
+                                     "name": names.get(c.get("author_id"))},
+                          "by_this_agent": c.get("author_type") == "agent" and c.get("author_id") == me,
+                          "created_at": c.get("created_at"), "content": c.get("content")} for c in comments],
+            "comments_truncated": headers.get("x-comments-truncated", "").lower() == "true"}
+        entry = {"issue": ident, "title": issue.get("title"), "status": issue.get("status"),
+                 "why": doc["why"], "comments": len(comments), "file": f"{file_part(ident)}.json"}
+        if not out.write(entry["file"], doc):
+            entry["file"] = None  # past the cap
+        index.append(entry)
+    out.write("index.json", {"agent": n, "multica_agent": me, "from": utc(frm), "to": utc(to),
+                             "looked_through": scanned, "looked_through_all": not scan_full,
+                             "more_than": DREAM_MULTICA_ISSUES if len(keys) > DREAM_MULTICA_ISSUES else None,
+                             "issues": index}, index=True)
+    found = [x for x in index if "error" not in x]
+    return out.result("multica/index.json", issues=len(found), kept=sum(1 for x in found if x["file"]),
+                      comments=sum(x["comments"] for x in found if x["file"]),
+                      unreadable=len(index) - len(found), scanned=scanned, scan_full=scan_full,
+                      assigned=sum(1 for x in found if "assigned" in x["why"]),
+                      commented=sum(1 for x in found if "commented" in x["why"]),
+                      no_agent=None if me else agent_name(n), most=len(keys) > DREAM_MULTICA_ISSUES)
+
+
+def multica_text(s: dict) -> str:
+    text = (f"{plural(s['issues'], 'issue')} it took part in ({s['assigned']} assigned, {s['commented']} "
+            f"commented on, the rest named by its calls), {plural(s['comments'], 'comment')}, "
+            f"{size_text(s['bytes'])}")
+    if s["truncated"]:
+        text += (f"; truncated: {s['kept']} of the {s['issues']} issues kept "
+                 f"(AGENTHOST_DREAM_MULTICA_MAX_MB is {DREAM_MULTICA_MAX_MB})")
+    if s["scan_full"]:
+        text += f"; only the {s['scanned']} issues most recently active were looked through"
+    if s["most"]:
+        text += f"; only the first {DREAM_MULTICA_ISSUES} issues were taken"
+    if s["no_agent"]:
+        text += f"; there is no Multica agent {s['no_agent']}, so only the issues its calls name are in"
+    if s["unreadable"]:
+        text += f"; {s['unreadable']} could not be read (see the index)"
+    return text
+
+
+# After the model calls, which name the issues they were about.
+SOURCES = (Source("multica", snapshot_multica, False, multica_text,
+                  lambda s: [f"issues: {s['issues']}"] if "issues" in s else [], lambda: f"{DREAM_MULTICA_MAX_MB} MB"),)

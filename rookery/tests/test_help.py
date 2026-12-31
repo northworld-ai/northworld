@@ -96,7 +96,7 @@ def test_the_page_and_the_code_agree_on_names():
     """The explanations are keyed by what app.py has: one for every outcome, dream state and snapshot source."""
     assert set(web.OUTCOME_TEXT) == set(ah.DREAMER_OUTCOMES) and len(ah.DREAMER_OUTCOMES) == 4
     assert set(web.DREAM_OUTCOME_TEXT) == set(web.DREAM_BADGES)
-    assert set(web.SOURCE_TEXT) == {name for name, _, _ in ah.SNAPSHOT_SOURCES}
+    assert set(web.SOURCE_TEXT) == {s.name for s in ah.SNAPSHOT_SOURCES}
 
 
 def test_the_defaults_as_shipped(dreamers, monkeypatch):
@@ -113,7 +113,7 @@ def test_the_defaults_as_shipped(dreamers, monkeypatch):
         assert re.search(rf'<span class="s s-[a-z]+">{o}</span>', page), o
     for title, _ in ah.BEDTIME:
         assert f"<b>{escape(title)}.</b>" in page and f". {escape(title)}</th>" in page, title
-    for name, _, _ in ah.SNAPSHOT_SOURCES:
+    for name, *_ in ah.SNAPSHOT_SOURCES:
         assert f"<code>{escape(web.SOURCE_TEXT[name][0])}</code>" in page, name
 
 

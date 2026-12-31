@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Integration tests against the local Docker daemon (uses the 'ahtest' prefix). Forgejo and Multica are
-fakes.py's fakes, and wuji is wuji itself, in process (conftest.py's wuji fixture)."""
+fakes.py's fakes, and wuji is wuji itself, in process (conftest.py's wuji fixture). Every role is required, so
+every agent here gets each step: its Forgejo user, team and dreams repository, and its Multica account (its
+Multica agent waits: no daemon in the stand-in image registers a runtime)."""
 import json
 import stat
 from pathlib import Path
@@ -26,12 +28,26 @@ def client(tmp_path_factory):
         ah.dk.images.remove(ah.IMAGE, force=True)
     except docker.errors.ImageNotFound:
         pass
+    FakeForgejo.reset()
+    FakeMultica.reset()
+    fj, mu = serve(FakeForgejo), serve(FakeMultica)
+    mp = pytest.MonkeyPatch()
+    for k, v in dict(FORGEJO_URL=f"http://127.0.0.1:{fj.server_port}", FORGEJO_ADMIN_TOKEN="fj-admin-token",
+                     FORGEJO_TEAM="northworld/agents", FORGEJO_TEAM_TOKEN="fj-team-token",
+                     FORGEJO_DREAMS_TOKEN=FakeForgejo.DREAMS_TOKEN, MULTICA_TOKEN="mul-token",
+                     MULTICA_SERVER_URL="http://multica.example", MULTICA_API_URL=f"http://127.0.0.1:{mu.server_port}",
+                     MULTICA_WORKSPACE="northworld", MULTICA_POLL=0.5, MULTICA_CODE_WAIT=1.0,
+                     multica_code_container=lambda: FakeCodeSource()).items():
+        mp.setattr(ah, k, v)
     with TestClient(ah.app) as c:
         yield c
     for c_ in ah.dk.containers.list(all=True, filters={"label": "ahtest.managed=true"}):
         c_.remove(force=True)
     for v in ah.dk.volumes.list(filters={"label": "ahtest.managed=true"}):
         v.remove(force=True)
+    mp.undo()
+    fj.shutdown()
+    mu.shutdown()
 
 
 def spec(name="a1", **kw):
@@ -273,7 +289,8 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         assert r.status_code == 201, r.text
         assert r.json()["forgejo_user"] == "ahtest-f1" and "fj-agent-token-" not in r.text
         assert FakeForgejo.users["ahtest-f1"]["full_name"] == "AgentHost f1"
-        c1, c2, c3, *key_calls = FakeForgejo.calls
+        c1, c2, c3, *rest = FakeForgejo.calls
+        key_calls = [c for c in rest if "/keys" in c[1]]  # then the team's and the dreams repository's calls
         assert auth(c1) == auth(c2) == "token fj-admin-token" and c3[1] == "/api/v1/users/ahtest-f1/tokens"
         assert auth(c3).startswith("Basic ")
         # The SSH key pair is made in its home volume; its public key is registered with the admin token.
@@ -286,7 +303,8 @@ def test_forgejo_user_per_agent(client, monkeypatch):
         assert [k["key"] for k in FakeForgejo.keys["ahtest-f1"]] == [" ".join(pub.split()[:2])]
         assert "SSH key SHA256:" in r.json()["setup"]["steps"][0]["detail"]
         assert client.post("/agents/f1/restart", headers=H).status_code == 200
-        assert len(FakeForgejo.keys["ahtest-f1"]) == 1 and len([c for c in FakeForgejo.calls if c[0] == "POST"]) == 3
+        assert len(FakeForgejo.keys["ahtest-f1"]) == 1 \
+            and len([c for c in FakeForgejo.calls if c[0] == "POST" and "/users" in c[1]]) == 3
         env = ah.dk.api.inspect_container("ahtest-f1")["Config"]["Env"]
         assert "FORGEJO_USER=ahtest-f1" in env and "FORGEJO_TOKEN=fj-agent-token-1" in env
         assert not any("fj-admin-token" in e for e in env)  # the admin token never reaches an agent
@@ -350,12 +368,6 @@ def test_wuji_token_per_agent(client, wuji):
     method, path, headers, _ = wuji.calls[-1]
     assert (method, path, headers["authorization"]) == ("DELETE", "/tokens/id1", f"Bearer {wuji.ADMIN}")
     assert not wuji.tokens()
-
-
-def test_wuji_not_configured(client, monkeypatch):
-    monkeypatch.setattr(ah, "WUJI_URL", "")
-    r = client.post("/agents", json=spec("w3"), headers=H)
-    assert r.status_code == 422 and "WUJI_URL" in r.text and "w3" not in ah.state
 
 
 def test_multica_account_per_agent(client, monkeypatch):

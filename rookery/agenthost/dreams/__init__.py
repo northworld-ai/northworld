@@ -4,7 +4,6 @@ Dreamers and the schedules are the modules of this package."""
 from datetime import datetime, timezone
 
 from agenthost.config import MLFLOW_URL
-from agenthost.forge import dreams_configured
 from agenthost.state import dreaming
 
 
@@ -34,7 +33,8 @@ def dream_record(a: dict) -> dict:
 
 
 def dream_configured() -> bool:
-    return bool(MLFLOW_URL) and dreams_configured()
+    """Dreams need MLflow, where the agent's model calls are (the dreams repository is always there)."""
+    return bool(MLFLOW_URL)
 
 
 def is_dreaming(n: str) -> bool:

@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Bedtime: the steps of a dream, in order (BEDTIME), its record, and the thread that runs it."""
-import base64
+import json
 import shutil
 import tarfile
 import tempfile
 import threading
 import time
 import urllib.error
-import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
@@ -15,17 +14,17 @@ from pathlib import Path
 from docker.errors import DockerException
 from fastapi import HTTPException
 
+from agenthost import board, forge, gateway
 from agenthost.board import claimed_tasks
 from agenthost.config import (
-    DREAMERS_PARALLEL, DREAM_DEADLINE, DREAM_FIRST_HOURS, DREAM_FREEZE, DREAM_POLL, DREAM_SETTLE,
-    FORGEJO_DREAMS_ORG, PREFIX,
+    DREAMERS_PARALLEL, DREAM_DEADLINE, DREAM_FIRST_HOURS, DREAM_FREEZE, DREAM_POLL, DREAM_SETTLE, PREFIX,
 )
 from agenthost.dreams import Skip, dream_id, dream_record, is_dreaming, now, parse_utc, utc
 from agenthost.dreams.dreamers import credential_in, dream_with, dreamer_cleanup, dreamer_text
-from agenthost.dreams.snapshot import SNAPSHOT_SOURCES, snapshot_remove, snapshot_write, source_text
+from agenthost.dreams.snapshot import HOME, plural, snapshot_remove, snapshot_write
 from agenthost.fleet import container, run, svname
-from agenthost.forge import dreams, dreams_repo, dreams_repo_name, forgejo_error
-from agenthost.setup import dreams_sync, live
+from agenthost.forge import dreams_commit, dreams_repo_name, dreams_sync
+from agenthost.setup import container_env, live
 from agenthost.state import audit, credentials, dreamer_registry, dreaming, lock, log, redact, save, state
 
 
@@ -45,14 +44,14 @@ def bedtime_stop(n: str, d: dict):
     """1. Stop safely: wait until the agent's daemon holds no task, then stop its container. A task is
     never interrupted: still busy at DREAM_DEADLINE, the dream is skipped.
 
-    Busy is what Multica says (claimed_tasks), not what the container says: Multica is where tasks are
-    claimed, and the container's word would be the agent's own. The race (the daemon claims a task
-    between the last look and the stop) is closed by freezing it: once Multica says idle, the container
-    is paused (Docker's freezer: no process in it runs, so its daemon can claim nothing), Multica is
+    Busy is what the board says (claimed_tasks), not what the container says: the board is where tasks
+    are claimed, and the container's word would be the agent's own. The race (the daemon claims a task
+    between the last look and the stop) is closed by freezing it: once the board says idle, the container
+    is paused (Docker's freezer: no process in it runs, so its daemon can claim nothing), the board is
     asked again after DREAM_FREEZE (so a claim already sent has landed), and only then, still paused,
     is it stopped. Docker sends the stop signal and thaws it, and the daemon's first act is to handle
     that signal. If the second look finds a task, the agent is thawed and bedtime waits on. A task that
-    was claimed in the instant of the thaw never started, and Multica hands a claimed task that never
+    was claimed in the instant of the thaw never started, and the board hands a claimed task that never
     started to the daemon again (after 90 s), so it runs once the agent is back.
 
     An agent that isn't running (you stopped it here, or it is missing) isn't stopped: its dream runs
@@ -85,7 +84,7 @@ def bedtime_stop(n: str, d: dict):
                     return
                 c.unpause()
             why = f"still busy ({', '.join(busy)})"
-        except ValueError as e:  # Multica can't say: treated as busy, never as idle
+        except ValueError as e:  # the board can't say: treated as busy, never as idle
             why = f"could not tell whether it was busy ({redact(str(e), state[n])})"
             if (c := container(n)) and c.status == "paused":
                 c.unpause()
@@ -100,17 +99,34 @@ def bedtime_settle(n: str, d: dict):
     time.sleep(DREAM_SETTLE)
 
 
+# The snapshot's sources, in order: each role's own (the gateway's model calls first, which name the issues they
+# were about for the board's, then the forge's), then the home listing (snapshot.py's). What a source is: Source,
+# in snapshot.py. Each source's files are checked for the credentials AgentHost holds for the agent (credential_in,
+# as the Dreamers' outputs are): one that holds any fails as if its read had.
+SNAPSHOT_SOURCES = (*gateway.SOURCES, *board.SOURCES, *forge.SOURCES, HOME)
+
+
+def source_text(name: str, s: dict) -> str:
+    """One source's line in bedtime.md: what it returned, or why it is off or failed."""
+    if "error" in s:
+        return f"failed: {s['error']}"
+    if "off" in s:
+        return f"off: {s['off']}"
+    source = next((x for x in SNAPSHOT_SOURCES if x.name == name), None)
+    if source is None:
+        return json.dumps(s)
+    text = source.text(s)
+    if s.get("redacted"):
+        text += f"; {plural(s['redacted'], 'credential')} replaced by [REDACTED]"
+    return text
+
+
 def manifest(n: str, d: dict) -> str:
     """bedtime.md: the dream's manifest, in the snapshot and then in the dreams repository. Obsidian-style
     properties, then what bedtime did and what each source returned."""
-    ml = d["sources"].get("mlflow") or {}
     props = [f"dream: {d['id']}", f"agent: {n}", f"window_from: {utc(d['from'])}", f"window_to: {utc(d['to'])}"]
-    if "kept" in ml:
-        props += [f"traces: {ml['kept']}", f"traces_truncated: {'true' if ml['truncated'] else 'false'}"]
-    for name, key, prop in (("multica", "issues", "issues"), ("forgejo", "pulls", "pulls"),
-                            ("home", "lines", "listing_lines")):
-        if key in (s := d["sources"].get(name) or {}):
-            props.append(f"{prop}: {s[key]}")
+    for source in SNAPSHOT_SOURCES:
+        props += source.props(d["sources"].get(source.name) or {})
     props.append("sources_failed: [" + ", ".join(k for k, s in d["sources"].items() if "error" in s) + "]")
     props.append("tags: [dream, bedtime]")
     rows = "".join(f"| {name} | `{s.get('file', '–')}` | {source_text(name, s)} |\n" for name, s in d["sources"].items())
@@ -130,7 +146,7 @@ def bedtime_snapshot(n: str, d: dict):
     bedtime.md, on a new snapshot volume. The files are made here first, in a private temporary directory
     that bedtime_wake deletes."""
     root = d["root"] = Path(tempfile.mkdtemp(prefix=f"{PREFIX}-{n}-snapshot-"))
-    for name, source, required in SNAPSHOT_SOURCES:
+    for name, source, required, *_ in SNAPSHOT_SOURCES:
         try:
             d["sources"][name] = source(n, d, root)
             if leak := snapshot_credential(n, root / name):
@@ -190,15 +206,10 @@ def bedtime_record(n: str, d: dict):
     """4. Record the dream: <id>/bedtime.md (now with each Dreamer's outcome) and <id>/<dreamer>.md for
     each Dreamer whose output passed its checks, one commit in the dreams repository, which moves the
     window; then the copy at /dreams (while the agent is still asleep)."""
-    repo, path = dreams_repo(n), f"/repos/{urllib.parse.quote(FORGEJO_DREAMS_ORG)}/{n}/contents"
     md = manifest(n, d).encode()
-    files = [{"operation": "create", "path": f"{d['id']}/{p}", "content": base64.b64encode(data).decode()}
-             for p, data in [("bedtime.md", md), *((f"{k}.md", v) for k, v in sorted(d.get("outputs", {}).items()))]]
-    try:
-        dreams("POST", path, {"branch": repo.get("default_branch") or "main", "files": files,
-                              "message": f"Dream {d['id']} of {n}: {utc(d['from'])} to {utc(d['to'])}"})
-    except urllib.error.HTTPError as e:
-        raise ValueError(f"recording it in {dreams_repo_name(n)}: {forgejo_error(e)}") from None
+    dreams_commit(n, [(f"{d['id']}/{p}", data) for p, data in
+                      [("bedtime.md", md), *((f"{k}.md", v) for k, v in sorted(d.get("outputs", {}).items()))]],
+                  f"Dream {d['id']} of {n}: {utc(d['from'])} to {utc(d['to'])}")
     with lock:
         dream_record(state[n])["to"] = utc(d["to"])
         save()
@@ -233,7 +244,7 @@ def bedtime_wake(n: str, d: dict):
             if (c := container(n)) and c.status == "paused":
                 c.unpause()
             if d.get("was_running") and not state[n].get("stopped"):
-                run(n)
+                run(n, container_env(n))
         except (DockerException, OSError, ValueError, HTTPException) as e:
             detail = redact(str(getattr(e, "detail", e)), state[n])
             state[n]["last_error"] = f"bedtime could not start it again: {detail}. Start it."

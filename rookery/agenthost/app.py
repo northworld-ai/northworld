@@ -14,11 +14,11 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from agenthost.board import multica_configured, multica_name
+from agenthost import board, forge
+from agenthost.board import agent_name
 from agenthost.config import (
-    DREAMERS_DIR, DREAM_DEADLINE, DREAM_SCHEDULE_POLL, DREAM_TZ_ERROR, DREAM_TZ_NAME, FORGEJO_DREAMS_ORG,
-    FORGEJO_TEAM, HARNESSES, IMAGE, LABEL, MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, MLFLOW_URL,
-    MULTICA_SERVER_URL, MULTICA_TOKEN, MULTICA_WORKSPACE, NETWORK, PROVIDERS, PROVIDERS_ON, TOKEN, TOTAL_CPUS,
+    DREAMERS_DIR, DREAM_DEADLINE, DREAM_SCHEDULE_POLL, DREAM_TZ_ERROR, DREAM_TZ_NAME, HARNESSES, IMAGE, LABEL,
+    MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, MLFLOW_URL, NETWORK, PROVIDERS, PROVIDERS_ON, TOKEN, TOTAL_CPUS,
     TOTAL_MEMORY_MB,
 )
 from agenthost.dreams import dream_configured, is_dreaming, now, utc
@@ -28,18 +28,12 @@ from agenthost.dreams.schedules import Schedule, next_dream_at, schedule_view, s
 from agenthost.fleet import (
     build, check_capacity, container, dk, dvname, limits_source, my_stack, svname, usage, vname,
 )
-from agenthost.forge import dreams_configured, dreams_repo_name, dreams_retire, team_configured
-from agenthost.gateway import dreamer_token, wuji_configured
-from agenthost.setup import boot_agents, provision, setup_view
+from agenthost.gateway import dreamer_token
+from agenthost.setup import ROLES, boot_agents, provision, setup_view
 from agenthost.state import (
     Spec, audit, default_harness, dreamer_registry, dreamer_token_trouble, get, load, lock, log, redact,
     resolve_harness, save, state, workers,
 )
-
-# What delete_agent retires each credential with, called by name from CREDENTIALS (this module's globals()).
-from agenthost.board import multica_revoke  # noqa: E402,F401,I001
-from agenthost.forge import forgejo_retire  # noqa: E402,F401,I001
-from agenthost.gateway import wuji_revoke  # noqa: E402,F401,I001
 
 
 scheduler_stop = threading.Event()
@@ -53,7 +47,7 @@ def view(n: str) -> dict:
             "deleting": bool(a.get("deleting")), "stopped": bool(a.get("stopped")),
             "forgejo_user": (a.get("forgejo") or {}).get("user"),
             "multica_account": (a.get("multica") or {}).get("email"),
-            "multica_agent": multica_name(n) if multica_configured() else None,
+            "multica_agent": agent_name(n),
             "last_error": a["last_error"], "status": status, "setup": setup_view(n, status),
             "usage": usage(c) if c and c.status == "running" else None,
             "dream": {"on": dream_configured(), "running": is_dreaming(n),
@@ -124,16 +118,10 @@ async def lifespan(_):
              MAX_AGENTS, MAX_CPUS, MAX_MEMORY_MB, TOTAL_CPUS, TOTAL_MEMORY_MB, limits_source())
     log.info("harnesses: %s; default %s", ", ".join(f"{h} ({v['model']}{'' if v['ready']() else ', not ready'})"
                                                     for h, v in HARNESSES.items()), default_harness())
-    log.info("setup: Forgejo team %s; Multica agents %s; dreams repositories %s",
-             FORGEJO_TEAM if team_configured() else "off (FORGEJO_TEAM not set)",
-             f"in workspace {MULTICA_WORKSPACE}, each on its own runtime account"
-             if multica_configured() else "off (MULTICA_WORKSPACE not set)",
-             f"in {FORGEJO_DREAMS_ORG}" if dreams_configured() else "off (FORGEJO_DREAMS_TOKEN not set)")
+    log.info("setup: Forgejo team %s; Multica agents %s; dreams repositories %s", forge.team_name(),
+             f"in workspace {board.workspace()}, each on its own runtime account", f"in {forge.dreams_org()}")
     log.info("dreams: %s", f"traces from {MLFLOW_URL}, deadline {DREAM_DEADLINE / 60:g} min" if dream_configured()
              else "off (needs MLFLOW_URL and FORGEJO_DREAMS_TOKEN)")
-    if (MULTICA_TOKEN or MULTICA_SERVER_URL) and not multica_configured():
-        log.warning("multica: MULTICA_WORKSPACE is not set: no agent gets a Multica daemon. AgentHost's "
-                    "own MULTICA_TOKEN is never passed into an agent container.")
     load()
     load_dreamers()
     dreams_interrupted()
@@ -173,8 +161,6 @@ def create_agent(spec: Spec):
             raise HTTPException(409, "agent is still being deleted: delete it again to finish"
                                 if state[spec.name].get("deleting") else "agent already exists")
         check_capacity(spec)
-        if not wuji_configured():
-            raise HTTPException(422, "wuji is not configured on this AgentHost: set WUJI_URL and WUJI_ADMIN_TOKEN")
         harness, model = resolve_harness(spec)
         data = spec.model_dump(mode="json") | {"harness": harness, "model": model}
         state[spec.name] = {"spec": {k: v for k, v in data.items() if k != "secrets"},
@@ -213,8 +199,8 @@ def restart_agent(name: str):
 
 @app.post("/agents/{name}/repair")
 def repair_agent(name: str):
-    """Check every setup step again and redo what is missing: the container and its credentials,
-    the Forgejo team, the Multica agent. Safe to repeat; `setup` in the response shows progress."""
+    """Check every setup step again and redo what is missing: the container and its credentials, and
+    each step after it. Safe to repeat; `setup` in the response shows progress."""
     with lock:
         get(name)
         provision(name, "repair")
@@ -322,23 +308,16 @@ def reload_dreamers():
     return dreamers_view()
 
 
-# What an agent holds that a copy could still use after its container is gone, and the function (by name, so
-# it is looked up when called) that delete retires it with.
-CREDENTIALS = (("forgejo", "Forgejo tokens and SSH keys", "forgejo_retire"),
-               ("wuji", "wuji token", "wuji_revoke"),
-               ("multica", "Multica token", "multica_revoke"))
-
-
 @app.delete("/agents/{name}", status_code=204)
 def delete_agent(name: str):
     """Remove the container, its home volume and its dreams volume, then retire every credential the
-    agent held: its Forgejo user's tokens and SSH keys (and that user may no longer sign in), its wuji
-    token and its Multica token. The Forgejo user and the Multica account are kept, for their history,
-    and so is its dreams repository, archived.
+    agent held, each with its role (in ROLES' order: role.retire, for the role's CREDENTIAL, which a
+    copy could still use after its container is gone), then let each role that keeps something of the
+    agent for its history make it read-only (role.archive). What each does: docs/architecture.md.
 
-    The agent is forgotten only once every credential is revoked and the repository archived. Until
-    then it is kept, marked as being deleted (nothing can start it), with what is left in last_error
-    (502); deleting it again retries what is left."""
+    The agent is forgotten only once every credential is retired and everything archived. Until then
+    it is kept, marked as being deleted (nothing can start it), with what is left in last_error (502);
+    deleting it again retries what is left."""
     with lock:
         a = get(name)
         if is_dreaming(name):
@@ -354,24 +333,23 @@ def delete_agent(name: str):
         workers.pop(name, None)
         save()
         held, left = dict(a), []  # `held`: redact with every token, also the ones revoked below
-        for key, what, revoke in CREDENTIALS:
+        for role in ROLES:
+            key, what = role.CREDENTIAL
             if not a.get(key):
                 continue
             try:
-                globals()[revoke](name, a)  # signing in to Multica can wait for a sign-in code, as creating does
+                role.retire(name, a)  # a role may sign in as the agent to do it, and wait for that as creating does
             except (DockerException, OSError, ValueError, KeyError) as e:
                 left.append(f"{what}: {e}")
                 continue
             a[key] = None
-            if key == "forgejo":
-                a["ssh_key"] = None  # forgejo_retire deleted it with every other key of that user
             save()
         undone = []
-        if dreams_configured():
+        for role in ROLES:
             try:
-                dreams_retire(name)
+                role.archive(name)
             except ValueError as e:
-                undone.append(f"its dreams repository {dreams_repo_name(name)} is not archived: {e}")
+                undone.append(str(e))
         if left or undone:
             a["last_error"] = redact("deleting: its container and volumes are gone, but "
                                      + "; and ".join((["these are still valid: " + "; ".join(left)] if left else [])
