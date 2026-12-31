@@ -376,6 +376,12 @@ def steps(body) -> dict:
     return {s["step"]: s["state"] for s in body["setup"]["steps"]}
 
 
+def on_disk(name=None):
+    """The state as it is on disk: the whole agent map, or one agent's record."""
+    agents = json.loads(ah.STATE.read_text())["agents"]
+    return agents if name is None else agents[name]
+
+
 def test_add_agent_does_every_step(world):
     c, mu = world["client"], world["multica"]
     r = c.post("/agents", json={"name": "nw1", "cpus": 0.5, "memory_mb": 256}, headers=H)
@@ -459,7 +465,7 @@ def test_stopping_the_stack_brings_back_what_ran_and_keeps_stops(world):
         wait_step(n, "multica_agent", "done")
     r = c.post("/agents/nw31/stop", headers=H)
     assert r.status_code == 200 and r.json()["status"] == "exited" and r.json()["stopped"] is True
-    assert json.loads(ah.STATE.read_text())["nw31"]["stopped"] is True  # kept across AgentHost restarts
+    assert on_disk("nw31")["stopped"] is True  # kept across AgentHost restarts
     assert c.get("/agents/nw30", headers=H).json()["stopped"] is False
     d.stop_all()  # the stack stops: no agent runs
     assert d.running == set()
@@ -471,7 +477,7 @@ def test_stopping_the_stack_brings_back_what_ran_and_keeps_stops(world):
     # Started here, it runs again, and comes back with the stack from now on.
     r = c.post("/agents/nw31/start", headers=H)
     assert r.json()["status"] == "running" and r.json()["stopped"] is False
-    assert "stopped" not in json.loads(ah.STATE.read_text())["nw31"]
+    assert "stopped" not in on_disk("nw31")
     d.stop_all()
     ah.boot_agents()
     assert d.running == {"nw30", "nw31"}
@@ -487,7 +493,7 @@ def test_stopped_agent_waits_to_finish_its_multica_agent(world):
     c.post("/agents/nw32/stop", headers=H)
     ah.state.pop("nw32")  # the step-3 thread stops at its next look, as if AgentHost restarted
     ah.workers["nw32"].join(5)
-    ah.state["nw32"] = json.loads(ah.STATE.read_text())["nw32"]
+    ah.state["nw32"] = on_disk("nw32")
     ah.boot_agents()
     assert "nw32" not in d.running
     s = ah.state["nw32"]["setup"]["multica_agent"]
@@ -846,6 +852,21 @@ def test_steps_off_when_not_configured(world, monkeypatch):
     body = world["client"].post("/agents", json={"name": "nw7", "cpus": 0.5, "memory_mb": 256}, headers=H).json()
     assert steps(body) == {"rookery": "done"} and body["setup"]["complete"] and body["multica_agent"] is None
     assert not world["multica"].calls and not world["forgejo"].members
+
+
+def test_state_file_is_versioned(world):
+    """The state file carries its format version; the plain map from before it still loads."""
+    legacy = '{"a1": {"spec": {"name": "a1"}, "last_error": null}}'
+    ah.STATE.write_text(legacy)
+    ah.state.clear()
+    ah.load()  # the file from before the version key: the map itself
+    assert "a1" in ah.state
+    ah.save()
+    assert on_disk() == {"a1": {"spec": {"name": "a1"}, "last_error": None}}
+    assert json.loads(ah.STATE.read_text())["_format"] == 1
+    ah.state.clear()
+    ah.load()  # and back from the versioned shape
+    assert "a1" in ah.state
 
 
 def test_container_env_carries_only_the_agents_own_tokens(world):
