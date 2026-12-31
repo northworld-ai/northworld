@@ -29,6 +29,12 @@ DEFAULT_SYNC_INTERVAL = 600.0
 KEY_PLACEHOLDER = "not-set"
 
 
+def _env_key(env, var: str) -> str | None:
+    """The key in environment variable `var`, or None when it is unset, empty or KEY_PLACEHOLDER."""
+    value = env.get(var) or None
+    return None if value == KEY_PLACEHOLDER else value
+
+
 @dataclass(frozen=True)
 class Connection:
     name: str
@@ -112,9 +118,7 @@ def load(path: str | Path, env: dict[str, str] | None = None) -> Config:
         if ("api_key" in c) == ("api_key_env" in c):
             raise ConfigError(f"connection {name!r}: set exactly one of api_key, api_key_env")
         if "api_key_env" in c:
-            value = env.get(c["api_key_env"]) or None
-            if value == KEY_PLACEHOLDER:
-                value = None
+            value = _env_key(env, c["api_key_env"])
             source = f"${c['api_key_env']}"
         else:
             value = c["api_key"]
@@ -124,7 +128,7 @@ def load(path: str | Path, env: dict[str, str] | None = None) -> Config:
         if catalog not in CATALOG_KINDS:
             raise ConfigError(f"connection {name!r}: catalog must be one of {', '.join(CATALOG_KINDS)}")
         if "catalog_key_env" in c:
-            catalog_key = env.get(c["catalog_key_env"]) or None
+            catalog_key = _env_key(env, c["catalog_key_env"])
         elif catalog == "openai" and "api_key_env" in c:
             catalog_key = value  # the connection's own key; a literal api_key is a placeholder
         else:
