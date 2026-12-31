@@ -1,0 +1,170 @@
+# Loose Ends: every rule, pattern and word I use. Nothing is hidden in loose_ends.py: change a line here and
+# the next dream changes. README.md walks through each part.
+
+# What a dream's labels (agent, window) may look like. I refuse anything else.
+label_pattern: '[A-Za-z0-9:._-]{1,64}'
+
+# The severities an item may have, lowest first. A rule's `severity` (and the model's) must be one of these.
+severities: [low, medium, high]
+
+# What evidence may point at. An item's evidence is `<kind>:<id>`, never a URL.
+evidence_kinds: [trace, issue, comment, pr, commit]
+
+# An id I copy out of the snapshot (an issue, a PR, a commit, a comment, a trace) must look like this. One
+# that doesn't is never written into a claim, a tag or evidence: I skip the item and count it in my story.
+id_pattern: '[A-Za-z0-9:._/#@-]{1,128}'
+
+# A quote is text from the snapshot, so I rewrite what could act like a link before it goes in. Each entry
+# is a pattern and what replaces it. Here a mention link stops being one.
+quote_rewrites:
+  - {pattern: 'mention://', with: 'mention: '}
+
+# The tag on a model call that names the issue it was for.
+issue_tag: multica.issue
+
+# The tags I put on an item.
+tags:
+  issue: "issue:{issue}"
+  repo: "repo:{repo}"
+
+# The words I put in fields that aren't free text.
+state_open: open       # `state:` on every item. A loose end is open when I write it.
+
+# The rule groups. Turn one off with `enabled: false`. `kind` is what the item is filed under. Each rule has
+# an id, and it is what `by: rule:<id>` says.
+rules:
+  # A PR of mine that is still open when the window ends.
+  open_pr:
+    enabled: true
+    id: open-pr
+    kind: loose-ends/open-pr
+    severity: medium
+    # A PR is open when its `state` is one of these (that is how Forgejo spells it).
+    open_states: [open]
+    # `waiting_on:` when somebody gave feedback I never answered, and when nobody did.
+    waiting_on_feedback: agent
+    waiting_on_otherwise: unknown
+  # An issue that is mine (the snapshot says why it is in: `assigned`) and has one of these statuses.
+  open_issue:
+    enabled: true
+    id: open-issue
+    kind: loose-ends/open-issue
+    # The word the snapshot's `why` list uses for an issue assigned to me.
+    assigned_why: assigned
+    # Each status I count, with its own severity and `waiting_on:`. The rule id is `open-issue/<status>`.
+    statuses:
+      - {status: in_progress, severity: low, waiting_on: agent}
+      - {status: blocked, severity: medium, waiting_on: unknown}
+  # A comment on a Multica issue that mentions me, with nothing from me after it in the window.
+  unanswered_mention:
+    enabled: true
+    id: unanswered-mention
+    kind: loose-ends/unanswered-mention
+    severity: medium
+    # How a mention of me is written in a comment. `{agent_id}` is my Multica agent id (from multica/index.json).
+    mention_pattern: 'mention://agent/{agent_id}'
+    waiting_on: agent
+  # A review, or a comment, from somebody else on one of my PRs, with no reply or commit from me after it.
+  unanswered_review:
+    enabled: true
+    id: unanswered-review
+    kind: loose-ends/unanswered-review
+    severity: medium
+    # Only PRs in these states count (a merged PR's old feedback no longer needs me).
+    pr_states: [open]
+    # A review in one of these states is feedback (an approval isn't).
+    review_states: [REQUEST_CHANGES, COMMENT]
+    # Whether a plain comment on the PR from somebody else is feedback too.
+    conversation: true
+    waiting_on: agent
+  # A marker such as TODO in one of my commit messages.
+  marker_in_commit:
+    enabled: true
+    id: marker-in-commit
+    kind: loose-ends/marker
+    severity: low
+    # A commit message with a match for one of these is a loose end. Patterns: change them freely.
+    markers:
+      - '\bTODO\b'
+      - '\bFIXME\b'
+    waiting_on: agent
+
+# Soft promises: what the model reads, and what it may answer. The model only ever sees my own words.
+soft:
+  # Which of my own words are read. Each can be switched off.
+  sources:
+    multica_comments: true   # my comments on Multica issues, in the window
+    pr_texts: true           # the body and the comments of my PRs, in the window
+    final_messages: true     # what I said at the end of a turn (a model call with text and no tool call)
+  # The sub-kinds the model may use. An item is filed under `loose-ends/<kind>`.
+  kinds: [promise, deferred, next-step]
+  # The key the model's JSON holds its list under (prompt.md says the same).
+  reply_key: promises
+  # A block in a model call's response is something I said when its `type` is one of these.
+  text_blocks: [text, output_text]
+  # How I write whether the promises part ran, in my front matter: its key, and its three answers. (Quote
+  # an answer like "off": YAML reads a bare off as false.)
+  state: {key: soft_promises, ok: "ok", skipped: "off", failed: "failed"}
+  waiting_on: agent
+  # A claim the model writes must match this (it is in my voice) and must not match any of these. A mention
+  # link or a URL in a claim could send a person or an agent somewhere. An answer that breaks one is dropped.
+  claim_must_match: ['^I\b']
+  claim_must_not_match:
+    - 'mention://'
+    - 'https?://'
+    - '`'
+    - '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
+  # How a piece of my words is shown to the model, and the opening of what I send it. The {…} words are
+  # filled in. The words of my words are in a block the model is told is data.
+  piece_line: "[{id}] ({at}) {text}"
+  input_header: |
+    Agent: {agent}
+    Window: {frm} to {to}
+    Kinds you may use: {kinds}
+    Severities you may use: {severities}
+    Each line below is one piece of my words. Cite it by the id in square brackets, exactly as written.
+  # What I call each reason I drop a model answer (the story uses these).
+  drop_reasons:
+    not_an_item: it wasn't an item I could read
+    kind: it used a kind I don't have
+    severity: it used a severity I don't have
+    confidence: its confidence wasn't a number from 0 to 1
+    evidence: it cited something I never showed the model
+    quote: its quote wasn't in the pieces it cited
+    claim: its claim wasn't a short sentence in my voice
+    too_many: I only keep so many promises
+
+# How I write what I found. These are the words of every claim.
+claims:
+  open_pr: "I still had {pr} open at the end of the window."
+  open_issue: "I still had {issue} open, and its status was {status}."
+  unanswered_mention: "Someone mentioned me in {issue} and I hadn't answered by the end of the window."
+  unanswered_review: "I hadn't answered the feedback on {pr} by the end of the window."
+  marker_in_commit: "I left a {marker} in a commit message on {pr}."
+
+# My story: what I write under the items, in my own voice. {…} words are filled in. Each count has its own
+# line, so no word ever needs a plural.
+story:
+  heading: "## What I left open"
+  nothing: "I looked through my issues, PRs and own words from {frm} to {to}. Issues: {issues}. PRs: {pulls}. Pieces of my own words: {pieces}. I found nothing left open."
+  opening: "I looked through my issues, PRs and own words from {frm} to {to}. Issues: {issues}. PRs: {pulls}. Pieces of my own words: {pieces}. Loose ends I found: {count}."
+  line: "- {title}: I counted {count}."
+  titles:
+    open-pr: open PRs
+    open-issue: issues still open
+    unanswered-mention: mentions I didn't answer
+    unanswered-review: feedback I didn't answer
+    marker-in-commit: markers in commit messages
+    promise: promises
+    deferred: things I put off
+    next-step: next steps I named
+  cut: "That was more than I keep. Least serious items I left out: {left_out}."
+  soft_off: "I didn't look for promises in my own words: that switch is off."
+  soft_none: "I found none of my own words to look for promises in."
+  soft_read: "Pieces of my own words I gave the model: {pieces}. Promises it found that I kept: {count}."
+  soft_left_out: "That was more of my words than I show the model. Oldest pieces I left out: {count}."
+  soft_dropped: "- Answers from the model I dropped, because {reason}: {count}."
+  soft_failed: "I couldn't use the model, so I only wrote what my rules found. The promises in my own words are not here."
+  no_agent_id: "I couldn't tell which Multica agent I am, so I didn't look for mentions."
+  unusable: "Things I skipped because I couldn't use their ids: {count}."
+  no_times: "Times I couldn't read a time, so I left the thing out: {count}."
