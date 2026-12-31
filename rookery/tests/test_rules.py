@@ -69,6 +69,35 @@ def test_a_container_name_is_refused_for_a_new_agent_and_an_existing_one_repaire
     assert "northworld-agent-door-1" not in ah.state
 
 
+def test_a_name_with_the_container_prefix_is_refused(monkeypatch):
+    """Each agent's container is <prefix>-<name> on the agents' network, so <prefix>-richard would take agent
+    richard's container name there. The prefix is the Rookery's setting (here the tests' ahtest)."""
+    assert config.PREFIX == "ahtest" and rules.CONTAINER_PREFIX == "agenthost"
+    with pytest.raises(ValidationError, match="starts with ahtest-, as agents' containers are named"):
+        state.Spec(name="ahtest-richard")
+    monkeypatch.setattr(state, "PREFIX", rules.CONTAINER_PREFIX)  # the default
+    with pytest.raises(ValidationError, match="starts with agenthost-, as agents' containers are named"):
+        state.Spec(name="agenthost-richard")
+    for name in ("agenthost", "agenthost2", "my-agenthost-richard", "ahtest-richard"):
+        assert state.Spec(name=name).name == name
+
+
+def test_a_new_agent_named_like_a_container_is_refused_and_an_existing_one_repaired(world, monkeypatch):
+    """Only adding an agent checks the name: one added before the rule is repaired as any other."""
+    c, n = world["client"], "agenthost-richard"
+    monkeypatch.setattr(state, "PREFIX", rules.CONTAINER_PREFIX)
+    with monkeypatch.context() as m:  # added before the rule
+        m.setattr(state, "PREFIX", "before")
+        assert c.post("/agents", json={"name": n, "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    world["running"].discard(n)
+    r = c.post(f"/agents/{n}/repair", headers=H)
+    assert r.status_code == 200 and steps(r.json())["rookery"] == "done", r.text
+    assert n in world["running"]
+    r = c.post("/agents", json={"name": "agenthost-gil", "cpus": 0.5, "memory_mb": 256}, headers=H)
+    assert r.status_code == 422 and "'agenthost-gil' starts with agenthost-" in r.text, r.text
+    assert "agenthost-gil" not in ah.state
+
+
 @pytest.mark.parametrize("name", ["FOO\n", "AGENT_NAME\n"])
 def test_a_trailing_newline_is_not_a_name(name):
     """`$` also matches before a final newline, so each name is checked with fullmatch."""

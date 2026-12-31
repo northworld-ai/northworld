@@ -11,8 +11,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agenthost.config import (
-    AGENT_NAME, ENV_DENY, ENV_NAME, HARNESSES, MODEL_NAME, RESERVED_AGENT_NAMES, SECRET_NAME, STATE, WUJI_CLAUDE_OWNED,
-    own_credentials,
+    AGENT_NAME, ENV_DENY, ENV_NAME, HARNESSES, MODEL_NAME, PREFIX, RESERVED_AGENT_NAMES, SECRET_NAME, STATE,
+    WUJI_CLAUDE_OWNED, own_credentials,
 )
 
 
@@ -68,6 +68,10 @@ class Spec(BaseModel):
         if v in RESERVED_AGENT_NAMES:
             raise ValueError(f"{v!r} is the name of one of Northworld's services, and an agent with it would "
                              "take that name on the agents' network: pick another")
+        # Its container is PREFIX-<name> (fleet.cname), on that network too.
+        if v.startswith(PREFIX + "-"):
+            raise ValueError(f"{v!r} starts with {PREFIX}-, as agents' containers are named, and an agent with it "
+                             "could take another agent's container name on the agents' network: pick another")
         return v
 
     @field_validator("harness")

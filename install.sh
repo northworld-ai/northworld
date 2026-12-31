@@ -239,25 +239,35 @@ normalize_agents() {
 AGENT_NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
 MODEL_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'
 RESERVED_AGENT_NAMES='agent-door agents-init forgejo forgejo-init forgejo-volume front-door mlflow multica-api multica-init multica-web postgres rookery setup wuji wuji-admin northworld-agent-door-1 northworld-wuji-1'
+# CONTAINER_PREFIX: the Rookery's default; each agent's container is <prefix>-<name>, so an
+# agent called <prefix>-richard would take agent richard's container name on that network.
+CONTAINER_PREFIX='agenthost'
 
 # valid_agents LIST [LISTED] (LIST normalized): each harness must be in the table, and its
-# provider's secret must be set. A service's name is refused only for a new agent: one
-# already in LISTED (.env's NORTHWORLD_AGENTS) was added before, and agents-init repairs it.
+# provider's secret must be set. A service's name, or one an agent's container has, is refused
+# only for a new agent: one already in LISTED (.env's NORTHWORLD_AGENTS) was added before, and
+# agents-init repairs it.
 valid_agents() {
-  local item name rest harness model p h other listed
+  local item name rest harness model p h other listed why
   listed=,$(printf '%s' "${2:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'),
   for item in $(printf '%s' "$1" | tr ',' ' '); do
     name=${item%%=*} rest=${item#*=}
     harness=${rest%%:*} model=${rest#*:}
     printf '%s' "$name" | grep -Eq "$AGENT_NAME_RE" ||
       { echo "'$name': agent names are lowercase letters, digits and '-' (up to 31)"; return 1; }
+    why=''
     case " $RESERVED_AGENT_NAMES " in
-      *" $name "*)
-        case $listed in
-          *",$name,"* | *",$name="*) ;;
-          *) echo "'$name' is one of Northworld's services; an agent can't take its name"; return 1 ;;
-        esac ;;
+      *" $name "*) why="'$name' is one of Northworld's services; an agent can't take its name" ;;
     esac
+    case $name in
+      "$CONTAINER_PREFIX"-*) why="'$name' starts with $CONTAINER_PREFIX-, as agents' containers are named; an agent can't take it" ;;
+    esac
+    if [ -n "$why" ]; then
+      case $listed in
+        *",$name,"* | *",$name="*) ;;
+        *) echo "$why"; return 1 ;;
+      esac
+    fi
     table_names harness | grep -qx -- "$harness" ||
       { echo "'$name': the harness is $(table_names harness | join_or), not '$harness'"; return 1; }
     p=$(provider_of_harness "$harness")
