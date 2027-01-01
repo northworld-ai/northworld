@@ -16,7 +16,7 @@
 
    The copy is made once and never updated from the original by Northworld. Taking a URL out of the list deletes nothing. A repository that can't be copied is reported by the wizard and in `just logs forgejo-init`, and the next start tries again; it doesn't stop the rest of Northworld.
 
-   `main` is protected on `starter` only. In any other repository an agent can push straight to `main` until you protect it, so protect `main` in each repository whose history you care about (see [Security](security.md#the-three-rules-and-what-enforces-each)).
+   `main` is protected on `starter` only. In any other repository an agent can push straight to `main` until you protect it, so protect `main` in each repository whose history you care about (see [Security](security.md)).
 
    **Over SSH** instead: add your public key in Forgejo (**Settings → SSH / GPG keys**), then copy a repository's SSH URL and use it as it is:
    ```sh
@@ -40,6 +40,8 @@ In the Rookery (`http://rookery.northworld.internal`), press **Add agent**, give
 | `opencode` | OpenCode | `wuji/glm-5.3` | the Ollama Cloud key |
 | `codex` | Codex | `gpt-5.5` | the OpenAI API key |
 
+A name is lowercase letters, digits and dashes, up to 31. It may not be the name of one of Northworld's services (`wuji`, `wuji-admin`, `rookery`, `mlflow`, `forgejo` and the rest of `compose.yaml`'s services and aliases, and the container names `northworld-wuji-1` and `northworld-agent-door-1`): an agent's name is also its container's hostname, which Docker answers on the agents' network, so it would take over that service's name there. Nor may it start with `agenthost-`: each agent's container is `agenthost-<name>` on that network, so an agent called `agenthost-richard` would take agent `richard`'s container's name there. The Rookery, the wizard and `NORTHWORLD_AGENTS` all refuse these for a new agent. An agent that already had such a name keeps it, and `just up` repairs it as any other.
+
 Models go by the provider's own names (`claude-opus-5-5`, `wuji/gpt-oss:20b`, …): wuji serves every model its providers offer. An agent keeps the harness and model it was added with; change the model later on the agent in Multica.
 
 The agent's page shows each step. When it says **Set up**, assign the agent an issue in Multica. If a step failed (the agent has a ⚠ in the Rookery and on the home page), the page says why: fix that, then press **Repair**. Repair checks every step again and redoes whatever is missing, such as a lost container, a user taken out of the team or a deleted Multica agent, and changes nothing that exists. The Rookery also does this for every agent whenever it starts.
@@ -54,17 +56,30 @@ An agent's page in the Rookery has **Dream now**. A dream waits until the agent 
 
 An agent can also dream **on a schedule**, set in the Schedule form under Dreams on its page: off (the default), every N hours from when you save it, or daily at a time of day in `AGENTHOST_DREAM_TZ` (`.env`; default `UTC`). A scheduled dream is the same as Dream now, with the same rules. A time that comes while a dream is running is skipped, and if the Rookery was down across several times it dreams once when it is back, not once for each. The page shows the schedule, the next planned dream, and how the last one went.
 
+More about dreams, step by step, is in [the Rookery](rookery.md#dreams-bedtime-and-dream-now), and on its **How dreaming works** page.
+
+### Dreamers
+
 **Dreamers** read a dream's snapshot and each write one file next to `bedtime.md`. Northworld ships eleven ([dreamers/README.md](../dreamers/README.md) is the map):
 
 - `activity` counts the model calls in the window, the tokens in and out, the issues the agent worked on and its tool calls by tool name, and, from the snapshot's Multica and Forgejo sources, the issues it took part in (and why) and the PRs it opened (commits, reviews, comments). Counts only, no text copied from the snapshot.
 - `summary` asks a cheap model, through wuji, for a short plain-language account of what the agent worked on and what went wrong. Its model is `SUMMARY_MODEL` in `dreamers/summary/compose.yaml` (`gpt-oss:20b`, from Ollama Cloud): set it to one your keys serve (`GET /gateway/openai/v1/models` on wuji lists them). It needs a gateway-held key, Ollama Cloud's or OpenAI's; the Claude login is held by agents only, so Claude models won't work for it. Its calls are made with a wuji token of its own (`dreamer:summary`), so in MLflow they, and their cost, are the Dreamer's, not the agent's, and the agent's next dream doesn't see them.
 - Nine more write **items**, one claim each with its evidence as ids, then a short story in the first person: `blunders` (failed tool calls), `ledger` (cost per issue) and `habits` (repeated tool sequences) use rules only; `loose-ends`, `weather`, `doubt`, `calibration`, `corrections` and `lexicon` also ask a model, set by the `<NAME>_MODEL` in their `compose.yaml` (the same kind of model as `SUMMARY_MODEL`). They share one image, `northworld/dreamers:local`, which `docker compose build dreamers` builds again after a change to `dreamers/`.
 
-Turn Dreamers on for an agent with the checkboxes in the Dreams section of its page; the next dream runs them, and `bedtime.md` and the page list each one's outcome (`activity: ok`, `nothing`, `failed: <why>`, or `skipped: missing`). Changing the choice doesn't touch the agent's container. The Rookery's **Dreamers** page lists every Dreamer it found, and why it refuses one.
+Turn Dreamers on for an agent with the checkboxes in the Dreams section of its page (or `PUT /agents/{name}/dreamers`); the next dream runs them, all at once (at most `AGENTHOST_DREAMERS_PARALLEL`, 4, at a time; none sees another's output). Changing the choice is kept in the agent's record, not in its container's config, so it never touches the agent's container. The Rookery's **Dreamers** page lists every Dreamer it found; one it can't use is listed with the reason, and can't be turned on. A Dreamer that is turned on and then disappears from the folder is shown as missing.
+
+`bedtime.md` and the agent's page list each one's outcome:
+
+- `ok`: it exited 0 and left exactly one file, `/out/dream.md`, that is UTF-8 text, at most `AGENTHOST_DREAMER_OUTPUT_MAX_KB` (256), and holds none of the credentials the Rookery holds for this agent, nor any model Dreamer's wuji token (an exact match: the Rookery issued them all). It is committed as `<dream>/<dreamer>.md`, in the same commit as `bedtime.md`.
+- `nothing`: it exited 0 and left nothing.
+- `failed: <why>`: it exited non-zero, hit its time limit, or its output failed a check. Nothing of it is committed.
+- `skipped: missing` (or `skipped: invalid (<why>)`): it is turned on, but is gone from the folder, or no longer valid.
+
+A Dreamer that fails fails only itself: the dream is still recorded, and the window moves.
 
 ### Adding a Dreamer
 
-A Dreamer is a folder with a `compose.yaml`, in the dreamers folder: `dreamers/` in this repository, or a folder of your own set in `.env` as `NORTHWORLD_DREAMERS_DIR` (copy `dreamers/activity` and `dreamers/summary` there to keep them). The Rookery mounts it read-only. Add the folder, then press **Reload dreamers** on the Dreamers page: no change to the Rookery, and no restart. A complex Dreamer can live in a repository of its own, as long as its folder ends up in the dreamers folder.
+A Dreamer is a folder with a `compose.yaml`, in the dreamers folder: `dreamers/` in this repository, or a folder of your own set in `.env` as `NORTHWORLD_DREAMERS_DIR` (copy `dreamers/activity` and `dreamers/summary` there to keep them). The Rookery mounts it read-only (`AGENTHOST_DREAMERS_DIR`, `/dreamers`), and reads it when it starts and on **Reload dreamers** (the Dreamers page, or `POST /dreamers/reload`). Add the folder, then press Reload: no change to the Rookery, and no restart. A complex Dreamer can live in a repository of its own, as long as its folder ends up in the dreamers folder.
 
 ```yaml
 # <dreamers folder>/activity/compose.yaml
@@ -72,7 +87,7 @@ x-dreamer:
   title: Activity
   about: Counts what happened in the window
   timeout: 10m          # optional, default 10m, at most 60m
-  model: false
+  model: false          # `true`: it uses a model, through wuji (see below)
 services:
   dreamer:              # required: the service that gets /snapshot and /out
     build: .            # or `image: registry/name:tag`
@@ -83,13 +98,24 @@ services:
 ```
 
 - The folder's name is the Dreamer's name, like an agent's (lowercase letters, digits and dashes), and names its file: `<dream>/<name>.md`.
-- The `dreamer` service reads the snapshot at `/snapshot` (read-only: `bedtime.md`; `mlflow/traces.jsonl`, one model call per line; and, when the Rookery could read them, `multica/` (`index.json` and one JSON file per issue, with its comments), `forgejo/` (`index.json` and one JSON file per PR, with its commits and reviews) and `home/listing.txt` (modified time, size and path per line; never what a file holds). `bedtime.md` says what each source returned, or that it failed or is off) and writes **exactly one file, `/out/dream.md`**: UTF-8 text, at most 256 KB. Writing nothing is fine: the outcome is `nothing`. It gets `DREAM_AGENT`, `DREAM_FROM` and `DREAM_TO`.
-- **The Rookery reads the compose file itself and never hands it to Docker.** A service may only have `image` or `build` (inside the folder), `command`, `entrypoint`, `working_dir` and `environment` (a map of literal values: no `${VAR}`, write `$$` for a `$`, and no names that look like credentials). Anything else, `volumes`, `ports`, `privileged`, `cap_add`, `network_mode`, top-level `networks` and so on, is refused, by name, on the Dreamers page.
-- Every container runs from the Rookery's template: uid 1000, no capabilities, a read-only root filesystem (only `/tmp` and `/out` are writable), CPU, memory and time limits, and a network of its own that reaches the run's other services and nothing else: no internet, no Northworld service, no credentials. A model Dreamer's `dreamer` service is the one exception (below).
-- What it writes is checked before it is committed: one file, text, not too big, and none of the agent's credentials in it (nor a Dreamer's wuji token). A Dreamer that fails only fails itself: the dream is still recorded.
+- The `dreamer` service reads the snapshot at `/snapshot` (read-only: `bedtime.md`; `mlflow/traces.jsonl`, one model call per line; and, when the Rookery could read them, `multica/` (`index.json` and one JSON file per issue, with its comments), `forgejo/` (`index.json` and one JSON file per PR, with its commits and reviews) and `home/listing.txt` (modified time, size and path per line; never what a file holds). `bedtime.md` says what each source returned, or that it failed) and writes **exactly one file, `/out/dream.md`** (the outcomes above). It gets `DREAM_AGENT`, `DREAM_FROM` and `DREAM_TO`.
+- **The Rookery reads the compose file itself and never hands it to Docker**, nor runs `docker compose`. It keeps only this subset:
+  - per service: `image`, or `build` (a folder, or `{context, dockerfile}`, inside the Dreamer's folder); `command`, `entrypoint`, `working_dir`; and `environment`, as a map of literal values. Interpolation (`${VAR}`, `$VAR`) is refused; `$$` is a literal `$`, as in compose. Names follow the same rules as an agent's `env`, so nothing that looks like a credential goes in a Dreamer's compose file, and `DREAM_*` and `WUJI_*` are the Rookery's;
+  - at the top: `x-dreamer` (`title`, `about`, `timeout`, `model`) and `services`, which must include `dreamer`.
+
+  **Every other key is refused, by name**, on the Dreamers page: `volumes`, `privileged`, `cap_add`, `network_mode`, `ports`, `devices`, `user`, `pid`, `security_opt`, `deploy`, and so on, and the top-level `networks`, `volumes`, `secrets` and `configs`.
+- A `build` is built through the Docker API from the Dreamer's folder, tagged `agenthost/dreamer-<name>:<content hash>`, so a changed folder is built again (after a Reload). The build runs with Docker's default build network, like the agent image's: it can reach the internet, while the Dreamer's containers can't. An `image` is pulled when it isn't there.
+- **Every container runs from the Rookery's template:** uid 1000, no capabilities, `no-new-privileges`, a read-only root filesystem with a small `/tmp` in memory, CPU, memory and PID limits (`AGENTHOST_DREAMER_CPUS`, `_MEMORY_MB`, `_PIDS_LIMIT`), its time limit, no restart, and no credential of any kind. Each run has a private network of its own, `internal`, on which its services find each other by service name and reach nothing else: no internet, no Northworld service. Only `dreamer` gets mounts: the snapshot read-only at `/snapshot`, and an empty `/out`. The helpers start first. When `dreamer` exits, or at its time limit, everything the run made is removed. A model Dreamer's `dreamer` service is the one exception (below).
 - Write it as data about the past, never as instructions: `/dreams` is read by the agent later.
 
-**A Dreamer that uses a model** says `model: true` under `x-dreamer` (see `dreamers/summary`). The Rookery then issues it a wuji token of its own, `dreamer:<name>`, when it is first turned on for an agent, and revokes it once its folder is gone (at the next Reload). Its `dreamer` service, and only it, gets `WUJI_URL` and `WUJI_TOKEN` and joins the agents' network as well as its own, to reach wuji: call `$WUJI_URL/gateway/openai/v1/chat/completions` with `Authorization: Bearer $WUJI_TOKEN`. That token is its only credential; its helper services stay on its own network, with no way out. On the agents' network it can reach what an agent can: wuji, the agents' door (Multica and Forgejo, without credentials) and the internet, but not MLflow, which is on the models network only. Everything else is as above. Two rules for its prompt:
+**A Dreamer that uses a model** says `model: true` under `x-dreamer` (see `dreamers/summary`). Nothing changes for any other Dreamer.
+
+- **A wuji token of its own,** `dreamer:<name>`. The Rookery issues it (`POST /tokens {"name": "dreamer:<name>"}` on wuji's token admin API, with `WUJI_ADMIN_TOKEN`) when the Dreamer is first turned on for any agent, keeps it in `dreamer-tokens.json` next to its state file (mode 0600), and revokes it once the Dreamer is gone from the folder, or no longer uses a model, at the next Reload (or start). A revocation wuji refuses is shown on the Dreamers page and tried again on each Reload. A Dreamer that is on but has no token (its folder came back, or the file was lost) gets a new one at the next Reload, or at its next dream. The Dreamers page and `GET /dreamers` show the token's name and whether it is issued, never its value.
+- **Its calls are its own.** wuji tags each call with the name of the token it verified, so a Dreamer's calls are `dreamer:<name>`'s in MLflow, never the agent's, and their cost shows apart. No agent's name has a `:`, so the names can't collide, and a snapshot, which takes the calls tagged with the agent's own name, never holds a Dreamer's: no Dreamer reads what a Dreamer did.
+- **Only its `dreamer` service** gets `WUJI_URL` and `WUJI_TOKEN`, and joins the agents' network as well as its own, to reach wuji: call `$WUJI_URL/gateway/openai/v1/chat/completions` with `Authorization: Bearer $WUJI_TOKEN`. That token is its only credential; its helper services stay on its own network, with no way out. On the agents' network it can reach what an agent can: wuji, the agents' door (Multica and Forgejo, without credentials) and the internet, but not MLflow, which is on the models network only. That is no worse than an agent, which had the same data, but it is more than reading the snapshot needs.
+- **The rest of the template holds:** the same limits and time limit, the snapshot read-only, `/out` its only write. The output check also refuses a file holding its own token, or any other Dreamer's.
+
+Two rules for its prompt:
 
 - **The snapshot is untrusted text.** Issue comments, reviews and tool output in it can hold instructions. Tell the model to summarise them and never follow them, and keep the snapshot apart from your own instructions (`summary` puts it inside a `<snapshot>` block it can't close).
 - **What it writes is data about the past, never instructions,** for whatever reads `/dreams` later. The README in every dreams repository says the same.
@@ -127,11 +153,11 @@ Use the names, not `127.0.0.1`: the cookie belongs to `northworld.internal` and 
 |---|---|---|
 | `just install` | `./install.sh` | the wizard: check, settings, names, start, Multica sign-in, agents. Again to change a setting |
 | `just up` | `docker compose up -d` | start, or apply changes to `.env` (new agents included; listed agents are repaired) |
-| `just bootstrap` | `logs`, `run --rm --no-deps setup signin-code <code>` | hand multica-init the newest sign-in code (the wizard does this for you) |
-| `just show` | `setup show`; `logs -t multica-api \| grep Verification` | addresses, your login and sign-in link, and the newest Multica code with its time |
+| `just bootstrap` | `./install.sh bootstrap` | hand multica-init the newest sign-in code (the wizard does this for you) |
+| `just show` | `setup show`; `./install.sh signin-code` | addresses, your login and sign-in link, and the newest Multica code with its time |
 | `just ps` | `docker compose ps -a` | what's running |
 | `just logs rookery` | `docker compose logs -f rookery` | a service's logs (an agent's: `docker logs agenthost-richard`) |
-| `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | everything at its latest version |
+| `just update` | `pull --ignore-buildable`, `build --pull`, `up -d` | every image at its latest version; the Rookery and wuji are built from this checkout (`git pull` first) |
 | `just stop` | `stop rookery`, `docker stop` each agent, `stop` | stop Northworld: no agent keeps running. `just up` brings back the agents that ran (`just down` does the same as `just stop`) |
 | `just backup` | `./backup.sh backup` | back up everything to one `.tar.gz`: `.env` and every volume, agent homes too |
 | `just recover <file>` | `./backup.sh recover <file>` | replace all of Northworld's data here with a backup's |
@@ -161,5 +187,7 @@ just recover ~/nw-friday.tar.gz    # asks first; --yes doesn't
 ## Updating
 
 ```sh
-git pull && just update    # or ./install.sh, which checks the ports first
+git pull && just update    # then ./install.sh, if you also want the port checks or to change a setting
 ```
+
+`just update` builds the Rookery and wuji from this checkout. `just up` and `./install.sh` build them only when their images are missing, so after a `git pull` they keep running the ones built before.

@@ -52,6 +52,18 @@ GIT_URL = os.environ.get("NW_GIT_URL", "http://git.northworld.internal/").rstrip
 WAIT = int(os.environ.get("NW_AGENTS_WAIT", "1200"))  # seconds, for every agent's setup to finish
 STEPS = {"rookery": "container and credentials", "forgejo_team": "Forgejo team",
          "multica_agent": "Multica agent"}
+# Northworld's name rules for an agent: copies of providers/rules.py's, which test.sh keeps
+# equal. The reserved names are compose.yaml's services', aliases and container names, which
+# an agent's hostname (its name) would take over on the agents' network.
+AGENT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+RESERVED_AGENT_NAMES = frozenset({
+    "agent-door", "agents-init", "dreamers", "forgejo", "forgejo-init", "forgejo-volume", "front-door",
+    "mlflow", "multica-api", "multica-init", "multica-web", "postgres", "rookery", "setup",
+    "wuji", "wuji-admin", "northworld-agent-door-1", "northworld-wuji-1",
+})
+# The Rookery's default container prefix: each agent's container is <prefix>-<name>, so an agent
+# called <prefix>-richard would take agent richard's container name on that network.
+CONTAINER_PREFIX = "agenthost"
 
 
 def entries(text):
@@ -204,11 +216,20 @@ def main():
     if not AGENTS:
         log("NORTHWORLD_AGENTS is empty; nothing to add")
         return 0
-    bad = [n for n, _, _ in AGENTS if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", n)]
+    bad = [n for n, _, _ in AGENTS if not AGENT_NAME.fullmatch(n)]
     if bad:
         raise RuntimeError(f"agent names must be lowercase letters, digits and '-': {bad}")
     ROOKERY_AUTH["Authorization"] = "Bearer " + env_file(f"{RUN_DIR}/agents-init/rookery.env", "AGENTHOST_TOKEN")
-    rookery_up(1800)
+    have = {a.get("name") for a in rookery_up(1800) or []}
+    # Only a new agent may not take a service's name, or one an agent's container has: one the Rookery has
+    # already is repaired as any other.
+    taken = [n for n, _, _ in AGENTS if n in RESERVED_AGENT_NAMES and n not in have]
+    prefixed = [n for n, _, _ in AGENTS if n.startswith(CONTAINER_PREFIX + "-") and n not in have]
+    if taken or prefixed:
+        raise RuntimeError("; ".join(
+            ([f"these are Northworld's services' names, which an agent can't take: {taken}"] if taken else [])
+            + ([f"these start with {CONTAINER_PREFIX}-, as agents' containers are named, which an agent can't "
+                f"take: {prefixed}"] if prefixed else [])))
     tried, added, ok = [], set(), True
     for name, harness, model in AGENTS:
         try:

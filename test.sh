@@ -3,9 +3,10 @@
 # Static checks for this folder that need no Docker daemon: compose.yaml
 # parses, the design's network and port rules hold, and the scripts, doors
 # and home page it mounts lint and run. Needs the docker CLI with the compose
-# plugin and python3; uses shellcheck, just, and a caddy built with caddy-l4
-# when they are on PATH. When a Docker daemon answers, it also starts Forgejo
-# from compose.yaml on new, throwaway volumes (NW_TEST_DOCKER=0 skips that).
+# plugin, python3 and the development environment (.venv: uv sync); uses
+# shellcheck, just, and a caddy built with caddy-l4 when they are on PATH.
+# When a Docker daemon answers, it also starts Forgejo from compose.yaml on
+# new, throwaway volumes (NW_TEST_DOCKER=0 skips that).
 #   ./test.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -40,7 +41,8 @@ import json, os, re, sys
 d = sys.argv[1]
 c = json.load(open(os.path.join(d, "config.json")))
 # Every program and page a service runs is a file in this folder, mounted as is.
-sources = {"setup.sh": "bootstrap/setup.sh", "providers.toml": "providers/providers.toml", "forgejo-init.sh": "bootstrap/forgejo-init.sh",
+sources = {"setup.sh": "bootstrap/setup.sh", "providers.toml": "providers/providers.toml", "wuji.toml": "wuji/wuji.toml",
+           "forgejo-init.sh": "bootstrap/forgejo-init.sh",
            "multica-init.py": "bootstrap/multica-init.py", "agents-init.py": "bootstrap/agents-init.py",
            "front-door.Caddyfile": "doors/front-door.Caddyfile", "agent-door.Caddyfile": "doors/agent-door.Caddyfile",
            "index.html": "home/index.html", "credentials.html": "home/credentials.html", "northworld-tokens.css": "theme/northworld-tokens.css",
@@ -65,12 +67,36 @@ assert "agents" not in nets["rookery"] and "agents" not in nets["front-door"]
 assert sorted(n for n, ns in nets.items() if "rookery" in ns) == ["agents-init", "front-door", "rookery"]
 assert sorted(n for n, ns in nets.items() if "models" in ns) == ["front-door", "mlflow", "rookery", "wuji"], \
     "MLflow: wuji, your door, and the Rookery (it reads an agent's traces for its dreams); never an agent"
-# The Rookery and wuji build from the public repositories, and wuji uses the
-# bundled MLflow, with no settings at all.
-builds = {n: s["build"]["context"] for n, s in svc.items() if str(s.get("build", {}).get("context", "")).startswith("http")}
-assert builds == {"rookery": "https://github.com/northworld-ai/rookery.git#main",
-                  "wuji": "https://github.com/northworld-ai/wuji.git#main"}, builds
+# wuji's token admin API (the Rookery's) listens on wuji's address on the control network
+# alone: WUJI_ADMIN_HOST is a name that only wuji has, and only on that network, which only
+# the Rookery shares. Not a service or container name, which every network of it would
+# answer. The Rookery calls it there, for its tokens; agents keep the gateway's address.
+assert sorted(n for n, ns in nets.items() if "control" in ns) == ["rookery", "wuji"], nets
+wenv, renv = svc["wuji"]["environment"], svc["rookery"]["environment"]
+admin_host, admin_port = wenv["WUJI_ADMIN_HOST"], wenv["WUJI_ADMIN_PORT"]
+named = [(n, net) for n, s in svc.items() for net, cfg in (s.get("networks") or {}).items()
+         if admin_host in ((cfg or {}).get("aliases") or [])]
+assert named == [("wuji", "control")], named
+assert admin_host not in svc and admin_host not in [n for s in svc.values() for n in (s.get("container_name"), s.get("hostname"))]
+assert admin_port != "8080", "the admin API has a port of its own, not the gateway's"
+assert renv["WUJI_ADMIN_URL"] == f"http://{admin_host}:{admin_port}", renv
+assert renv["WUJI_URL"] == "http://wuji:8080" and "WUJI_AGENT_URL" not in renv, renv
+print(f"ok: wuji's token admin API listens on its control network address alone ({admin_host}:{admin_port}), where the Rookery calls it")
+# The Rookery, wuji and the Dreamers' image build from their folders here (from the
+# repository's root, which each one's Dockerfile.dockerignore narrows), nothing builds
+# from elsewhere, and wuji
+# uses the bundled MLflow, with no settings at all.
+builds = {n: (os.path.relpath(b["context"]), b.get("dockerfile"))
+          for n, s in svc.items() if "build" in s and "dockerfile_inline" not in (b := s["build"])}
+assert builds == {"rookery": (".", "rookery/Dockerfile"), "wuji": (".", "wuji/Dockerfile"),
+                  "dreamers": (".", "dreamers/Dockerfile")}, builds
+assert not [n for n, s in svc.items() if "://" in str(s.get("build", {}).get("context", ""))], "a build from elsewhere"
 assert svc["wuji"]["environment"]["WUJI_MLFLOW_URL"] == "http://mlflow:5000", svc["wuji"]["environment"]
+# wuji's configuration is the repository's, mounted beside the provider table at the path
+# wuji reads by default; its image carries none of its own.
+assert [(c["source"], c["target"]) for c in svc["wuji"]["configs"]] == [("wuji.toml", "/app/wuji.toml")], svc["wuji"]["configs"]
+assert "WUJI_CONFIG" not in svc["wuji"]["environment"], svc["wuji"]["environment"]
+assert not [l for l in open("wuji/Dockerfile") if l.split()[:1] == ["COPY"] and "wuji.toml" in l], "wuji's image copies a wuji.toml"
 sock = [n for n, s in svc.items() for v in s.get("volumes", []) if v.get("target") == "/var/run/docker.sock"]
 assert sock == ["rookery"], "only the Rookery gets the Docker socket"
 env = svc["rookery"]["environment"]
@@ -79,7 +105,9 @@ assert env["MULTICA_API_URL"] == "http://multica-api:8080" and env["MULTICA_WORK
 assert "multica" in nets["rookery"], "the Rookery reaches Multica's API directly, for the runtime accounts"
 assert env["FORGEJO_URL"] == "http://git.northworld.internal", env
 assert env["AGENTHOST_HEARTBEAT_STACK"] == "northworld", env
-assert any("/heartbeat" in t for t in svc["rookery"]["healthcheck"]["test"]), \
+assert "healthcheck" not in svc["rookery"], "the Rookery's healthcheck is its image's (rookery/Dockerfile)"
+hc = [l for l in open("rookery/Dockerfile").read().replace("\\\n", " ").splitlines() if l.startswith("HEALTHCHECK")]
+assert len(hc) == 1 and "http://127.0.0.1:8000/heartbeat" in hc[0], \
     "the rookery gets a healthcheck, on its tokenless /heartbeat"
 assert env["MLFLOW_URL"] == "http://mlflow:5000", env  # dreams: the snapshot of an agent's model calls
 # Dreamers: the folder is mounted read-only into the Rookery alone, from NORTHWORLD_DREAMERS_DIR
@@ -120,7 +148,7 @@ assert "FORGEJO_DREAMS_TOKEN" not in env, "the token comes from the secrets volu
 # its holder's share (checked below, by running setup.sh), and each of those shares is
 # mounted by its own service alone.
 import importlib.util
-spec = importlib.util.spec_from_file_location("providers", "providers/providers.py")
+spec = importlib.util.spec_from_file_location("table", "providers/table.py")
 pv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pv)
 table = pv.load("providers/providers.toml")
@@ -317,12 +345,124 @@ assert cc["rookery"]["environment"]["FORGEJO_SSH_PORT"] == "2222", "agents' http
 print("ok: the web port and the SSH port on 127.0.0.1; agents see only their door and wuji; the socket, names and MLflow are where the design says")
 EOF
 
+# Every file the Rookery's, wuji's and the Dreamers' Dockerfiles copy gets through their
+# Dockerfile.dockerignore, so a missing font or source file fails here, not in a
+# live build. The rules are BuildKit's: the last pattern matching a path, or a
+# folder it is in, decides, and `!` lets it back in.
+python3 -I - "$tmp" <<'EOF'
+import os, re, shlex, sys
+
+def rules(path):
+    out = []
+    for line in open(path).read().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        pat, rx, i = os.path.normpath(line.lstrip("!").strip().lstrip("/")), "", 0
+        while i < len(pat):
+            if pat.startswith("**/", i):
+                rx, i = rx + "(?:.*/)?", i + 3
+            elif pat.startswith("**", i):
+                rx, i = rx + ".*", i + 2
+            else:
+                rx, i = rx + {"*": "[^/]*", "?": "[^/]"}.get(pat[i], re.escape(pat[i])), i + 1
+        out.append((line.startswith("!"), re.compile(rx + r"\Z")))
+    return out
+
+def let_in(path, rs):
+    parts = path.split("/")
+    ok = True
+    for back_in, rx in rs:
+        if any(rx.match("/".join(parts[:i])) for i in range(1, len(parts) + 1)):
+            ok = back_in
+    return ok
+
+def copied(dockerfile):
+    """What each COPY from the build context copies: (source, its files)."""
+    for line in open(dockerfile).read().replace("\\\n", " ").splitlines():
+        if line.split()[:1] != ["COPY"]:
+            continue
+        words = shlex.split(line)
+        if any(w.startswith("--from") for w in words):
+            continue
+        for src in [w for w in words[1:] if not w.startswith("--")][:-1]:
+            if os.path.isfile(src):
+                yield src, [src]
+                continue
+            found = []
+            for root, dirs, names in os.walk(src):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                found += [os.path.join(root, n) for n in names if not n.endswith(".pyc")]
+            yield src, found
+
+def left_out(dockerfile, ignore):
+    rs, out = rules(ignore), []
+    for src, found in copied(dockerfile):
+        out += [f for f in found if not let_in(os.path.normpath(f), rs)] or ([] if found else [f"{src} (not here)"])
+    return out
+
+for image in ("rookery", "wuji", "dreamers"):
+    gone = left_out(f"{image}/Dockerfile", f"{image}/Dockerfile.dockerignore")
+    assert not gone, f"{image}/Dockerfile copies what {image}/Dockerfile.dockerignore leaves out: {gone}"
+# The check itself: without its line in the ignore file, a font is left out.
+fewer = os.path.join(sys.argv[1], "rookery.dockerignore")
+with open(fewer, "w") as f:
+    f.write("".join(l for l in open("rookery/Dockerfile.dockerignore").readlines() if "ibm-plex-sans" not in l))
+assert left_out("rookery/Dockerfile", fewer) == ["theme/fonts/ibm-plex-sans.woff2"], left_out("rookery/Dockerfile", fewer)
+print("ok: every file the Rookery's, wuji's and the Dreamers' Dockerfiles copy gets through their Dockerfile.dockerignore")
+EOF
+
 # The provider table (providers/providers.toml) is valid, and its validator holds.
 python3 -I providers/providers.py check
 python3 -I providers/test_providers.py
 python3 -I providers/test_render.py
 python3 -I providers/render.py check
 echo "ok: the provider table validates, and so does its validator"
+
+# Northworld's name rules are providers/rules.py. install.sh and agents-init.py can't import
+# it, so they keep copies (web.py's form pattern is checked by the Rookery's tests), and the
+# names an agent may not take are compose.yaml's: every service name, alias, container name
+# and hostname that an agent could be called (the domain's aliases have dots).
+python3 -I - "$tmp" <<'EOF'
+import ast, importlib.util, json, os, re, sys
+spec = importlib.util.spec_from_file_location("rules", "providers/rules.py")
+rules = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rules)
+
+def shell(var):
+    found = re.findall(rf"(?m)^{var}='([^']*)'$", open("install.sh").read())
+    assert len(found) == 1, (var, found)
+    return found[0]
+
+assert shell("AGENT_NAME_RE") == rules.AGENT_NAME.pattern, "install.sh's agent name rule"
+assert shell("MODEL_NAME_RE") == rules.MODEL_NAME.pattern, "install.sh's model name rule"
+assert set(shell("RESERVED_AGENT_NAMES").split()) == rules.RESERVED_AGENT_NAMES, "install.sh's reserved agent names"
+assert shell("CONTAINER_PREFIX") == rules.CONTAINER_PREFIX, "install.sh's container prefix"
+
+init = {t.id: n.value for n in ast.parse(open("bootstrap/agents-init.py").read()).body
+        if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+assert ast.literal_eval(init["AGENT_NAME"].args[0]) == rules.AGENT_NAME.pattern, "agents-init.py's agent name rule"
+assert set(ast.literal_eval(init["RESERVED_AGENT_NAMES"].args[0])) == rules.RESERVED_AGENT_NAMES, \
+    "agents-init.py's reserved agent names"
+assert ast.literal_eval(init["CONTAINER_PREFIX"]) == rules.CONTAINER_PREFIX, "agents-init.py's container prefix"
+
+svc = json.load(open(os.path.join(sys.argv[1], "config.json")))["services"]
+# Docker answers a container's name on its networks too, and compose's default one
+# (northworld-<service>-1) isn't in the config, so a service on the agents' network names its own.
+unnamed = sorted(n for n, s in svc.items() if "agents" in (s.get("networks") or {}) and not s.get("container_name"))
+assert not unnamed, ("services on the agents' network without a container_name:", unnamed)
+# The copies hold the Rookery's default container prefix, so compose.yaml must leave it at that.
+assert "AGENTHOST_PREFIX" not in (svc["rookery"].get("environment") or {}), "compose.yaml sets the Rookery's prefix"
+names = set(svc)
+for s in svc.values():
+    names |= {s.get("container_name"), s.get("hostname")}
+    names |= {a for net in (s.get("networks") or {}).values() for a in ((net or {}).get("aliases") or [])}
+names = {n for n in names if n and rules.AGENT_NAME.match(n)}
+assert names == rules.RESERVED_AGENT_NAMES, ("compose.yaml's names an agent could take, against rules.py:",
+                                             sorted(names - rules.RESERVED_AGENT_NAMES),
+                                             sorted(rules.RESERVED_AGENT_NAMES - names))
+EOF
+echo "ok: install.sh's and agents-init.py's name rules are rules.py's, and the names an agent may not take are compose.yaml's"
 
 PYTHONPYCACHEPREFIX=$tmp/pycache python3 -m py_compile bootstrap/multica-init.py bootstrap/agents-init.py
 if command -v shellcheck >/dev/null; then
@@ -333,6 +473,22 @@ else
 fi
 command -v just >/dev/null && just --list >/dev/null
 echo "ok: the bootstrap scripts, install.sh, backup.sh (and the Justfile) lint"
+
+# `just loc`: every tracked file is counted once, in one of the four areas.
+python3 -I - <<'EOF'
+import subprocess, sys
+table = subprocess.run([sys.executable, "-I", "loc.py"], capture_output=True, text=True, check=True).stdout
+rows = [l.split()[0] for l in table.splitlines()[1:] if not l.startswith("-")]
+assert rows[0] == "northworld" and rows[-1] == "total", table
+files = [l.split("\t") for l in subprocess.run([sys.executable, "-I", "loc.py", "--files"], capture_output=True,
+                                               text=True, check=True).stdout.splitlines()]
+assert {f[1] for f in files} <= {"code and config", "tests", "docs", "boilerplate"}, files
+mine = [f[4] for f in files if f[0] == "northworld"]
+tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.split()
+assert len(mine) == len(set(mine)) and {"loc.py", "test.sh", "LICENSE"} <= set(mine) and ".env" not in mine, mine
+assert set(mine) <= set(tracked), set(mine) - set(tracked)
+EOF
+echo "ok: just loc counts every tracked file once, in one of its four areas"
 
 # agents-init runs outside Compose too: it checks its list before it needs any service.
 out=$(NW_ORG=northworld NW_AGENTS='' python3 -I bootstrap/agents-init.py)
@@ -539,6 +695,26 @@ echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privatel
   [ "$why" = "'a': Codex needs the OpenAI API key above (or use a=claude)" ] || { echo "$why"; exit 1; }
   why=$(valid_agents "a=vim:m" || true)
   [ "$why" = "'a': the harness is claude, opencode or codex, not 'vim'" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "wuji-admin=claude:claude-sonnet-5-5" || true)
+  [ "$why" = "'wuji-admin' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "rookery=claude:claude-sonnet-5-5" || true)
+  [ "$why" = "'rookery' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "northworld-wuji-1=claude:claude-sonnet-5-5" || true)
+  [ "$why" = "'northworld-wuji-1' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
+  # An agent .env already lists (added before the rule) keeps its name; a new one still may not take one.
+  valid_agents "richard=claude:claude-sonnet-5-5,setup=claude:claude-sonnet-5-5" "richard=claude:x,Setup=claude:x" > /dev/null
+  valid_agents "setup=claude:claude-sonnet-5-5" "setup" > /dev/null
+  valid_agents "northworld-wuji-1=claude:claude-sonnet-5-5" "northworld-wuji-1=claude:x" > /dev/null
+  # Nor another agent's container's name (agenthost-<name>).
+  why=$(valid_agents "agenthost-richard=claude:claude-sonnet-5-5" || true)
+  [ "$why" = "'agenthost-richard' starts with agenthost-, as agents' containers are named; an agent can't take it" ] || { echo "$why"; exit 1; }
+  valid_agents "agenthost-richard=claude:claude-sonnet-5-5" "richard,agenthost-richard" > /dev/null
+  valid_agents "agenthost2=claude:claude-sonnet-5-5,my-agenthost-x=claude:claude-sonnet-5-5" > /dev/null
+  why=$(valid_agents "setup=claude:claude-sonnet-5-5,wuji=claude:claude-sonnet-5-5" "setup=claude:x,wuji-2=claude:x" || true)
+  [ "$why" = "'wuji' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
+  why=$(valid_agents "wuji=claude:claude-sonnet-5-5" "my-wuji=claude:x,wuji-admin" || true)
+  [ "$why" = "'wuji' is one of Northworld's services; an agent can't take its name" ] || { echo "$why"; exit 1; }
+  valid_agents "wuji-2=claude:claude-sonnet-5-5" > /dev/null
   K_OPENAI_API_KEY=x
   valid_agents "a=codex:gpt-5.5" > /dev/null
   [ "$(default_harness)" = claude ]
@@ -564,7 +740,11 @@ leak = "Someone could use the demo account."
 revoke = "Delete it on the demo site."
 wuji_connection = "demo-connection"
 T
-  python3 -I providers/providers.py check "$tmp/table.toml" > /dev/null
+  # ...served by a connection of its own in wuji's configuration (providers.py check holds them together).
+  cp wuji/wuji.toml "$tmp/wuji.toml"
+  printf '\n[connections.demo-connection]\nprovider = "openai"\napi_base = "https://demo.example/v1"\napi_key_env = "DEMO_API_KEY"\n' >> "$tmp/wuji.toml"
+  if python3 -I providers/providers.py check "$tmp/table.toml" 2> /dev/null; then echo "FAIL: a provider wuji has no connection for"; exit 1; fi
+  python3 -I providers/providers.py check "$tmp/table.toml" "$tmp/wuji.toml" > /dev/null
   PROVIDERS_FILE=$tmp/table.toml
   [ "$(table_names provider | paste -sd' ' -)" = "claude-login ollama-key codex-key demo-key" ]
   K_CLAUDE_CODE_OAUTH_TOKEN=''
@@ -581,6 +761,7 @@ echo "ok: the wizard reads the provider table, and a third provider needs no cha
 # names go to a scratch hosts file, and port 80 is taken by "another program".
 mkdir -p "$tmp/wizard" "$tmp/bin"
 cp -R install.sh compose.yaml .env.example bootstrap doors home providers theme "$tmp/wizard/"
+mkdir "$tmp/wizard/wuji" && cp wuji/wuji.toml "$tmp/wizard/wuji/"
 real_docker=$(command -v docker)
 cat > "$tmp/bin/docker" <<EOF
 #!/bin/sh
@@ -601,7 +782,7 @@ case "\$*" in
   # A first start: \`up\` waits until multica-init has its sign-in code.
   "compose up -d") [ -f started ] || { i=0; until [ -f code ] || [ \$i -ge 50 ]; do sleep 0.1; i=\$((i + 1)); done; [ -f code ]; } && touch started ;;
   "compose logs --no-log-prefix --tail 1 multica-init") [ -f code ] || echo "multica-init: sign-in code for kaleb@example.com requested; it's in the backend's logs" ;;
-  "compose logs --no-log-prefix multica-api") echo "Verification code for kaleb@example.com: 123456" ;;
+  "compose logs -t multica-api") echo "multica-api-1  | 2026-12-31T10:00:00.000000000Z Verification code for kaleb@example.com: 123456" ;;
   "compose run --rm --no-deps setup signin-code 123456") echo 123456 > code ;;
   "compose ps -a --format {{.State}} {{.ExitCode}} agents-init") echo "exited 0" ;;
   "compose logs --no-log-prefix --since "*" agents-init") echo "agents-init: richard: creating its container (Rookery)" ;;
@@ -647,8 +828,8 @@ printf '%s\n' admin kaleb kaleb@example.com 'correct horse $b#1' 'correct horse 
   '' '' 8080 "$ssh_port" '' '' | wizard > "$tmp/wizard.out" ||
   { cat "$tmp/wizard.out"; echo "FAIL: the wizard"; exit 1; }
 grep -q "Forgejo reserves 'admin'" "$tmp/wizard.out"
-# A credential every agent holds is warned about, in the table's words; a gateway-held one is not.
-grep -q "so every agent container holds this one" "$tmp/wizard.out"
+# A credential agents hold is warned about, in the table's words; a gateway-held one is not.
+grep -q "so every Claude Code agent's container holds this one" "$tmp/wizard.out"
 grep -q "never enters an agent" "$tmp/wizard.out" && { echo "FAIL: the wizard warned about a gateway-held key"; exit 1; }
 grep -q "/credentials.html on the home page" "$tmp/wizard.out"
 grep -q "1 to 10 letters or digits" "$tmp/wizard.out"
@@ -700,6 +881,9 @@ assert s["forgejo"]["ports"][0]["published"] == "18522"
 assert s["forgejo"]["environment"]["FORGEJO__server__SSH_PORT"] == "18522"
 assert s["multica-api"]["environment"]["FRONTEND_ORIGIN"] == "http://multica.northworld.internal:8080"
 EOF
+# An agent .env already lists keeps a service's name on a re-run (it was added before names were refused).
+sed -i.bak 's/^NORTHWORLD_AGENTS=.*/&,setup=claude:claude-sonnet-5-5/' "$tmp/wizard/.env"
+grep -q '^NORTHWORLD_AGENTS=.*,setup=claude:claude-sonnet-5-5$' "$tmp/wizard/.env"
 cp "$tmp/wizard/.env" "$tmp/env.before"
 wizard --yes > "$tmp/wizard.out" || { cat "$tmp/wizard.out"; echo "FAIL: the wizard, again with --yes"; exit 1; }
 cmp -s "$tmp/env.before" "$tmp/wizard/.env" || { diff "$tmp/env.before" "$tmp/wizard/.env"; echo "FAIL: --yes changed .env"; exit 1; }
@@ -777,14 +961,22 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 done = {"complete": True, "failed": False, "steps": [{"step": "rookery", "state": "done", "detail": "container"}]}
 waits = {"complete": False, "failed": False, "steps": [
     {"step": "multica_agent", "state": "waiting", "detail": "waits for the agent to start: it is stopped (Start it)"}]}
+# setup is an agent added before services' names were refused, agenthost-gil before agents' container
+# names were: each is repaired as any other.
 agents = {"richard": {"name": "richard", "stopped": False, "setup": done, "multica_agent": "Richard"},
-          "gilfoyle": {"name": "gilfoyle", "stopped": True, "setup": waits}}
+          "gilfoyle": {"name": "gilfoyle", "stopped": True, "setup": waits},
+          "setup": {"name": "setup", "stopped": False, "setup": done, "multica_agent": "Setup"},
+          "northworld-wuji-1": {"name": "northworld-wuji-1", "stopped": False, "setup": done, "multica_agent": "W"},
+          "agenthost-gil": {"name": "agenthost-gil", "stopped": False, "setup": done, "multica_agent": "G"}}
 class Rookery(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers["Authorization"] == "Bearer t0ken"
+        if self.path != "/agents" and self.path.rsplit("/", 1)[1] not in agents:
+            self.send_response(404); self.end_headers(); self.wfile.write(b'{"detail":"no such agent"}'); return
         body = list(agents.values()) if self.path == "/agents" else agents[self.path.rsplit("/", 1)[1]]
         self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(body).encode())
     def do_POST(self):
+        open(sys.argv[1] + "/posts", "a").write(self.path + "\n")
         assert self.path.endswith("/repair"), self.path
         self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
     def log_message(self, *a): pass
@@ -796,13 +988,26 @@ rookery_pid=$!
 # shellcheck disable=SC2064
 trap "kill $rookery_pid 2>/dev/null || true; rm -rf '$tmp'" EXIT
 i=0; until [ -s "$tmp/ai/port" ] || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
-out=$(NW_ORG=northworld NW_AGENTS='richard,gilfoyle' NW_RUN_DIR="$tmp/ai" NW_AGENTS_WAIT=5 \
+out=$(NW_ORG=northworld NW_AGENTS='richard,gilfoyle,setup,northworld-wuji-1,agenthost-gil' NW_RUN_DIR="$tmp/ai" NW_AGENTS_WAIT=5 \
   NW_ROOKERY_URL="http://127.0.0.1:$(cat "$tmp/ai/port")" timeout 20 python3 -I bootstrap/agents-init.py) ||
   { echo "$out"; echo "FAIL: agents-init with an agent stopped in the Rookery"; exit 1; }
-kill "$rookery_pid" 2>/dev/null || true
 case $out in *"gilfoyle: stopped in the Rookery, so left stopped"*) ;; *) echo "$out"; echo "FAIL: agents-init, stopped agent"; exit 1 ;; esac
 case $out in *"richard: ready"*) ;; *) echo "$out"; echo "FAIL: agents-init, running agent"; exit 1 ;; esac
-echo "ok: agents-init brings back the agents and leaves one stopped in the Rookery stopped, without waiting on it"
+case $out in *"setup: ready"*) ;; *) echo "$out"; echo "FAIL: agents-init, an existing agent with a service's name"; exit 1 ;; esac
+grep -qx /agents/setup/repair "$tmp/ai/posts" || { echo "FAIL: agents-init didn't repair setup"; exit 1; }
+grep -qx /agents/northworld-wuji-1/repair "$tmp/ai/posts" || { echo "FAIL: agents-init didn't repair northworld-wuji-1"; exit 1; }
+grep -qx /agents/agenthost-gil/repair "$tmp/ai/posts" || { echo "FAIL: agents-init didn't repair agenthost-gil"; exit 1; }
+# A new agent may not take a service's name: agents-init stops before it adds or repairs any.
+rm "$tmp/ai/posts"
+if out=$(NW_ORG=northworld NW_AGENTS='richard,setup,agenthost-gil,wuji-admin=claude,northworld-agent-door-1=claude,agenthost-richard' NW_RUN_DIR="$tmp/ai" NW_AGENTS_WAIT=5 \
+  NW_ROOKERY_URL="http://127.0.0.1:$(cat "$tmp/ai/port")" timeout 20 python3 -I bootstrap/agents-init.py); then
+  echo "$out"; echo "FAIL: agents-init accepted a service's name for a new agent"; exit 1
+fi
+kill "$rookery_pid" 2>/dev/null || true
+case $out in *"Northworld's services' names"*"['wuji-admin', 'northworld-agent-door-1']"*) ;; *) echo "$out"; echo "FAIL: agents-init, a service's name: $out"; exit 1 ;; esac
+case $out in *"start with agenthost-"*"['agenthost-richard']"*) ;; *) echo "$out"; echo "FAIL: agents-init, an agent's container name: $out"; exit 1 ;; esac
+[ ! -e "$tmp/ai/posts" ] || { cat "$tmp/ai/posts"; echo "FAIL: agents-init called the Rookery for a refused list"; exit 1; }
+echo "ok: agents-init brings back the agents (one with a service's name, one with an agent's container name too) and leaves one stopped in the Rookery stopped, without waiting on it; a new agent may not take a service's name or an agent's container name"
 
 # Backing up and recovering (backup.sh), against a stand-in for Docker whose
 # volumes are folders and whose containers run on this machine's tar. A backup
@@ -963,32 +1168,18 @@ fi
 echo "ok: backup.sh backs up .env and Northworld's volumes at rest, and recovers them (asking first), replacing what is there"
 # --- The Dreamers shipped in dreamers/ ------------------------------------------
 # Each is a folder with a compose.yaml in the subset the Rookery accepts (it refuses
-# anything else, and reads the file itself). With NW_ROOKERY pointing at a Rookery
-# checkout (and its .venv), its own parser checks them too.
-python3 - <<'EOF'
-import os, pathlib, sys
-try:
-    import yaml
-except ImportError:
-    print("skip: PyYAML not installed (the shipped Dreamers' compose files are checked by NW_ROOKERY only)")
-    sys.exit(0)
-allowed = {"image", "build", "command", "entrypoint", "working_dir", "environment"}
-for f in sorted(pathlib.Path("dreamers").glob("*/compose.yaml")):
-    doc = yaml.safe_load(f.read_text())
-    assert set(doc) <= {"x-dreamer", "services"} and "dreamer" in doc["services"], f
-    assert set(doc["x-dreamer"]) <= {"title", "about", "timeout", "model"} and doc["x-dreamer"].get("model") in (True, False), f
-    for name, svc in doc["services"].items():
-        assert set(svc) <= allowed, (f, name, set(svc) - allowed)
-        assert "$" not in f.read_text().replace("$$", ""), f
-        assert isinstance(svc.get("environment", {}), dict), f
-    if doc["x-dreamer"]["model"]:  # its model is the operator's to choose, in its compose file
-        assert not any(k.startswith("WUJI_") for k in svc.get("environment", {})), f
-print("ok: every Dreamer in dreamers/ keeps to the compose subset the Rookery accepts")
-EOF
-if [ -n "${NW_ROOKERY:-}" ]; then
-  AGENTHOST_TOKEN=$(printf 't%.0s' $(seq 32)) AGENTHOST_DREAMERS_DIR="$PWD/dreamers" PYTHONPATH="$NW_ROOKERY" \
-    WUJI_URL=http://wuji.invalid WUJI_ADMIN_TOKEN=unused AGENTHOST_STATE="$tmp/rookery/agents.json" \
-    "$NW_ROOKERY/.venv/bin/python" -c '
+# anything else, and reads the file itself): the Rookery's own parser, in rookery/,
+# reads them, in the development environment (.venv, which `just test` makes). The Rookery
+# starts only with every service's settings, so each gets a stand-in nothing answers at,
+# and only with the provider table, which is the real one.
+if [ ! -x .venv/bin/python ]; then
+  echo "FAIL: no .venv here: run uv sync (just test does) for the Rookery's Dreamer parser"; exit 1
+fi
+AGENTHOST_TOKEN=$(printf 't%.0s' $(seq 32)) AGENTHOST_DREAMERS_DIR="$PWD/dreamers" PYTHONPATH="$PWD/rookery" \
+  WUJI_URL=http://wuji.invalid WUJI_ADMIN_TOKEN=unused AGENTHOST_STATE="$tmp/rookery/agents.json" \
+  FORGEJO_URL=http://forgejo.invalid FORGEJO_ADMIN_TOKEN=unused FORGEJO_TEAM=northworld/agents \
+  FORGEJO_DREAMS_TOKEN=unused MULTICA_SERVER_URL=http://multica.invalid MULTICA_TOKEN=unused \
+  MULTICA_WORKSPACE=northworld AGENTHOST_PROVIDERS_FILE="$PWD/providers/providers.toml" .venv/bin/python -c '
 from unittest import mock
 import docker
 with mock.patch.object(docker, "from_env", lambda: mock.MagicMock()):
@@ -998,9 +1189,6 @@ assert found and all(v["error"] is None for v in found.values()), {k: v["error"]
 assert "activity" in found and found["activity"]["timeout"] == 600, found
 assert found["summary"]["model"] is True and found["activity"]["model"] is False, found
 print("ok: the Rookery reads every Dreamer in dreamers/ (" + ", ".join(found) + ")")'
-else
-  echo "skip: NW_ROOKERY not set (the Rookery's own parser does not read dreamers/)"
-fi
 
 # The Dreamers that write items: each one's tests, on the one fixture in dreamers/testkit.py, run each
 # as the Rookery would (a model Dreamer against a stand-in for wuji). Standard library only.
@@ -1366,10 +1554,10 @@ EOF
 # scratch directory with a distinct value for every secret in the table (no caddy
 # needed: only the providers step runs). Nothing here names a provider.
 python3 -I - "$tmp" <<'EOF'
-import importlib.util, os, subprocess, sys
+import importlib.util, json, os, subprocess, sys
 tmp = os.path.join(sys.argv[1], "provider-shares")
 os.mkdir(tmp)
-spec = importlib.util.spec_from_file_location("providers", "providers/providers.py")
+spec = importlib.util.spec_from_file_location("table", "providers/table.py")
 pv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pv)
 table = pv.load("providers/providers.toml")
@@ -1411,6 +1599,22 @@ for p in provs.values():
     assert want in files[f"{holder[p['held_by']]}/providers.env"].split("\n"), (want, files)
 assert "AGENTHOST_HARNESSES=''" in files["rookery/providers.env"].split("\n")
 assert "AGENTHOST_PROVIDERS_ON=''" in files["rookery/providers.env"].split("\n")
+# ...and not-set means the same to wuji: its configuration (wuji/wuji.toml, with wuji's own
+# reader) given that share has no key for any gateway provider's connection, so each is off.
+share = dict(l.split("=", 1) for l in files["wuji/providers.env"].splitlines() if l)
+share = {k: v.strip("'") for k, v in share.items()}
+gateways = {p["wuji_connection"]: p["secret"] for p in provs.values() if p["held_by"] == "gateway"}
+r = subprocess.run([".venv/bin/python", "-I", "-c", """
+import json, sys
+from wuji import config
+env, gateways = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+assert set(env.values()) == {config.KEY_PLACEHOLDER}, (env, config.KEY_PLACEHOLDER)
+cfg = config.load("wuji/wuji.toml", env={**env, "WUJI_MLFLOW_URL": "http://mlflow:5000"})
+for name, secret in gateways.items():
+    c = cfg.connections[name]
+    assert c.api_key is None and c.catalog_key is None, (name, secret, c)
+""", json.dumps(share), json.dumps(gateways)], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr
 
 # One set: only its harness is enabled.
 for n, p in provs.items():
@@ -1423,7 +1627,7 @@ for n, p in provs.items():
 for bad in ("a'b", "a\nb"):
     r, _ = run({next(iter(provs.values()))["secret"]: bad})
     assert r.returncode != 0 and "must not contain" in r.stderr and bad not in r.stderr, r.stderr
-print("ok: setup.sh gives each provider secret to its holder's share only, not-set for an unset gateway secret, and lists the enabled harnesses")
+print("ok: setup.sh gives each provider secret to its holder's share only, not-set for an unset gateway secret (which wuji reads as no key), and lists the enabled harnesses")
 EOF
 
 if command -v caddy >/dev/null; then

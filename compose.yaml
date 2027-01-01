@@ -42,7 +42,7 @@
 #   home/        index.html, the home page the front door serves, and credentials.html
 #                (generated from providers/providers.toml: where model credentials live)
 #   theme/       the Northworld look ("Cradle"): northworld-tokens.css (the design
-#                tokens, shared by the home page and Forgejo's theme), its fonts
+#                tokens, shared by the home page, Forgejo's theme and the Rookery), its fonts
 #                (fonts/, served next to it), the Forgejo theme and logo, the
 #                link from Forgejo's top bar back to the home page, the MLflow
 #                theme, and the Multica theme (multica/, imported in Multica)
@@ -64,7 +64,9 @@
 #     Multica token never enters an agent container, so nothing an agent can
 #     read can act as you or reach another workspace.
 #   * The Rookery holds the Docker socket and the admin tokens, and is never on
-#     the agents' network. MLflow holds the provider keys; only wuji calls it.
+#     the agents' network. It issues the agents' wuji tokens on the control network,
+#     where wuji's token admin API alone listens. MLflow holds the provider keys; only
+#     wuji calls it.
 #   * Each service mounts only its own share of the generated secrets.
 #   * Your front door signs you in to everything, but only for a browser that
 #     holds the northworld_you cookie, which it hands out for your password or
@@ -187,6 +189,9 @@ services:
   # --- The agents' door: Multica and Forgejo, nothing else ---------------------
   agent-door:
     build: *caddy-l4-build
+    # Named here, as every service on the agents' network is, so the name Docker answers
+    # there is one providers/rules.py can reserve. It is compose's default name for it.
+    container_name: northworld-agent-door-1
     restart: unless-stopped
     command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
     environment:
@@ -438,7 +443,11 @@ services:
       retries: 20
 
   wuji:
-    build: https://github.com/northworld-ai/wuji.git#main
+    # Built from this repository, so a Northworld commit says what runs. Its context
+    # is the repository's root (for LICENSE); wuji/Dockerfile.dockerignore lets in
+    # only what the Dockerfile copies.
+    build: {context: ., dockerfile: wuji/Dockerfile}
+    container_name: northworld-wuji-1  # on the agents' network, so named (see agent-door)
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
@@ -450,18 +459,34 @@ services:
     # routes answer 401) arrive in its share of the secrets volume.
     environment:
       WUJI_MLFLOW_URL: http://mlflow:5000
+      # Its token admin API (the Rookery's: issue, list and revoke tokens) is a listener
+      # of its own, bound to wuji's address on the control network alone: the name
+      # wuji-admin, which only that network has (below). No agent is on it, so nothing an
+      # agent can reach answers /tokens. The gateway, on 8080, has no /tokens at all.
+      WUJI_ADMIN_HOST: wuji-admin
+      WUJI_ADMIN_PORT: "8081"
+    # Its configuration (the connections it manages in MLflow) is the repository's,
+    # beside the provider table: providers/providers.py check holds them to each other.
+    configs:
+      - source: wuji.toml
+        target: /app/wuji.toml
     volumes:
       - wuji-data:/data
       - {type: volume, source: secrets, target: /run/northworld/wuji, read_only: true, volume: {subpath: wuji}}
-    networks: [agents, control, models]
+    networks:
+      agents: {}
+      control:
+        aliases: [wuji-admin]
+      models: {}
 
   # --- The Dreamers' image ------------------------------------------------------
   # One image for the Dreamers in dreamers/ that write items (blunders, ledger,
   # ...): each one's compose.yaml names it, so the Rookery finds it here and
   # builds nothing. It runs nothing. `up` builds it once; after a change to
-  # dreamers/, `docker compose build dreamers`.
+  # dreamers/, `docker compose build dreamers`. Built from the repository's root,
+  # as the Rookery and wuji are (dreamers/Dockerfile.dockerignore).
   dreamers:
-    build: ./dreamers
+    build: {context: ., dockerfile: dreamers/Dockerfile}
     image: northworld/dreamers:local
     command: ["true"]
     restart: "no"
@@ -469,7 +494,9 @@ services:
 
   # --- The Rookery: creates and supervises the agents -------------------------
   rookery:
-    build: https://github.com/northworld-ai/rookery.git#main
+    # Built from this repository, as wuji is (rookery/Dockerfile.dockerignore).
+    # Its healthcheck, on the tokenless /heartbeat, is in the Dockerfile.
+    build: {context: ., dockerfile: rookery/Dockerfile}
     restart: unless-stopped
     depends_on:
       setup: {condition: service_completed_successfully}
@@ -478,15 +505,6 @@ services:
       wuji: {condition: service_healthy}
     entrypoint: *with-secrets
     command: [uvicorn, agenthost.app:app, --host, 0.0.0.0, --port, "8000"]
-    # Its tokenless /heartbeat (states only) says the service is up; the first
-    # start is slow — it builds the agent image before it serves — hence the
-    # long grace period.
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/heartbeat', timeout=4).status == 200 else 1)"]
-      interval: 15s
-      timeout: 5s
-      start_period: 300s
-      retries: 20
     environment:
       MULTICA_SERVER_URL: *multica-url
       # The Rookery calls the API directly (it invites each agent's runtime
@@ -523,6 +541,8 @@ services:
       AGENTHOST_DREAM_TZ: ${AGENTHOST_DREAM_TZ:-UTC}
       MULTICA_WORKSPACE: northworld
       WUJI_URL: http://wuji:8080
+      # wuji's token admin API, on the control network only (see wuji above).
+      WUJI_ADMIN_URL: http://wuji-admin:8081
       # Whose containers the heartbeat reports on the home page: this compose project.
       AGENTHOST_HEARTBEAT_STACK: northworld
       # Its top bar links back to the home page.
@@ -585,6 +605,7 @@ networks:
   # recreates the agents it starts on the new one, their homes kept.
   agents:
     name: northworld-agents
+  # The Rookery and wuji alone: wuji's token admin API listens here and nowhere else.
   control:
     name: northworld-control
   rookery: {}
@@ -612,6 +633,8 @@ configs:
     file: ./bootstrap/setup.sh
   providers.toml:
     file: ./providers/providers.toml
+  wuji.toml:
+    file: ./wuji/wuji.toml
   forgejo-init.sh:
     file: ./bootstrap/forgejo-init.sh
   multica-init.py:

@@ -1,0 +1,123 @@
+{
+ "_format": 1,
+ "agents": {
+  "golden1": {
+   "spec": {
+    "name": "golden1",
+    "env": {
+     "FOO": "bar"
+    },
+    "cpus": 0.5,
+    "memory_mb": 256,
+    "harness": "claude",
+    "model": "claude-sonnet-5-5"
+   },
+   "secrets": {
+    "MY_SECRET": "sk-golden-secret"
+   },
+   "forgejo": {
+    "user": "ahtest-golden1",
+    "email": "ahtest-golden1@noreply.127.0.0.1",
+    "token": "fj-agent-token-1"
+   },
+   "ssh_key": {
+    "user": "ahtest-golden1",
+    "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDWxy9YVgYxLbLLKo850Ue2aoTHPVZJUf7NlI+Qu+VHK",
+    "id": 1
+   },
+   "wuji": {
+    "id": "w-golden1",
+    "token": "wuji-golden1"
+   },
+   "multica": {
+    "email": "runtime-golden1@noreply.multica.example",
+    "token": "mul_runtime_1",
+    "token_id": "pat-1"
+   },
+   "last_error": null,
+   "setup": {
+    "forgejo_team": {
+     "state": "done",
+     "detail": "ahtest-golden1 is in northworld/agents"
+    },
+    "dreams": {
+     "state": "done",
+     "detail": "dreams/golden1, copied to /dreams (1 file)"
+    },
+    "multica_agent": {
+     "state": "done",
+     "detail": "Golden1 in Multica (created: claude, claude-sonnet-5-5)"
+    }
+   },
+   "dreamers": [
+    "activity",
+    "summary"
+   ],
+   "stopped": true,
+   "dream": {
+    "to": "2026-12-31T04:12:00Z",
+    "last": {
+     "id": "2026-12-31T041200Z",
+     "state": "ok",
+     "step": null,
+     "detail": "recorded 2026-12-31T041200Z/bedtime.md, activity.md, summary.md in dreams/golden1: mlflow: 2 model calls, 1.5 KB; multica: 0 issues it took part in (0 assigned, 0 commented on, the rest named by its calls), 0 comments, 339 bytes; 1 could not be read (see the index); forgejo: 0 PRs, 0 commits, 0 reviews, 137 bytes; home: 5 lines, 378 bytes; dreamers: activity: ok, summary: ok",
+     "started": "2026-12-31T04:12:00Z",
+     "finished": "2026-12-31T04:12:00Z",
+     "from": "2026-12-30T04:12:00Z",
+     "to": "2026-12-31T04:12:00Z",
+     "traces": 2,
+     "dreamers": {
+      "activity": "ok",
+      "summary": "ok"
+     },
+     "by": "dream now"
+    }
+   }
+  },
+  "golden2": {
+   "spec": {
+    "name": "golden2",
+    "env": {},
+    "cpus": 0.5,
+    "memory_mb": 256,
+    "harness": "opencode",
+    "model": "wuji/glm-5.3"
+   },
+   "secrets": {},
+   "forgejo": {
+    "user": "ahtest-golden2",
+    "email": "ahtest-golden2@noreply.127.0.0.1",
+    "token": "fj-agent-token-2"
+   },
+   "ssh_key": {
+    "user": "ahtest-golden2",
+    "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKegFduWyoOCWClfOQxh9udx937SyPCoOUog7EI12tdi",
+    "id": 2
+   },
+   "wuji": {
+    "id": "w-golden2",
+    "token": "wuji-golden2"
+   },
+   "multica": {
+    "email": "runtime-golden2@noreply.multica.example",
+    "token": "mul_runtime_2",
+    "token_id": "pat-2"
+   },
+   "last_error": null,
+   "setup": {
+    "forgejo_team": {
+     "state": "done",
+     "detail": "ahtest-golden2 is in northworld/agents"
+    },
+    "dreams": {
+     "state": "done",
+     "detail": "dreams/golden2, copied to /dreams (1 file)"
+    },
+    "multica_agent": {
+     "state": "done",
+     "detail": "Golden2 in Multica (created: opencode, wuji/glm-5.3)"
+    }
+   }
+  }
+ }
+}

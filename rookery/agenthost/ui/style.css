@@ -1,0 +1,239 @@
+/*
+  SPDX-License-Identifier: AGPL-3.0-only
+
+  The Rookery's look: Northworld's "Cradle" design, the same as Northworld's
+  home page and Forgejo theme. Chrome (the top bar) is black glass with
+  ice-white hairlines; detail (everything in <main>) is graphite plates with
+  teal data ink.
+
+  Everything down to the "Rookery's rules" banner is Northworld's design
+  tokens, theme/northworld-tokens.css, which web.py puts here as it serves
+  this file. The fonts they name are theme/fonts/, served at /ui/fonts/.
+
+  The CSP allows styles and fonts from this origin only, so there are no
+  inline styles anywhere in the pages.
+*/
+
+/* web.py serves theme/northworld-tokens.css in place of this comment, from its first rule on (its header
+   comment stays out): nothing here needs replacing when the tokens change. */
+
+/* ============================================================================
+   The Rookery's rules. Only the variables above; no other colour, font or
+   timing. Chrome: the top bar. Detail: everything in <main>.
+   ========================================================================== */
+
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; color: var(--nw-fg); font: 14px/1.55 var(--nw-font-sans); -webkit-font-smoothing: antialiased;
+       background: var(--nw-sky) no-repeat, var(--nw-grid), var(--nw-bg); }
+a { color: var(--nw-fg); text-decoration-color: var(--nw-line-strong); text-underline-offset: 3px; }
+a:hover { text-decoration-color: currentcolor; }
+::selection { background: var(--nw-accent); color: var(--nw-accent-ink); }
+:focus-visible { outline: 1px solid var(--nw-focus); outline-offset: 2px; }
+
+code { padding: 1px 6px; border: 1px solid var(--nw-line); background: var(--nw-well); color: var(--nw-accent);
+       font: 12px var(--nw-font-mono); overflow-wrap: anywhere; }
+pre { margin: 0; padding: 8px 10px; border: 1px solid var(--nw-line); background: var(--nw-well); color: var(--nw-fg);
+      white-space: pre-wrap; word-break: break-all; font: 12px/1.6 var(--nw-font-mono); }
+td pre { padding: 6px 8px; }
+small { display: block; margin-top: 3px; color: var(--nw-fg-3); font-weight: 400; font-size: 12.5px; }
+.muted { color: var(--nw-fg-2); }
+
+/* --- Chrome: the top bar, with its lit edge and measuring scale ------------ */
+header { position: relative; display: flex; align-items: center; gap: 32px; height: 52px; padding: 0 24px; margin-bottom: 4px;
+         background: var(--nw-chrome-bg); }
+header::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--nw-lit-edge); }
+header::before { content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 4px; background: var(--nw-scale); opacity: .55; }
+.mark { display: flex; align-items: center; gap: 12px; color: var(--nw-chrome-ink); text-decoration: none;
+        font: 300 13px var(--nw-font-sans); letter-spacing: var(--nw-chrome-tracking); text-transform: uppercase; }
+.mark svg { width: 22px; height: 22px; fill: none; stroke: var(--nw-chrome-ink); stroke-width: 1.1; }
+/* With a home page: NORTHWORLD / AGENTHOST, the first part going home. */
+.crumb { margin: 0 -18px; color: var(--nw-chrome-ink-3); font: 300 13px var(--nw-font-sans); }
+.app { color: var(--nw-chrome-ink-2); text-decoration: none; font: 300 13px var(--nw-font-sans); letter-spacing: var(--nw-chrome-tracking);
+       text-transform: uppercase; }
+.mark, .app { transition: color var(--nw-dur-fast) var(--nw-ease); }
+a.mark:hover, .app:hover { color: var(--nw-chrome-ink); }
+a.mark:hover svg { stroke: var(--nw-accent); }
+nav { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
+nav a { color: var(--nw-chrome-ink-2); text-decoration: none; font: var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .14em;
+        text-transform: uppercase; transition: color var(--nw-dur-fast) var(--nw-ease); }
+nav a:hover { color: var(--nw-chrome-ink); }
+nav form { margin: 0 0 0 auto; }
+
+/* --- Detail: the page --------------------------------------------------------- */
+main { max-width: 1200px; margin: 0 auto; padding: 32px 24px 56px; counter-reset: sec; }
+h1 { margin: 0 0 20px; color: var(--nw-fg); font: 600 30px/1.15 var(--nw-font-sans); font-stretch: var(--nw-label-stretch);
+     letter-spacing: .03em; text-transform: uppercase; overflow-wrap: anywhere; }
+h2 { display: flex; align-items: center; gap: 14px; margin: 32px 0 12px; color: var(--nw-fg); font-family: var(--nw-font-sans);
+     font-stretch: var(--nw-label-stretch); font-weight: var(--nw-label-weight); font-size: var(--nw-label-size);
+     letter-spacing: var(--nw-label-tracking); text-transform: uppercase; }
+h2::before { counter-increment: sec; content: counter(sec, decimal-leading-zero) " /"; color: var(--nw-accent); }
+h2::after { content: ""; flex: 1; height: 1px; background: var(--nw-line); }
+p { margin: 0 0 14px; }
+
+/* Plates: graphite panels with square corners and a 1px edge. */
+table, .card { border: 1px solid var(--nw-line); background: var(--nw-surface); }
+.card { position: relative; max-width: 560px; margin-bottom: 18px; padding: 20px 22px; }
+.card > :last-child { margin-bottom: 0; }
+/* Registration ticks on the corners of a card. */
+.card::before, .card::after { content: ""; position: absolute; width: 7px; height: 7px; border: 0 solid var(--nw-tick); pointer-events: none; }
+.card::before { top: -4px; left: -4px; border-width: 1px 0 0 1px; }
+.card::after { right: -4px; bottom: -4px; border-width: 0 1px 1px 0; }
+
+table { width: 100%; margin-bottom: 18px; border-collapse: collapse; }
+th, td { padding: 9px 14px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--nw-line-faint); overflow-wrap: break-word; }
+tr:last-child > th, tr:last-child > td { border-bottom: 0; }
+thead th, tr:first-child > th:only-child { border-bottom-color: var(--nw-line); }
+th { color: var(--nw-fg-3); font-family: var(--nw-font-sans); font-stretch: var(--nw-label-stretch); font-weight: var(--nw-label-weight);
+     font-size: var(--nw-label-size); line-height: 22px; letter-spacing: var(--nw-label-tracking); text-transform: uppercase; }
+td { color: var(--nw-fg-2); font: 12.5px/22px var(--nw-font-mono); }
+tbody tr:nth-child(even) { background: var(--nw-stripe); }
+tbody tr { transition: background var(--nw-dur-fast) var(--nw-ease); }
+tbody tr:hover { background: var(--nw-surface-hover); }
+td:first-child { white-space: nowrap; }
+td a { color: var(--nw-accent); font-weight: 500; text-decoration-color: var(--nw-accent-line); }
+td .btn { height: 24px; margin: 0 2px 2px 0; padding: 0 9px; }
+td:has(> .btn) { width: 1%; white-space: nowrap; }
+
+label { display: block; margin-bottom: 18px; color: var(--nw-fg-2); font-family: var(--nw-font-sans); font-stretch: var(--nw-label-stretch);
+        font-weight: var(--nw-label-weight); font-size: var(--nw-label-size); letter-spacing: var(--nw-label-tracking); text-transform: uppercase; }
+label small { font: 400 12.5px/1.45 var(--nw-font-sans); font-stretch: 100%; letter-spacing: 0; text-transform: none; }
+input, textarea, select { display: block; width: 100%; margin-top: 6px; padding: 6px 10px; border: 1px solid var(--nw-line-strong);
+  border-radius: var(--nw-radius); background: var(--nw-well); color: var(--nw-fg); font: 13px var(--nw-font-mono); font-stretch: 100%;
+  letter-spacing: 0; text-transform: none; transition: border-color var(--nw-dur-fast) var(--nw-ease); }
+textarea { line-height: 1.6; }
+input:hover, textarea:hover, select:hover { border-color: var(--nw-gray-450); }
+input:focus, textarea:focus, select:focus { border-color: var(--nw-focus); outline: 0; box-shadow: var(--nw-focus-ring); }
+option:disabled { color: var(--nw-fg-4); }
+input::placeholder, textarea::placeholder { color: var(--nw-fg-4); }
+
+/* Buttons: teal outline for the thing to press, ghost for the rest. */
+button, .btn { display: inline-flex; align-items: center; height: var(--nw-control-h); padding: 0 14px; border: 1px solid var(--nw-accent);
+  border-radius: var(--nw-radius); cursor: pointer; background: var(--nw-accent-wash); color: var(--nw-accent);
+  font: 500 var(--nw-text-xs) var(--nw-font-mono); letter-spacing: .1em; text-transform: uppercase; text-decoration: none;
+  transition: background var(--nw-dur-fast) var(--nw-ease), color var(--nw-dur-fast) var(--nw-ease), border-color var(--nw-dur-fast) var(--nw-ease); }
+button:hover { background: var(--nw-accent); color: var(--nw-accent-ink); }
+button:active { background: var(--nw-accent-active); border-color: var(--nw-accent-active); }
+.btn { border-color: var(--nw-line-strong); background: transparent; color: var(--nw-fg-2); }
+.btn:hover { border-color: var(--nw-gray-450); background: var(--nw-surface-hover); color: var(--nw-fg); }
+.danger, button.danger { border-color: var(--nw-down-line); background: transparent; color: var(--nw-down); }
+.danger:hover, button.danger:hover { border-color: var(--nw-down); background: var(--nw-down-wash); color: var(--nw-down); }
+button + a, .btn + a:not(.btn) { margin-left: 14px; }  /* Cancel beside the button */
+/* In the chrome, the button is ice. */
+nav button { height: 26px; border-color: var(--nw-chrome-line-lit); background: transparent; color: var(--nw-chrome-ink-2); }
+nav button:hover { border-color: var(--nw-chrome-ink); background: var(--nw-chrome-ink); color: var(--nw-chrome-bg); }
+
+/* Notices: a well with a lit edge in the notice's colour. */
+.ok, .err { margin: 0 0 20px; padding: 10px 14px; border: 1px solid var(--nw-line); border-left: 3px solid var(--nw-ok);
+            background: var(--nw-well); color: var(--nw-fg); font: 13px/1.6 var(--nw-font-mono); }
+.err { border-left-color: var(--nw-down); background: linear-gradient(var(--nw-down-wash), var(--nw-down-wash)), var(--nw-well); }
+.err pre { margin: 6px 0; }
+
+/* Status: [■ RUNNING], the text in the state's colour. The brackets are drawn,
+   so they stay crisp and never get copied with the text. */
+.s { --br: linear-gradient(var(--nw-fg-4), var(--nw-fg-4));
+     display: inline-flex; white-space: nowrap; align-items: center; gap: 7px; padding: 0 9px; color: var(--nw-fg-3);
+     font: 500 11px/22px var(--nw-font-mono); letter-spacing: .06em; text-transform: uppercase;
+     background: var(--br) left 0 top 5px / 1px 12px no-repeat, var(--br) left 0 top 5px / 4px 1px no-repeat,
+                 var(--br) left 0 top 16px / 4px 1px no-repeat, var(--br) right 0 top 5px / 1px 12px no-repeat,
+                 var(--br) right 0 top 5px / 4px 1px no-repeat, var(--br) right 0 top 16px / 4px 1px no-repeat; }
+.s::before { content: ""; width: 6px; height: 6px; background: currentcolor; }
+.s-running, .s-done { color: var(--nw-ok); }
+.s-restarting, .s-working, .s-waiting, .s-paused { color: var(--nw-warn); }
+.s-exited, .s-missing, .s-dead, .s-failed { color: var(--nw-down); }
+.s-restarting::before, .s-working::before { animation: live var(--nw-live) var(--nw-ease) infinite; }
+@keyframes live { 50% { opacity: .25; } }
+
+/* The numbered steps of "Add agent". */
+ol { list-style: none; counter-reset: step; margin: 0 0 18px; padding: 0; }
+li { position: relative; margin: 0 0 12px; padding-left: 44px; counter-increment: step; color: var(--nw-fg-2); font-size: 14px; }
+li::before { content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 1px; width: 30px; border: 1px solid var(--nw-accent-line);
+  color: var(--nw-accent); text-align: center; font: 500 11px/20px var(--nw-font-mono); }
+
+@media (max-width: 700px) {
+  header { gap: 16px; padding: 0 16px; }
+  main { padding: 24px 16px 40px; }
+  h1 { font-size: 24px; }
+  th, td { padding: 8px 10px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* Dreamers: one checkbox per Dreamer on the agent page */
+label.check { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; color: var(--nw-fg); font: 400 14px/1.45 var(--nw-font-sans);
+              font-stretch: 100%; letter-spacing: 0; text-transform: none; }
+label.check input { display: inline-block; width: auto; margin: 0; }
+label.check input[type=number], label.check input[type=time] { width: 7em; padding: 2px 8px; }
+
+/* How dreaming works (/ui/dreaming): the walkthrough, in the deck's look. Diagrams are HTML and inline SVG,
+   styled here (the CSP allows no inline style). */
+.help .lede { max-width: 80ch; color: var(--nw-fg-2); font-size: 15px; }
+.help .big { max-width: 60ch; margin-bottom: 16px; color: var(--nw-fg); font: 300 22px/1.35 var(--nw-font-sans); }
+.help .big em, .help .big code { font-style: normal; color: var(--nw-accent); }
+.help .big code { padding: 0; border: 0; background: none; font-size: 21px; }
+.help p, .help li { max-width: 85ch; }
+.help td { font: 13px/1.55 var(--nw-font-sans); }
+.help td code, .help th code { font-size: 12px; }
+.help li b, .help p b { color: var(--nw-fg); font-weight: 600; }
+.help .muted { color: var(--nw-fg-3); font-size: 13px; }
+.err-text { color: var(--nw-down); }
+.toc { columns: 2 260px; column-gap: 32px; margin-bottom: 8px; }
+.toc li { break-inside: avoid; margin-bottom: 8px; }
+.toc a { color: var(--nw-fg); }
+.scroll { overflow-x: auto; margin-bottom: 18px; }
+.scroll > table { margin-bottom: 0; }
+
+/* Lists of points: a teal dash, as on the deck. */
+ul.dash { list-style: none; margin: 0 0 14px; padding: 0; }
+ul.dash li { padding-left: 20px; margin-bottom: 9px; counter-increment: none; }
+ul.dash li::before { content: ""; top: .72em; width: 9px; height: 0; border: 0; border-top: 1px solid var(--nw-accent); }
+
+/* Cards side by side, wrapping on narrow screens. */
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px 28px; align-items: start; margin-bottom: 18px; }
+.cols.three { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.cols > * { min-width: 0; margin: 0; }
+.cols > p { color: var(--nw-fg-3); }
+.cols > .card, .card.wide { max-width: none; }
+.card .k { color: var(--nw-fg); font: var(--nw-label-weight) var(--nw-label-size) var(--nw-font-sans); font-stretch: var(--nw-label-stretch);
+           letter-spacing: var(--nw-label-tracking); text-transform: uppercase; }
+.card.lit { border-color: var(--nw-accent-line); background: linear-gradient(var(--nw-accent-wash), var(--nw-accent-wash)), var(--nw-surface); }
+.card.lit .k { color: var(--nw-accent); }
+.help pre.code, .help pre.term { margin: 0; padding: 14px 16px; overflow-x: auto; white-space: pre; word-break: normal; line-height: 1.7; }
+.help pre.code { color: var(--nw-fg-2); }
+.term .p { color: var(--nw-fg-4); }
+.term .bad { color: var(--nw-down); }
+
+/* A flow of boxes joined by arrows; a column on a narrow screen. */
+.flow { display: flex; gap: 10px 28px; margin: 6px 0 10px; }
+.flow .box { position: relative; flex: 1 1 0; min-width: 0; padding: 12px 14px; border: 1px solid var(--nw-line-strong); background: var(--nw-surface); }
+.flow .box.lit { border-color: var(--nw-accent-line); }
+.flow .box + .box::before { content: "→"; position: absolute; left: -22px; top: 50%; transform: translateY(-50%); color: var(--nw-accent); font: 14px var(--nw-font-mono); }
+.flow .k { display: block; margin-bottom: 4px; color: var(--nw-fg-3); font: 500 10.5px var(--nw-font-mono); letter-spacing: .16em; text-transform: uppercase; }
+.flow .lit .k { color: var(--nw-accent); }
+.flow b { display: block; color: var(--nw-fg); font-weight: 400; font-size: 15px; overflow-wrap: anywhere; }
+.help .note { color: var(--nw-fg-3); font: 12.5px var(--nw-font-mono); }
+@media (max-width: 900px) {
+  .flow { flex-direction: column; gap: 22px; }
+  .flow .box + .box::before { content: "↓"; left: 16px; top: -21px; transform: none; }
+}
+
+/* One dream as swimlanes. */
+.lanes { min-width: 980px; }
+.lanes th, .lanes td { padding: 8px 6px; vertical-align: middle; }
+.lanes td:first-child { white-space: normal; }
+.lanes .box { padding: 6px 9px; border: 1px solid var(--nw-accent-line); background: var(--nw-surface-raised); }
+.lanes .box b { display: block; color: var(--nw-fg); font-weight: 400; }
+.lanes .box small { margin: 0; font-size: 12px; }
+.lanes .box.asleep { border: 1px dashed var(--nw-line-strong); background: transparent; }
+.lanes .box.asleep b { color: var(--nw-fg-3); }
+
+/* The window, as an inline SVG time line. */
+.dg { display: block; width: 100%; max-width: 560px; height: auto; margin: 4px 0 14px; }
+.dg .axis { stroke: var(--nw-line-strong); }
+.dg .win { fill: var(--nw-accent-wash-strong); stroke: var(--nw-accent-line); }
+.dg .tick { stroke: var(--nw-fg-3); }
+.dg .tick.bad { stroke: var(--nw-down); stroke-dasharray: 3 3; }
+.dg text { fill: var(--nw-fg-2); font: 12px var(--nw-font-sans); }
+.dg .mid { text-anchor: middle; }
+.dg text.lit { fill: var(--nw-accent); }
+.dg text.bad { fill: var(--nw-down); }
+.dg text.faint { fill: var(--nw-fg-3); font-size: 11px; }
+.s-nothing { color: var(--nw-fg-3); }  /* a Dreamer's outcome: it had nothing to say this time */
+.help pre.term { margin-bottom: 12px; }

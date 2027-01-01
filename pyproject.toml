@@ -1,0 +1,28 @@
+# Northworld's development environment: one uv workspace for the Rookery (rookery/),
+# wuji (wuji/) and the provider table's scripts (providers/, standard library only).
+# `just test` sets it up once (uv sync, into .venv) and runs every suite. The images
+# don't use it: each installs its own pinned dependencies, from rookery/requirements.txt
+# and wuji/pyproject.toml.
+[project]
+name = "northworld-dev"
+version = "0"
+requires-python = ">=3.12"
+dependencies = ["rookery", "wuji[dev]"]
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["rookery", "wuji"]
+
+[tool.uv.sources]
+rookery = {workspace = true}
+wuji = {workspace = true}
+
+[tool.pytest.ini_options]
+testpaths = ["rookery/tests", "wuji/tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

@@ -8,10 +8,12 @@
 # anything that already exists. Run it again to change a setting, or to carry
 # on after fixing a problem it reported.
 #
-#   ./install.sh          the guided install (also: just install)
-#   ./install.sh --yes    the same with no questions, using .env as it is
-#   ./install.sh check    only check this machine
-#   ./install.sh hosts    only add Northworld's names to /etc/hosts
+#   ./install.sh              the guided install (also: just install)
+#   ./install.sh --yes        the same with no questions, using .env as it is
+#   ./install.sh check        only check this machine
+#   ./install.sh hosts        only add Northworld's names to /etc/hosts
+#   ./install.sh bootstrap    only hand multica-init the newest sign-in code (just bootstrap)
+#   ./install.sh signin-code  only print that code's line from Multica's logs (just show does)
 #
 # Runs on macOS, Linux and WSL, with bash 3.2 or later. Needs Docker; uses curl
 # for the network checks when it's installed.
@@ -231,15 +233,41 @@ normalize_agents() {
   printf '%s' "$out"
 }
 
-# valid_agents LIST (LIST normalized): each harness must be in the table, and its
-# provider's secret must be set.
+# Northworld's name rules: copies of providers/rules.py's, which test.sh keeps equal.
+# RESERVED_AGENT_NAMES: compose.yaml's service names, aliases and container names, which
+# an agent's hostname (its name) would take over on the agents' network.
+AGENT_NAME_RE='^[a-z0-9][a-z0-9-]{0,30}$'
+MODEL_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'
+RESERVED_AGENT_NAMES='agent-door agents-init dreamers forgejo forgejo-init forgejo-volume front-door mlflow multica-api multica-init multica-web postgres rookery setup wuji wuji-admin northworld-agent-door-1 northworld-wuji-1'
+# CONTAINER_PREFIX: the Rookery's default; each agent's container is <prefix>-<name>, so an
+# agent called <prefix>-richard would take agent richard's container name on that network.
+CONTAINER_PREFIX='agenthost'
+
+# valid_agents LIST [LISTED] (LIST normalized): each harness must be in the table, and its
+# provider's secret must be set. A service's name, or one an agent's container has, is refused
+# only for a new agent: one already in LISTED (.env's NORTHWORLD_AGENTS) was added before, and
+# agents-init repairs it.
 valid_agents() {
-  local item name rest harness model p h other
+  local item name rest harness model p h other listed why
+  listed=,$(printf '%s' "${2:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'),
   for item in $(printf '%s' "$1" | tr ',' ' '); do
     name=${item%%=*} rest=${item#*=}
     harness=${rest%%:*} model=${rest#*:}
-    printf '%s' "$name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,30}$' ||
+    printf '%s' "$name" | grep -Eq "$AGENT_NAME_RE" ||
       { echo "'$name': agent names are lowercase letters, digits and '-' (up to 31)"; return 1; }
+    why=''
+    case " $RESERVED_AGENT_NAMES " in
+      *" $name "*) why="'$name' is one of Northworld's services; an agent can't take its name" ;;
+    esac
+    case $name in
+      "$CONTAINER_PREFIX"-*) why="'$name' starts with $CONTAINER_PREFIX-, as agents' containers are named; an agent can't take it" ;;
+    esac
+    if [ -n "$why" ]; then
+      case $listed in
+        *",$name,"* | *",$name="*) ;;
+        *) echo "$why"; return 1 ;;
+      esac
+    fi
     table_names harness | grep -qx -- "$harness" ||
       { echo "'$name': the harness is $(table_names harness | join_or), not '$harness'"; return 1; }
     p=$(provider_of_harness "$harness")
@@ -254,7 +282,7 @@ valid_agents() {
       echo "'$name': $(table_get "harness.$harness" title) needs the $(table_get "provider.$p" prompt) above${other:+ (or use $name=$other)}"
       return 1
     fi
-    printf '%s' "$model" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$' ||
+    printf '%s' "$model" | grep -Eq "$MODEL_NAME_RE" ||
       { echo "'$name': '$model' isn't a model name (e.g. $(for h in $(table_names harness); do table_get "harness.$h" model; done | paste -sd, - | sed 's/,/, /g'))"; return 1; }
   done
 }
@@ -518,16 +546,45 @@ diagnose() {
 }
 
 # Multica sends no email: it prints each sign-in code to multica-api's logs.
-# When multica-init is waiting for one (its last line says it asked), hand it
-# the newest code from those logs, as `just bootstrap` does. A stale code makes
-# multica-init ask again, and the fresh code is handed over on the next pass.
+# These two are the only place that reads them (`just show` and `just bootstrap`
+# come here too): the newest code's line, with its time (empty when there is none
+# yet), and the code in such a line.
+signin_line() { docker compose logs -t multica-api 2>/dev/null | grep -a "Verification code for" | tail -n 1 || true; }
+code_in() { printf '%s\n' "$1" | sed -nE 's/.*Verification code for [^:]*: ([0-9]{6}).*/\1/p'; }
+
+# `just bootstrap`: wait for a sign-in code, then hand the newest to multica-init.
+bootstrap() {
+  local line='' waited=0 code
+  echo "Waiting for multica-init to ask for a sign-in code (first start: a few minutes)..."
+  while [ -z "$line" ]; do
+    line=$(signin_line)
+    [ -n "$line" ] && break
+    if [ "$waited" -ge 900 ]; then
+      echo "bootstrap: no sign-in code in multica-api's logs after 15 minutes." >&2
+      echo "Check: docker compose logs multica-init multica-api" >&2
+      exit 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  echo "$line"
+  code=$(code_in "$line")
+  [ -n "$code" ] || { echo "bootstrap: could not read the code from the line above" >&2; exit 1; }
+  echo "Delivering it to multica-init..."
+  docker compose run --rm --no-deps setup signin-code "$code"
+  echo "multica-init has the code and finishes Multica setup on its own."
+  echo "Progress: just ps, or just logs multica-init"
+}
+
+# When multica-init is waiting for a code (its last line says it asked), hand it
+# the newest, as `just bootstrap` does. A stale code makes multica-init ask
+# again, and the fresh code is handed over on the next pass.
 LAST_CODE=''
 hand_over_code() {
   local last code
   last=$(docker compose logs --no-log-prefix --tail 1 multica-init 2>/dev/null || true)
   case $last in *"sign-in code for "*" requested"*) ;; *) return 0 ;; esac
-  code=$(docker compose logs --no-log-prefix multica-api 2>/dev/null | grep -a 'Verification code for' | tail -n 1 |
-         sed -nE 's/.*Verification code for [^:]*: ([0-9]{6}).*/\1/p' || true)
+  code=$(code_in "$(signin_line)")
   if [ -z "$code" ] || [ "$code" = "$LAST_CODE" ]; then return 0; fi
   if docker compose run --rm --no-deps setup signin-code "$code" >/dev/null 2>&1; then
     LAST_CODE=$code
@@ -691,7 +748,7 @@ settings_step() {
             printf -v "K_$secret" '%s' "$REPLY"
             cur=$(table_get "provider.$p" expect)
             if [ -n "$cur" ] && ! printf '%s' "$REPLY" | grep -Eq -- "$cur"; then warn "$(table_get "provider.$p" expect_note)"; fi
-            # A credential every agent holds is the one to be careful with: say so, in the table's words.
+            # A credential agents hold is the one to be careful with: say so, in the table's words.
             if [ "$(table_get "provider.$p" held_by)" = agent ]; then warn "$(table_get "provider.$p" risk)"; fi
           else hint "$why"; continue 2
           fi ;;
@@ -718,7 +775,7 @@ settings_step() {
     agents=$(printf '%s' "$REPLY" | tr -d ' ')
     case $agents in none | NONE | None) agents='' ;; esac
     agents=$(normalize_agents "$agents")
-    why=$(valid_agents "$agents") && break
+    why=$(valid_agents "$agents" "$(env_get NORTHWORLD_AGENTS)") && break
     [ "$YES" = 0 ] || die "NORTHWORLD_AGENTS: $why"
     hint "$why"
   done
@@ -858,7 +915,7 @@ main() {
   for a in "$@"; do
     case $a in
       -y | --yes) YES=1 ;;
-      check | hosts | install) cmd=$a ;;
+      check | hosts | install | bootstrap | signin-code) cmd=$a ;;
       -h | --help | help) usage; exit 0 ;;
       *) usage >&2; exit 2 ;;
     esac
@@ -874,6 +931,8 @@ main() {
   STARTED=0
 
   case $cmd in
+    bootstrap) bootstrap; exit 0 ;;
+    signin-code) signin_line; exit 0 ;;
     hosts)
       check_docker; [ "$FAILURES" = 0 ] || exit 1
       names_step; exit 0 ;;

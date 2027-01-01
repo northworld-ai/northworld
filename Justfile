@@ -1,6 +1,7 @@
-# Northworld. `just` lists the recipes. `install`, `check` and `hosts` run the
-# wizard (install.sh), `backup` and `recover` run backup.sh; the rest are plain
-# docker (mostly docker compose) commands, so you can also run them by hand.
+# Northworld. `just` lists the recipes. `install`, `check`, `hosts` and `bootstrap`
+# run the wizard (install.sh), `show` reads its sign-in code from there too,
+# `backup` and `recover` run backup.sh; the rest are plain docker (mostly docker
+# compose) commands, so you can also run them by hand.
 
 set dotenv-load := false
 
@@ -35,29 +36,7 @@ up:
 # email, Multica prints each one-time code to its logs; this reads the newest
 # and hands it over. Run it again whenever multica-init asks for a fresh one.
 bootstrap:
-    #!/bin/sh
-    set -eu
-    echo "Waiting for multica-init to ask for a sign-in code (first start: a few minutes)..."
-    line=''
-    waited=0
-    while [ -z "$line" ]; do
-        line=$(docker compose logs -t multica-api 2>/dev/null | grep -a "Verification code for" | tail -n 1 || true)
-        [ -n "$line" ] && break
-        if [ "$waited" -ge 900 ]; then
-            echo "bootstrap: no sign-in code in multica-api's logs after 15 minutes." >&2
-            echo "Check: docker compose logs multica-init multica-api" >&2
-            exit 1
-        fi
-        sleep 5
-        waited=$((waited + 5))
-    done
-    echo "$line"
-    code=$(printf '%s\n' "$line" | sed -nE 's/.*Verification code for [^:]*: ([0-9]{6}).*/\1/p')
-    [ -n "$code" ] || { echo "bootstrap: could not read the code from the line above" >&2; exit 1; }
-    echo "Delivering it to multica-init..."
-    docker compose run --rm --no-deps setup signin-code "$code"
-    echo "multica-init has the code and finishes Multica setup on its own."
-    echo "Progress: just ps, or just logs multica-init"
+    @./install.sh bootstrap
 
 # Addresses, your login and sign-in link, and the newest Multica sign-in code
 show:
@@ -65,7 +44,7 @@ show:
     set -eu
     docker compose run --rm --no-deps setup show
     echo
-    line=$(docker compose logs -t multica-api 2>/dev/null | grep -a "Verification code for" | tail -n 1 || true)
+    line=$(./install.sh signin-code)
     if [ -n "$line" ]; then
         echo "Multica sign-in, newest code (each lasts 10 minutes; ask for a fresh one"
         echo "on the login page if this one is old):"
@@ -90,7 +69,8 @@ ps:
 logs service="":
     docker compose logs -f {{service}}
 
-# Pull and rebuild everything at its latest version, then restart
+# Pull every image at its latest version, rebuild the rest (the Rookery and wuji
+# from this checkout: git pull first for theirs), then restart
 update:
     docker compose pull --ignore-buildable
     docker compose build --pull
@@ -134,6 +114,24 @@ backup file="":
 [no-cd]
 recover file *args:
     "{{justfile_directory()}}/backup.sh" recover {{quote(file)}} {{args}}
+
+# Run every suite: the Rookery's pytest (in the uv environment, .venv), wuji's (in
+# one resolved from wuji/pyproject.toml alone, as its image is), then ./test.sh.
+# All three run; it fails if any one fails. Needs uv.
+test:
+    #!/bin/sh
+    set -u
+    uv sync --quiet || exit 1
+    failed=''
+    .venv/bin/pytest -q rookery/tests || failed="$failed rookery"
+    uv run --quiet --isolated --no-project --with-editable './wuji[dev]' pytest -q wuji/tests || failed="$failed wuji"
+    ./test.sh || failed="$failed test.sh"
+    if [ -n "$failed" ]; then echo "just test: failed:$failed" >&2; exit 1; fi
+    echo "just test: every suite passes"
+
+# Count lines per area: code and config, tests, docs, boilerplate (docs/loc-baseline.md: before Smash)
+loc *args:
+    ./loc.py {{args}}
 
 # Delete everything: every repository, issue, agent home and secret
 [confirm("This deletes all Northworld data, and every Rookery agent (agenthost-*) on this Docker. Continue?")]
