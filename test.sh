@@ -329,6 +329,13 @@ assert mi_env["NW_GIT_URL"] == "http://git.northworld.internal/", mi_env
 assert nets["multica-init"] == {"multica"}, "multica-init only lists the repositories: it never calls Forgejo"
 print("ok: forgejo-init and multica-init get NORTHWORLD_REPOS; multica-init the issue prefix (NW)")
 
+# A service compose builds from this repository and also names an image is only ever
+# built: without pull_policy: build, `up` first pulls that name from Docker Hub, and
+# runs whatever anyone published under it there instead of building ours.
+named = {n: s.get("pull_policy") for n, s in svc.items() if "build" in s and "image" in s}
+assert named and all(p == "build" for p in named.values()), named
+print("ok: every service built here that names an image (" + ", ".join(sorted(named)) + ") is built, never pulled")
+
 cc = json.load(open(os.path.join(d, "config-custom.json")))["services"]
 p = cc["front-door"]["ports"][0]
 assert (p["host_ip"], p["published"], p["target"]) == ("127.0.0.1", "8080", 8080), p
@@ -644,7 +651,10 @@ python3 -I "$tmp/fi/forgejo.py" 18491 & fspid=$!
 # shellcheck disable=SC2064
 trap "kill $fspid 2>/dev/null; rm -rf '$tmp'" EXIT
 for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:18491/api/v1/version 2>/dev/null && break; sleep 0.1; done
-finit() { PATH="$tmp/fi/bin:$PATH" NW_RUN_DIR=$tmp/fi/run NW_FORGEJO_API=http://127.0.0.1:18491/api/v1 NW_USER=owner \
+# In Forgejo's image, as forgejo-init runs: TMPDIR and GITEA_TEMP name a folder
+# (/tmp/gitea) that only Forgejo's entrypoint creates, and forgejo-init doesn't run it.
+no_tmp=$tmp/fi/gitea-tmp-never-made
+finit() { TMPDIR=$no_tmp GITEA_TEMP=$no_tmp PATH="$tmp/fi/bin:$PATH" NW_RUN_DIR=$tmp/fi/run NW_FORGEJO_API=http://127.0.0.1:18491/api/v1 NW_USER=owner \
          NW_EMAIL=owner@northworld.internal NW_ORG=northworld \
          NW_REPOS=' https://github.com/northworld-ai/wuji.git,https://code.example/someone/private-one , https://h/x/starter,owner/name,bad*' \
          bash bootstrap/forgejo-init.sh > "$tmp/fi/$1.out" 2>&1 || { cat "$tmp/fi/$1.out"; echo "FAIL: forgejo-init, run $1"; exit 1; }; }
@@ -667,7 +677,8 @@ assert m[0] == {"clone_addr": "https://github.com/northworld-ai/wuji.git", "repo
 assert m[1]["clone_addr"] == "https://code.example/someone/private-one", m[1]
 EOF
 kill "$fspid" 2>/dev/null || true
-echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privately, reports one that fails, and carries on"
+[ ! -e "$no_tmp" ] || { echo "FAIL: the test made forgejo-init's missing TMPDIR"; exit 1; }
+echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privately, reports one that fails, and carries on, with Forgejo's image's TMPDIR (a folder that doesn't exist)"
 
 # The wizard reads the provider table, not a list of its own: its functions on the
 # real table, then on a copy with a third provider added, which needs no change to
@@ -1693,7 +1704,7 @@ EOF
   # shellcheck disable=SC2064
   trap "kill $fpid 2>/dev/null; rm -rf '$tmp'" EXIT
   for _ in $(seq 120); do curl -fsS -o /dev/null http://127.0.0.1:18480/api/v1/version 2>/dev/null && break; sleep 0.5; done
-  init() { NW_RUN_DIR=$f/run NW_FORGEJO_API=http://127.0.0.1:18480/api/v1 NW_USER=owner \
+  init() { TMPDIR=$no_tmp GITEA_TEMP=$no_tmp NW_RUN_DIR=$f/run NW_FORGEJO_API=http://127.0.0.1:18480/api/v1 NW_USER=owner \
              NW_EMAIL=owner@northworld.internal NW_ORG=northworld bash bootstrap/forgejo-init.sh > "$f/init.log" 2>&1 ||
              { cat "$f/init.log"; echo "FAIL: forgejo-init"; exit 1; }; }
   init
