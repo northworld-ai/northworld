@@ -507,8 +507,9 @@ case $out in *"lowercase letters"*) ;; *) echo "FAIL: agents-init, bad name: $ou
 echo "ok: agents-init runs on its own and refuses bad agent names before it calls anything"
 
 # multica-init against a stand-in Multica: the workspace is created as NW, follows
-# NORTHWORLD_ISSUE_PREFIX, and its repository list gets each URL in
-# NORTHWORLD_REPOS once (saying where its Forgejo copy is), next to yours.
+# NORTHWORLD_ISSUE_PREFIX, and its repository list gets northworld/starter (the first
+# agent's starter task is in it) and each URL in NORTHWORLD_REPOS, each once (saying
+# where its Forgejo copy is), next to yours.
 mkdir -p "$tmp/mi/multica-token" "$tmp/mi/multica-browser"
 cat > "$tmp/mi/multica.py" <<'EOF'
 import json, sys
@@ -564,7 +565,7 @@ mi() { MULTICA_API=http://127.0.0.1:18490 NW_ADMIN_EMAIL=owner@northworld.intern
          NW_GIT_URL=http://git.northworld.internal/ NW_MULTICA_TOKEN_FILE="$tmp/mi/multica-token/multica.env" \
          NW_MULTICA_BROWSER_TOKEN_FILE="$tmp/mi/multica-browser/token" "$@" python3 -I bootstrap/multica-init.py; }
 echo 123456 > "$tmp/mi/multica-token/signin-code"
-mi env NW_REPOS='https://github.com/northworld-ai/wuji.git, git://code.example/x/rookery/,not a repo' > "$tmp/mi/1.out" ||
+mi env NW_REPOS='https://github.com/northworld-ai/wuji.git, git://code.example/x/rookery/,not a repo,https://h/x/starter' > "$tmp/mi/1.out" ||
   { cat "$tmp/mi/1.out"; echo "FAIL: multica-init, a first start"; exit 1; }
 grep -q "skipped 'not a repo' in NORTHWORLD_REPOS" "$tmp/mi/1.out"
 # You add a repository of your own in Multica; then the prefix is set in .env.
@@ -573,9 +574,13 @@ import json, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
 [ws] = s["workspaces"]
 assert ws["issue_prefix"] == "NW" and ws["slug"] == "northworld", ws
-assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/wuji.git",
+# starter once, with its own description, though NORTHWORLD_REPOS names a starter too.
+assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/starter.git",
+                                            "http://git.northworld.internal/northworld/wuji.git",
                                             "http://git.northworld.internal/northworld/rookery.git"], ws["repos"]
-assert ws["repos"][1]["description"] == ("A copy of git://code.example/x/rookery/. Upstream (read-only): "
+assert ws["repos"][0]["description"] == ("The starter repository: a README with a typo, "
+                                         "for the first agent's first task"), ws["repos"]
+assert ws["repos"][2]["description"] == ("A copy of git://code.example/x/rookery/. Upstream (read-only): "
                                          "pull from it as another remote when you need its changes"), ws["repos"]
 assert s["patches"] == [{"repos": ws["repos"]}], s["patches"]
 req = urllib.request.Request("http://127.0.0.1:18490/api/workspaces/w1", method="PATCH",
@@ -592,7 +597,8 @@ import json, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
 [ws] = s["workspaces"]
 assert ws["issue_prefix"] == "XY", ws
-assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/wuji.git",
+assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/starter.git",
+                                            "http://git.northworld.internal/northworld/wuji.git",
                                             "http://git.northworld.internal/northworld/rookery.git", "https://example.com/mine.git",
                                             "http://git.northworld.internal/northworld/praxis.git"], ws["repos"]
 # The first start, your own edit, then only the third run changes anything: nothing is
@@ -600,7 +606,27 @@ assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/north
 assert len(s["patches"]) == 3 and s["patches"][2]["issue_prefix"] == "XY", s["patches"]
 EOF
 kill "$mpid" 2>/dev/null || true
-echo "ok: multica-init creates the workspace as NW, follows NORTHWORLD_ISSUE_PREFIX, and lists each repository once, keeping yours"
+wait "$mpid" 2>/dev/null || true
+# Without NORTHWORLD_REPOS the list still gets starter, once: a second start sends nothing.
+python3 -I "$tmp/mi/multica.py" 18490 & mpid=$!
+# shellcheck disable=SC2064
+trap "kill $mpid 2>/dev/null; rm -rf '$tmp'" EXIT
+for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:18490/readyz 2>/dev/null && break; sleep 0.1; done
+rm -f "$tmp/mi/multica-token/multica.env" "$tmp/mi/multica-browser/token"
+echo 123456 > "$tmp/mi/multica-token/signin-code"
+for run in 4 5; do
+  mi env -u NW_REPOS > "$tmp/mi/$run.out" || { cat "$tmp/mi/$run.out"; echo "FAIL: multica-init without NORTHWORLD_REPOS"; exit 1; }
+done
+grep -q "added http://git.northworld.internal/northworld/starter.git to the workspace's repositories" "$tmp/mi/4.out"
+python3 - <<'EOF'
+import json, urllib.request
+s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
+[ws] = s["workspaces"]
+assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/starter.git"], ws["repos"]
+assert s["patches"] == [{"repos": ws["repos"]}], s["patches"]
+EOF
+kill "$mpid" 2>/dev/null || true
+echo "ok: multica-init creates the workspace as NW, follows NORTHWORLD_ISSUE_PREFIX, and lists starter and each repository once, keeping yours"
 
 # forgejo-init's import of NORTHWORLD_REPOS, against a stand-in Forgejo (the import
 # itself needs the repository's host): each one missing from the organisation is migrated
