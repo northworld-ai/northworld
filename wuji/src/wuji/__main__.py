@@ -31,9 +31,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import os
 import signal
+import socket
 import sys
 
 import httpx
@@ -194,11 +196,29 @@ def _listeners() -> tuple[str, int, str, int]:
     admin_port = int(os.environ.get("WUJI_ADMIN_PORT", "8081"))
     if admin_port == port:
         raise config_mod.ConfigError(f"WUJI_ADMIN_PORT must not be WUJI_PORT ({port})")
-    if admin_host.strip().strip("[]") in ("", "0.0.0.0", "::", "*"):
+    if _every_address(admin_host):
         raise config_mod.ConfigError(
             f"WUJI_ADMIN_HOST must name one address, not every one ({admin_host!r}): the token admin API "
             "must not be reachable where agents are")
     return host, port, admin_host, admin_port
+
+
+def _every_address(host: str) -> bool:
+    """Whether binding to `host` would listen on every address: it is empty or `*`, or any address it
+    resolves to is the unspecified one, however it is spelt (0, 0.0, 000.000.000.000, ::0, ::ffff:0.0.0.0,
+    or a name that resolves to one). A name that doesn't resolve can't be bound at all; binding says so."""
+    host = host.strip().strip("[]")
+    if host in ("", "*"):
+        return True
+    try:
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False
+    for *_, addr in found:
+        ip = ipaddress.ip_address(addr[0].partition("%")[0])
+        if ip.is_unspecified or getattr(ip, "ipv4_mapped", None) and ip.ipv4_mapped.is_unspecified:
+            return True
+    return False
 
 
 def _servers(gateway, admin, listen: tuple[str, int, str, int]) -> list[uvicorn.Server]:

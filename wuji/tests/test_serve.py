@@ -115,6 +115,41 @@ def test_listeners(monkeypatch):
             _listeners()
 
 
+@pytest.mark.parametrize("wildcard", ["0", "0.0", "0.0.0", "000.000.000.000", "0x0", "00", "::0", "[::0]",
+                                      "0:0:0:0:0:0:0:0", "0000::", "::0.0.0.0", "::ffff:0.0.0.0", " 0 "])
+def test_every_spelling_of_every_address_is_refused(monkeypatch, wildcard):
+    """Not only the usual spellings: whatever resolves to the unspecified address listens everywhere."""
+    monkeypatch.delenv("WUJI_PORT", raising=False)
+    monkeypatch.delenv("WUJI_ADMIN_PORT", raising=False)
+    monkeypatch.setenv("WUJI_ADMIN_HOST", wildcard)
+    with pytest.raises(config_mod.ConfigError, match="WUJI_ADMIN_HOST must name one address"):
+        _listeners()
+
+
+def test_a_name_that_resolves_to_every_address_is_refused(monkeypatch):
+    real = socket.getaddrinfo
+    everywhere = {"everywhere.test": "0.0.0.0", "everywhere6.test": "::", "half.test": "127.0.0.1"}
+
+    def getaddrinfo(host, *a, **kw):
+        if host not in everywhere:
+            return real(host, *a, **kw)
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.2", 0))]  # one good address …
+        ip = everywhere[host]
+        return found + [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.delenv("WUJI_PORT", raising=False)
+    monkeypatch.delenv("WUJI_ADMIN_PORT", raising=False)
+    for name in ("everywhere.test", "everywhere6.test"):  # … and one that is every address: refused
+        monkeypatch.setenv("WUJI_ADMIN_HOST", name)
+        with pytest.raises(config_mod.ConfigError, match="WUJI_ADMIN_HOST must name one address"):
+            _listeners()
+    # Names and addresses that are one machine's pass; one that doesn't resolve is left to the bind.
+    for ok in ("half.test", "127.0.0.1", "::1", "localhost", "wuji-admin.invalid"):
+        monkeypatch.setenv("WUJI_ADMIN_HOST", ok)
+        assert _listeners()[2] == ok
+
+
 async def test_a_real_socket_refuses_a_path_that_leaves_its_route():
     """The same through uvicorn, with the bytes an agent would send: nothing reaches upstream."""
     seen = []

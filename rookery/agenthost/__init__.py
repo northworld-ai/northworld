@@ -111,7 +111,8 @@ module:function (or module:name) that enforces it; tests/test_guarantees.py chec
     internal network of its own that reaches nothing outside the run, and no
     credential of any kind. Only its `dreamer` service gets mounts: the snapshot
     volume read-only at /snapshot and an empty volume at /out; no host path is
-    mounted. Its images are built from its folder through the Docker API, or pulled.
+    mounted. Its images are built from its folder through the Docker API, or pulled;
+    one built on this machine (tagged `:local`, or named northworld/...) is never pulled.
     Its one output, /out/dream.md, is committed only if it is UTF-8 text, under
     AGENTHOST_DREAMER_OUTPUT_MAX_KB, and holds none of the credentials AgentHost holds
     for the agent, nor any Dreamer's wuji token.
