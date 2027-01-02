@@ -144,16 +144,19 @@ for url in ${urls[@]+"${urls[@]}"}; do
   if curl -fsS -o /dev/null "${as_you[@]}" "$api/repos/$org/$name" 2>/dev/null; then
     continue
   fi
-  # Forgejo clones it (a while, for a big repository) and answers when done.
-  reply=$(mktemp)
-  status=$(curl -sS --max-time 1800 -o "$reply" -w '%{http_code}' "${as_you[@]}" "$api/repos/migrate" \
+  # Forgejo clones it (a while, for a big repository) and answers when done. The
+  # answer is kept in a variable, its status on the last line: no temporary file, as
+  # this container's TMPDIR (/tmp/gitea, from Forgejo's image) is a folder only
+  # Forgejo's own entrypoint creates, and this container doesn't run it.
+  reply=$(curl -sS --max-time 1800 -w '\n%{http_code}' "${as_you[@]}" "$api/repos/migrate" \
     -d "{\"clone_addr\": \"$url\", \"repo_owner\": \"$org\", \"repo_name\": \"$name\", \"service\": \"git\",
-         \"mirror\": false, \"private\": true, \"description\": \"Copy of $url\"}") || status=none
+         \"mirror\": false, \"private\": true, \"description\": \"Copy of $url\"}") || reply=$'\nnone'
+  status=${reply##*$'\n'} reply=${reply%$'\n'*}
   if [ "$status" = 201 ]; then
     log "imported $url into $org/$name"
   else
-    log "couldn't import $url into $org/$name (HTTP $status: $(head -c 300 "$reply" | tr '\n' ' '))." \
+    reply=${reply:0:300}
+    log "couldn't import $url into $org/$name (HTTP $status: ${reply//$'\n'/ })." \
         "Can Forgejo reach it without a password? The next start (just up) tries again"
   fi
-  rm -f "$reply"
 done

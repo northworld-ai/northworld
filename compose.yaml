@@ -482,12 +482,16 @@ services:
   # --- The Dreamers' image ------------------------------------------------------
   # One image for the Dreamers in dreamers/ that write items (blunders, ledger,
   # ...): each one's compose.yaml names it, so the Rookery finds it here and
-  # builds nothing. It runs nothing. `up` builds it once; after a change to
-  # dreamers/, `docker compose build dreamers`. Built from the repository's root,
-  # as the Rookery and wuji are (dreamers/Dockerfile.dockerignore).
+  # builds nothing. It runs nothing. Every `up` builds it (from the build cache,
+  # so quickly when dreamers/ hasn't changed); `docker compose build dreamers`
+  # does it alone. Built from the repository's root, as the Rookery and wuji are
+  # (dreamers/Dockerfile.dockerignore). Never pulled: without pull_policy, `up`
+  # first asks Docker Hub for northworld/dreamers:local, and would run whatever
+  # someone published under that name instead of this build.
   dreamers:
     build: {context: ., dockerfile: dreamers/Dockerfile}
     image: northworld/dreamers:local
+    pull_policy: build
     command: ["true"]
     restart: "no"
     network_mode: none
