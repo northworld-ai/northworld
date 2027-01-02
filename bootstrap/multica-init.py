@@ -11,7 +11,9 @@ repository list, which gets ORG/starter (forgejo-init creates it, and the
 first agent's starter task is in it) and the Forgejo copy of each git URL in
 NORTHWORLD_REPOS (forgejo-init makes the copies: files, no history). Each
 copy's description names its original, a read-only remote agents can fetch
-when they need its history or changes. Each is listed once, and repositories you add in Multica are kept.
+when they need its history or changes. Each is listed once, and repositories
+you add in Multica are kept. Its agents' Git identity is kept the runtime
+host's (see configure).
 
 No email is configured, so the backend logs each one-time code. This asks
 for one and then waits for it to be handed back through the secrets volume
@@ -117,7 +119,16 @@ def repo_urls(text):
 
 
 def configure(token):
-    """Bring the workspace's issue prefix and repository list in step with .env."""
+    """Bring the workspace's issue prefix and repository list in step with .env,
+    and keep its agents' Git identity the runtime host's.
+
+    Multica makes a new workspace with "Managed Bot identity" (multica[bot], for
+    repositories connected through its GitHub App). There, a repository that isn't
+    connected may only be checked out for a task its agent's own account started,
+    and each Northworld agent has an account of its own, so every task you give one
+    was refused ("not connected to the workspace GitHub App"). Northworld's
+    repositories are in Forgejo, which an agent reaches with its own Forgejo user's
+    credentials, in its container: that is "Runtime host Git identity" (host)."""
     ws = find_workspace(token)
     if ws is None:
         log(f"couldn't find workspace {WS_SLUG} to set its prefix and repositories")
@@ -125,6 +136,10 @@ def configure(token):
     change = {}
     if ws.get("issue_prefix") != PREFIX:
         change["issue_prefix"] = PREFIX
+    settings = ws.get("settings") if isinstance(ws.get("settings"), dict) else {}
+    if settings.get("agent_git_identity_mode") != "host":
+        # Multica replaces the settings whole: send the rest back as they are.
+        change["settings"] = {**settings, "agent_git_identity_mode": "host"}
     repos = list(ws.get("repos") or [])
     known = {r.get("url") for r in repos if isinstance(r, dict)}
     # starter first: forgejo-init always creates it, and the first agent's task is in it.
@@ -150,6 +165,8 @@ def configure(token):
         return
     if "issue_prefix" in change:
         log(f"issue prefix is now {PREFIX}: issues are {PREFIX}-1, {PREFIX}-2, ...")
+    if "settings" in change:
+        log("agents use the runtime host's Git identity: each pushes to Forgejo as its own user")
     for copy, _ in added:
         log(f"added {copy} to the workspace's repositories")
 

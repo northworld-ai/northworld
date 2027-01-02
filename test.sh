@@ -544,7 +544,9 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/tokens":
             return self.reply(201, {"token": "mul_browser" if "browser" in b["name"] else "mul_rookery"})
         if self.path == "/api/workspaces":
-            ws = {"id": "w1", "repos": [], **b}
+            # As Multica makes one: Managed Bot identity, next to a setting of its own.
+            ws = {"id": "w1", "repos": [], "settings": {"agent_git_identity_mode": "bot",
+                                                        "child_done_timing": "delivered"}, **b}
             state["workspaces"].append(ws)
             return self.reply(201, ws)
         self.reply(404, {})
@@ -568,6 +570,7 @@ echo 123456 > "$tmp/mi/multica-token/signin-code"
 mi env NW_REPOS='https://github.com/northworld-ai/wuji.git, git://code.example/x/rookery/,not a repo,https://h/x/starter' > "$tmp/mi/1.out" ||
   { cat "$tmp/mi/1.out"; echo "FAIL: multica-init, a first start"; exit 1; }
 grep -q "skipped 'not a repo' in NORTHWORLD_REPOS" "$tmp/mi/1.out"
+grep -q "agents use the runtime host's Git identity" "$tmp/mi/1.out"
 # You add a repository of your own in Multica; then the prefix is set in .env.
 python3 - <<'EOF'
 import json, urllib.request
@@ -583,7 +586,8 @@ assert ws["repos"][0]["description"] == ("The starter repository: a README with 
 assert ws["repos"][2]["description"] == ("A copy of git://code.example/x/rookery/: its default branch's files, "
                                          "without history. Upstream (read-only): fetch it as another remote "
                                          "when you need its history or changes"), ws["repos"]
-assert s["patches"] == [{"repos": ws["repos"]}], s["patches"]
+# The agents' Git identity is the runtime host's (their own Forgejo users), the rest kept.
+assert s["patches"] == [{"repos": ws["repos"], "settings": {"agent_git_identity_mode": "host", "child_done_timing": "delivered"}}], s["patches"]
 req = urllib.request.Request("http://127.0.0.1:18490/api/workspaces/w1", method="PATCH",
                              data=json.dumps({"repos": ws["repos"] + [{"url": "https://example.com/mine.git"}]}).encode(),
                              headers={"Content-Type": "application/json"})
@@ -593,6 +597,7 @@ mi env NW_REPOS='https://github.com/northworld-ai/wuji.git' > "$tmp/mi/2.out" ||
 mi env NW_REPOS='https://github.com/northworld-ai/wuji.git,https://github.com/x/praxis' NW_ISSUE_PREFIX=xy > "$tmp/mi/3.out" ||
   { cat "$tmp/mi/3.out"; exit 1; }
 grep -q "issue prefix is now XY" "$tmp/mi/3.out"
+! grep -q "Git identity" "$tmp/mi/2.out" "$tmp/mi/3.out" || { echo "FAIL: multica-init set the Git identity again"; exit 1; }
 python3 - <<'EOF'
 import json, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
@@ -624,10 +629,11 @@ import json, urllib.request
 s = json.load(urllib.request.urlopen("http://127.0.0.1:18490/state"))
 [ws] = s["workspaces"]
 assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/northworld/starter.git"], ws["repos"]
-assert s["patches"] == [{"repos": ws["repos"]}], s["patches"]
+# The agents' Git identity is the runtime host's (their own Forgejo users), the rest kept.
+assert s["patches"] == [{"repos": ws["repos"], "settings": {"agent_git_identity_mode": "host", "child_done_timing": "delivered"}}], s["patches"]
 EOF
 kill "$mpid" 2>/dev/null || true
-echo "ok: multica-init creates the workspace as NW, follows NORTHWORLD_ISSUE_PREFIX, and lists starter and each repository once, keeping yours"
+echo "ok: multica-init creates the workspace as NW, follows NORTHWORLD_ISSUE_PREFIX, and lists starter and each repository once, keeping yours, and keeps the agents' Git identity the runtime host's"
 
 # forgejo-init's copies of NORTHWORLD_REPOS, against a stand-in Forgejo that serves
 # git over HTTP (git http-backend) and asks for your password, as Forgejo does, with
