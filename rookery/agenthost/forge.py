@@ -27,6 +27,38 @@ from agenthost.fleet import build, dk, dreams_copy, vname
 from agenthost.state import audit, log, redact, state
 
 
+# --- What every agent is told about the forge -------------------------------------------------------------------
+# A part of its instructions on the board (the board keeps it there, between NOTE_BEGIN and NOTE_END, and
+# leaves the rest as you wrote it). Without it an agent knows only GitHub's `gh`, and stops at "I couldn't open the
+# pull request".
+NOTE_BEGIN = "<!-- northworld:git -->"
+NOTE_END = "<!-- /northworld:git -->"
+NOTE = NOTE_BEGIN + """
+## Git and pull requests here (the Rookery keeps this part; write your own instructions outside it)
+
+Repositories are in Forgejo, at `$FORGEJO_URL`, not on GitHub: `gh` doesn't work here. You are the Forgejo \
+user `$FORGEJO_USER`, and `git push` to these repositories already works, as you. Push your branch to the \
+repository itself, not a fork.
+
+Open a pull request with Forgejo's API and your token (both are in your environment):
+
+```sh
+jq -n --arg head "$BRANCH" --arg title "Fix the typo in the README" --arg body "What and why." \\
+    '{base: "main", head: $head, title: $title, body: $body}' |
+  curl -fsS -H "Authorization: token $FORGEJO_TOKEN" -H "Content-Type: application/json" \\
+    "$FORGEJO_URL/api/v1/repos/<owner>/<repo>/pulls" -d @- | jq -r .html_url
+```
+
+It prints the pull request's link. The same API lists, comments on and reviews pull requests, and reads \
+issues and files: its reference is at `$FORGEJO_URL/api/swagger`.
+""" + NOTE_END
+
+
+def agent_note() -> str:
+    """What an agent needs to know to work with the forge: its part of the agent's instructions, or "" without one."""
+    return NOTE if FORGEJO_URL else ""
+
+
 # --- The forge's part in an agent's life (what every role offers: docs/architecture.md) -----------
 CREDENTIAL = ("forgejo", "Forgejo tokens and SSH keys")  # where the agent's record keeps it, and what it is called
 

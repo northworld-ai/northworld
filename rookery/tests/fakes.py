@@ -525,6 +525,14 @@ class FakeMultica(Fake):
             self.agents.append({"id": f"ag{len(self.agents)}", **body, "owner_id": user,
                                 "permission_mode": body.get("permission_mode") or "private"})
             return (201, self.agents[-1])
+        if method == "PUT" and path.startswith("/api/agents/"):
+            a = next((a for a in self.agents if a["id"] == path.rsplit("/", 1)[1] and self.sees(user, a)), None)
+            if a is None:
+                return (404, {"error": "agent not found"})
+            if a["owner_id"] != user:
+                return (403, {"error": "only the agent's owner can change it"})
+            a.update(body)
+            return (200, a)
         if method == "PATCH" and path.startswith("/api/runtimes/"):
             rt = next((r for r in self.runtimes_view() if r["id"] == path.rsplit("/", 1)[1]), None)
             if rt is None or not self.may_use(user, rt):

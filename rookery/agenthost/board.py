@@ -18,6 +18,7 @@ from agenthost.config import (
 from agenthost.dreams import utc
 from agenthost.dreams.snapshot import Source, SourceFiles, file_part, plural, size_text, when
 from agenthost.fleet import dk, my_stack
+from agenthost.forge import NOTE_BEGIN, NOTE_END, agent_note
 from agenthost.state import audit, save, state
 
 
@@ -178,12 +179,23 @@ def agent_name(n: str) -> str:
     """The agent's Multica agent's name: its own, capitalised."""
     return n[:1].upper() + n[1:]
 
+def with_note(text: str | None, note: str) -> str:
+    """An agent's instructions with NOTE (the forge's part, between NOTE_BEGIN and NOTE_END) in them, once, as it
+    is now: in place of the one they have, else after what is there. The rest is yours, and kept."""
+    text = text or ""
+    i = text.find(NOTE_BEGIN)
+    j = text.find(NOTE_END, i + 1) if i != -1 else -1
+    if j != -1:
+        return text[:i] + note + text[j + len(NOTE_END):]
+    return text.rstrip() + "\n\n" + note if text.strip() else note
+
 
 def multica_agent(n: str) -> str:
     """Step 3, one look: find the agent's Multica agent, or create it on its container's runtime, with the
     agent's harness and model. Raises NotYet while that runtime hasn't registered, ValueError when
     Multica refuses. One that exists already is kept as it is (you may have changed it in Multica), as
-    long as it runs on one of its container's runtimes.
+    long as it runs on one of its container's runtimes, but for the Git note in its instructions
+    (agent_note(), the forge's part), which is put back where it is missing or out of date.
 
     Every call is made as the agent's own runtime account, with the token its container's daemon
     registered with: that account owns the runtimes, which stay private, so only it may put an agent on
@@ -221,15 +233,28 @@ def multica_agent(n: str) -> str:
                                  f"its container ({daemon}) registered: move it to one of those in Multica, or "
                                  "archive it, then Repair")
             other = x.get("model") not in (None, model)
+            note, told = "", agent_note()
+            if told and with_note(x.get("instructions"), told) != (x.get("instructions") or ""):
+                try:
+                    call("PUT", f"/api/agents/{urllib.parse.quote(x['id'])}",
+                         {"instructions": with_note(x.get("instructions"), told)})
+                    note = ": its instructions now say how to open a pull request in Forgejo"
+                except ValueError as e:  # one someone else made: only they (or an admin) may change it
+                    if not str(e).startswith("multica: 403"):
+                        raise
+                    note = (": its instructions don't say how to open a pull request in Forgejo, and only its "
+                            "owner can add that (the Rookery's part is in docs/using.md)")
             share_runtimes(n, call, mine)
-            return f"{x['name']} in Multica" + (f" (kept, with its own model {x['model']})" if other else "")
+            return (f"{x['name']} in Multica" + (f" (kept, with its own model {x['model']})" if other else "")
+                    + note)
     rt = next((r for r in mine if r.get("provider") == provider), None)
     if rt is None:
         raise NotYet(f"waiting for its container to register its {provider} runtime in Multica")
     try:
         # public_to with no targets is public to the workspace (Multica's default for that mode).
         call("POST", "/api/agents", {"name": agent_name(n), "runtime_id": rt["id"], "model": model,
-                                     "permission_mode": "public_to"})
+                                     "permission_mode": "public_to",
+                                     **({"instructions": agent_note()} if agent_note() else {})})
     except ValueError as e:
         if str(e).startswith("multica: 409"):  # a private agent of someone else's has the name
             raise ValueError(f"Multica already has an agent named {agent_name(n)} that {account} can't see "
