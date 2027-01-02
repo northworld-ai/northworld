@@ -11,7 +11,8 @@
 #     $NW_DREAMS_ORG and nothing else, with no teams and no agent in it, and
 #     the Rookery has a token of that user's: each agent's dreams repository
 #     lives there, and only the Rookery can write to it,
-#   * each repository in NORTHWORLD_REPOS has a copy in the organisation.
+#   * each repository in NORTHWORLD_REPOS has a copy in the organisation (its
+#     default branch's files, without history).
 set -euo pipefail
 run=${NW_RUN_DIR:-/run/northworld}
 # shellcheck source=/dev/null
@@ -127,35 +128,52 @@ fi
 
 # --- repositories from elsewhere (NORTHWORLD_REPOS) ----------------------------------
 # Each git URL listed is copied into the organisation once, under its own name (the
-# URL's last part, without .git), as a private repository the agents work on. It is
-# never updated from the original: agents pull from that as a second remote when
-# they need its changes (multica-init tells them where). A failed import is reported and tried
-# again on the next start; it doesn't stop the rest of Northworld. Last, so that the
-# tokens are in place even while a big repository is still being copied.
-#
-# Forgejo makes the repository before it copies anything into it, and when the copy
-# fails its API keeps that repository: empty, "being migrated" for good (its page says
-# "Migrating from ..." and never changes). Left there, it would look imported to every
-# later start. So a repository that is empty and names URL as its original is an
-# unfinished copy: this removes it and imports again, at once when Forgejo answered
-# that the copy failed, otherwise (forgejo-init stopped or timed out while Forgejo was
-# copying) once it is older than a copy can take (Forgejo stops a clone after 10
-# minutes; curl below waits 30).
-# unfinished INFO URL: INFO (a repository, as the API gives it) is an unfinished copy of URL.
+# URL's last part, without .git), as a private repository the agents work on: the
+# files of its default branch, as one commit, without their history. A shallow clone
+# of one branch takes seconds; Forgejo's own import copied every commit, tag and
+# pull-request ref, and timed out on a big repository. The copy is never updated
+# from the original: agents fetch that as a second remote when they need its
+# changes (multica-init tells them where). A copy that fails is reported and tried
+# again on the next start; it doesn't stop the rest of Northworld.
+git_url=${api%/api/v1}
+# Made here, not with mktemp: this container's TMPDIR (/tmp/gitea, from Forgejo's
+# image) is a folder only Forgejo's own entrypoint creates, and this one doesn't run it.
+work=${NW_COPY_DIR:-/tmp/forgejo-init-copy}
+export GIT_TERMINAL_PROMPT=0  # a repository that needs a password fails, it doesn't wait
+# unfinished INFO URL: INFO (a repository, as the API gives it) is empty and was made
+# for URL, by a copy that stopped half-way or by Forgejo's import, which kept its
+# repository when it failed ("Migrating from ..." for good). It is removed and copied again.
 unfinished() {
-  [[ $1 == *'"empty":true'* && $1 == *"\"original_url\":\"$2\""* ]]
+  [[ $1 == *'"empty":true'* && ( $1 == *"\"original_url\":\"$2\""* || $1 == *"\"description\":\"Copy of $2\""* ) ]]
 }
-# older_than SECONDS INFO: the repository was created more than SECONDS ago. Forgejo
-# gives the time in its own timezone, which is this container's: both run its image.
-older_than() {
-  local created
-  [[ $2 =~ \"created_at\":\"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2}) ]] || return 1
-  created=$(date -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}" +%s 2>/dev/null) || return 1
-  [ $(($(date +%s) - created)) -gt "$1" ]
-}
-remove_unfinished() {
-  curl -fsS -o /dev/null -X DELETE "${as_you[@]}" "$api/repos/$org/$1" &&
-    log "removed $org/$1: its copy of $2 never finished"
+remove() { curl -fsS -o /dev/null -X DELETE "${as_you[@]}" "$api/repos/$org/$1"; }
+# copy URL NAME: copy URL's default branch into $org/NAME. Prints the branch and
+# commit it copied, or why it couldn't.
+copy() {
+  local url=$1 name=$2 src=$work/src out sha branch commit status
+  rm -rf "$work"; mkdir -p "$work"
+  if ! out=$(TMPDIR=$work timeout 300 git clone -q --depth=1 --single-branch "$url" "$src" 2>&1); then
+    echo "git clone: ${out//$'\n'/ }"; return 1
+  fi
+  sha=$(git -C "$src" rev-parse -q --verify HEAD) || { echo "it has no commits"; return 1; }
+  branch=$(git -C "$src" symbolic-ref --short HEAD)
+  [[ $branch =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "its branch name '$branch' isn't one this copies"; return 1; }
+  commit=$(GIT_AUTHOR_NAME=$user GIT_AUTHOR_EMAIL=$NW_EMAIL GIT_COMMITTER_NAME=$user GIT_COMMITTER_EMAIL=$NW_EMAIL \
+    git -C "$src" commit-tree "$sha^{tree}" -m "Copy of $url at $sha" \
+      -m "Its files only, without their history. Fetch $url as a second remote for its commits.")
+  status=$(curl -sS -o /dev/null -w '%{http_code}' "${as_you[@]}" "$api/orgs/$org/repos" -d "{\"name\": \"$name\",
+    \"private\": true, \"default_branch\": \"$branch\", \"description\": \"Copy of $url\"}") || status=none
+  [ "$status" = 201 ] || { echo "making $org/$name: HTTP $status"; return 1; }
+  # Your password reaches git through a helper reading it from git's environment,
+  # never on a command line.
+  # shellcheck disable=SC2016
+  if ! out=$(NW_GIT_USER=$user NW_GIT_PASSWORD=$NW_ADMIN_PASSWORD git -C "$src" -c credential.helper= \
+       -c 'credential.helper=!f() { echo "username=$NW_GIT_USER"; echo "password=$NW_GIT_PASSWORD"; }; f' \
+       push -q "$git_url/$org/$name.git" "$commit:refs/heads/$branch" 2>&1); then
+    remove "$name" || true
+    echo "git push: ${out//$'\n'/ }"; return 1
+  fi
+  echo "$branch at ${sha:0:12}"
 }
 IFS=, read -ra urls <<< "${NW_REPOS:-}"
 for url in ${urls[@]+"${urls[@]}"}; do
@@ -168,31 +186,15 @@ for url in ${urls[@]+"${urls[@]}"}; do
   fi
   if info=$(curl -fsS "${as_you[@]}" "$api/repos/$org/$name" 2>/dev/null); then
     unfinished "$info" "$url" || continue
-    if ! older_than 1800 "$info"; then
-      log "$org/$name is still being copied from $url, or its copy stopped less than 30 minutes ago:" \
-          "the next start (just up) checks again"
-      continue
-    fi
-    remove_unfinished "$name" "$url" || continue
+    remove "$name" || continue
+    log "removed $org/$name: its copy of $url never finished"
   fi
-  # Forgejo clones it (a while, for a big repository) and answers when done. The
-  # answer is kept in a variable, its status on the last line: no temporary file, as
-  # this container's TMPDIR (/tmp/gitea, from Forgejo's image) is a folder only
-  # Forgejo's own entrypoint creates, and this container doesn't run it.
-  reply=$(curl -sS --max-time 1800 -w '\n%{http_code}' "${as_you[@]}" "$api/repos/migrate" \
-    -d "{\"clone_addr\": \"$url\", \"repo_owner\": \"$org\", \"repo_name\": \"$name\", \"service\": \"git\",
-         \"mirror\": false, \"private\": true, \"description\": \"Copy of $url\"}") || reply=$'\nnone'
-  status=${reply##*$'\n'} reply=${reply%$'\n'*}
-  if [ "$status" = 201 ]; then
-    log "imported $url into $org/$name"
+  if result=$(copy "$url" "$name"); then
+    log "imported $url into $org/$name (its $result, without history)"
   else
-    reply=${reply:0:300}
-    log "couldn't import $url into $org/$name (HTTP $status: ${reply//$'\n'/ })." \
-        "Can Forgejo reach it without a password? The next start (just up) tries again"
-    # Forgejo answered, so its copy is over: take away what it left.
-    if [[ $status =~ ^[1-9][0-9]{2}$ ]] && info=$(curl -fsS "${as_you[@]}" "$api/repos/$org/$name" 2>/dev/null) &&
-       unfinished "$info" "$url"; then
-      remove_unfinished "$name" "$url" || true
-    fi
+    result=${result:0:300}
+    log "couldn't import $url into $org/$name ($result)." \
+        "Can it be cloned without a password? The next start (just up) tries again"
   fi
+  rm -rf "$work"
 done

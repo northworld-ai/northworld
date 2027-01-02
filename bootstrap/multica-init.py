@@ -9,9 +9,9 @@ On every start it also keeps the workspace in step with .env: its issue
 prefix (NORTHWORLD_ISSUE_PREFIX: issues are NW-1, NW-2, ...), and its
 repository list, which gets ORG/starter (forgejo-init creates it, and the
 first agent's starter task is in it) and the Forgejo copy of each git URL in
-NORTHWORLD_REPOS (forgejo-init makes the copies). Each copy's description
-names its original, a read-only remote agents can pull from when they need
-to. Each is listed once, and repositories you add in Multica are kept.
+NORTHWORLD_REPOS (forgejo-init makes the copies: files, no history). Each
+copy's description names its original, a read-only remote agents can fetch
+when they need its history or changes. Each is listed once, and repositories you add in Multica are kept.
 
 No email is configured, so the backend logs each one-time code. This asks
 for one and then waits for it to be handed back through the secrets volume
@@ -129,8 +129,9 @@ def configure(token):
     known = {r.get("url") for r in repos if isinstance(r, dict)}
     # starter first: forgejo-init always creates it, and the first agent's task is in it.
     wanted = [(f"{GIT_URL}/{ORG}/starter.git", STARTER_DESCRIPTION)]
-    wanted += [(f"{GIT_URL}/{ORG}/{name}.git", f"A copy of {url}. Upstream (read-only): pull from it "
-                                               f"as another remote when you need its changes")
+    wanted += [(f"{GIT_URL}/{ORG}/{name}.git", f"A copy of {url}: its default branch's files, without "
+                                               f"history. Upstream (read-only): fetch it as another remote "
+                                               f"when you need its history or changes")
                for url, name in repo_urls(REPOS)]
     added = []
     for copy, description in wanted:

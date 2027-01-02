@@ -580,8 +580,9 @@ assert [r["url"] for r in ws["repos"]] == ["http://git.northworld.internal/north
                                             "http://git.northworld.internal/northworld/rookery.git"], ws["repos"]
 assert ws["repos"][0]["description"] == ("The starter repository: a README with a typo, "
                                          "for the first agent's first task"), ws["repos"]
-assert ws["repos"][2]["description"] == ("A copy of git://code.example/x/rookery/. Upstream (read-only): "
-                                         "pull from it as another remote when you need its changes"), ws["repos"]
+assert ws["repos"][2]["description"] == ("A copy of git://code.example/x/rookery/: its default branch's files, "
+                                         "without history. Upstream (read-only): fetch it as another remote "
+                                         "when you need its history or changes"), ws["repos"]
 assert s["patches"] == [{"repos": ws["repos"]}], s["patches"]
 req = urllib.request.Request("http://127.0.0.1:18490/api/workspaces/w1", method="PATCH",
                              data=json.dumps({"repos": ws["repos"] + [{"url": "https://example.com/mine.git"}]}).encode(),
@@ -628,42 +629,102 @@ EOF
 kill "$mpid" 2>/dev/null || true
 echo "ok: multica-init creates the workspace as NW, follows NORTHWORLD_ISSUE_PREFIX, and lists starter and each repository once, keeping yours"
 
-# forgejo-init's import of NORTHWORLD_REPOS, against a stand-in Forgejo (the import
-# itself needs the repository's host): each one missing from the organisation is migrated
-# once, as a private copy (not a mirror); one that fails is reported, and the
-# rest of setup carries on. Like Forgejo, a copy that fails leaves its repository
-# behind, empty: forgejo-init removes it, so the next start tries again, and removes
-# one an earlier start left once it is older than a copy can take.
+# forgejo-init's copies of NORTHWORLD_REPOS, against a stand-in Forgejo that serves
+# git over HTTP (git http-backend) and asks for your password, as Forgejo does, with
+# the originals in local folders (git's url.insteadOf). Each one missing from the
+# organisation gets a private repository holding its default branch's files as one
+# commit, without history; one that fails is reported, leaves nothing behind, and
+# the rest of setup carries on. An empty repository an unfinished copy left (or
+# Forgejo's own import, which kept it, "Migrating from ..." for good) is replaced.
 mkdir -p "$tmp/fi/run/forgejo" "$tmp/fi/run/forgejo-token" "$tmp/fi/run/forgejo-team" "$tmp/fi/run/forgejo-dreams" \
-  "$tmp/fi/bin"
+  "$tmp/fi/bin" "$tmp/fi/git" "$tmp/fi/up"
 echo "NW_ADMIN_PASSWORD='correct-horse'" > "$tmp/fi/run/forgejo/admin.env"
 echo "FORGEJO_ADMIN_TOKEN='$(printf '%040d' 1)'" > "$tmp/fi/run/forgejo-token/forgejo.env"
 echo "FORGEJO_TEAM_TOKEN='$(printf '%040d' 2)'" > "$tmp/fi/run/forgejo-team/forgejo.env"
 echo "FORGEJO_DREAMS_TOKEN='$(printf '%040d' 3)'" > "$tmp/fi/run/forgejo-dreams/forgejo.env"
 printf '#!/bin/sh\necho "ID Username"; echo "1 owner"; echo "2 rookery-dreams"\n' > "$tmp/fi/bin/forgejo"
 chmod +x "$tmp/fi/bin/forgejo"
+# The originals: wuji has history, a tag and a second branch, on `trunk`; nothing
+# has no commits; private-one isn't there (as if it needed a password).
+upstream() {  # upstream HOST/PATH [BRANCH]: a repository with three commits on BRANCH
+  local w=$tmp/fi/work-$RANDOM
+  git init -q -b "${2:-main}" "$w"
+  for i in 1 2 3; do
+    echo "version $i" > "$w/README.md"; mkdir -p "$w/src"; echo "print($i)" > "$w/src/app.py"
+    git -C "$w" add -A; git -C "$w" -c user.name=up -c user.email=up@example.com commit -q -m "commit $i"
+  done
+  git -C "$w" tag v1; git -C "$w" branch other HEAD~1
+  git clone -q --bare "$w" "$tmp/fi/up/$1"; rm -rf "$w"
+}
+upstream github.com/northworld-ai/wuji.git trunk
+upstream code.example/k/bloodhound.git
+upstream code.example/k/halfway
+upstream code.example/k/refuses
+git init -q --bare "$tmp/fi/up/code.example/k/nothing"
+printf '[url "file://%s/"]\n\tinsteadOf = https://\n' "$tmp/fi/up" > "$tmp/fi/gitconfig"
 cat > "$tmp/fi/forgejo.py" <<'EOF'
-import datetime, json, sys
+import base64, json, os, subprocess, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-def repo(original="", empty=True, age=0):  # as the API gives it, in Forgejo's timezone
-    created = (datetime.datetime.now() - datetime.timedelta(seconds=age)).astimezone()
-    return {"empty": empty, "original_url": original, "created_at": created.isoformat(timespec="seconds")}
-repos = {"northworld/starter": repo(empty=False),
-         # An earlier start's copy that failed, two hours ago; one still being copied;
-         # an empty repository of yours.
-         "northworld/bloodhound": repo("https://code.example/k/bloodhound.git", age=7200),
-         "northworld/slow": repo("https://code.example/k/slow", age=60),
-         "northworld/mine": repo()}
-migrations, deleted = [], []
+ROOT = sys.argv[2]
+YOU = "Basic " + base64.b64encode(b"owner:correct-horse").decode()
+def bare(name):
+    return os.path.join(ROOT, name + ".git")
+def make(name, branch="main", description="", original=""):
+    subprocess.run(["git", "init", "-q", "--bare", "-b", branch, bare(name)], check=True)
+    repos[name] = {"private": True, "description": description, "original_url": original}
+repos, created, deleted, pushes = {}, [], [], []
+make("northworld/starter"); open(bare("northworld/starter") + "/refs/heads/main", "w").write("0" * 40)  # not empty
+make("northworld/mine")  # empty, and yours
+make("northworld/bloodhound", original="https://code.example/k/bloodhound.git")  # Forgejo's import failed
+make("northworld/halfway", description="Copy of https://code.example/k/halfway")  # a copy stopped half-way
 class H(BaseHTTPRequestHandler):
     def reply(self, code, body):
         raw = json.dumps(body, separators=(",", ":")).encode()
         self.send_response(code); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    def body(self):
+        if self.headers.get("Transfer-Encoding") == "chunked":
+            out = b""
+            while (n := int(self.rfile.readline().strip(), 16)):
+                out += self.rfile.read(n); self.rfile.readline()
+            self.rfile.readline()
+            return out
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+    def git(self):  # /northworld/<name>.git/...: git over HTTP, for you only
+        if self.headers.get("Authorization") != YOU:
+            self.send_response(401); self.send_header("WWW-Authenticate", 'Basic realm="Forgejo"')
+            self.send_header("Content-Length", "0"); self.end_headers(); return
+        path, _, query = self.path.partition("?")
+        if path.startswith("/northworld/refuses.git/git-receive-pack"):
+            return self.reply(403, {"message": "push refused"})
+        body = self.body()
+        if path.endswith("/git-receive-pack"):
+            pushes.append(path.split("/")[2])
+        env = {"PATH": os.environ["PATH"], "GIT_PROJECT_ROOT": ROOT, "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path,
+               "QUERY_STRING": query, "REQUEST_METHOD": self.command, "REMOTE_USER": "owner", "REMOTE_ADDR": "127.0.0.1",
+               "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": str(len(body)),
+               "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+               "GIT_PROTOCOL": self.headers.get("Git-Protocol", "")}
+        out = subprocess.run(["git", "http-backend"], input=body, env=env, capture_output=True).stdout
+        sep = b"\r\n\r\n" if b"\r\n\r\n" in out else b"\n\n"
+        head, _, rest = out.partition(sep)
+        status, headers = 200, []
+        for line in head.decode().splitlines():
+            k, _, v = line.partition(":")
+            if k.lower() == "status":
+                status = int(v.split()[0])
+            else:
+                headers.append((k, v.strip()))
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(rest))); self.end_headers(); self.wfile.write(rest)
     def do_GET(self):
+        if not self.path.startswith("/api/v1"):
+            return self.git()
         p = self.path.removeprefix("/api/v1")
-        if p == "/migrations":
-            return self.reply(200, {"migrations": migrations, "deleted": deleted, "repos": sorted(repos)})
+        if p == "/state":
+            return self.reply(200, {"created": created, "deleted": deleted, "pushes": pushes, "repos": sorted(repos)})
         if p == "/user":  # whose token it is: the dreams token is the dreams user's
             dreams = self.headers.get("Authorization", "").endswith("3")
             return self.reply(200, {"login": "rookery-dreams" if dreams else "owner"})
@@ -671,30 +732,34 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {})
         if p == "/orgs/northworld/teams":
             return self.reply(200, [{"name": "agents"}])
-        if p.startswith("/repos/") and p[len("/repos/"):] in repos:
-            return self.reply(200, repos[p[len("/repos/"):]])
+        name = p.removeprefix("/repos/")
+        if p.startswith("/repos/") and name in repos:
+            refs = subprocess.run(["git", "-C", bare(name), "for-each-ref"], capture_output=True, text=True).stdout
+            return self.reply(200, {"empty": not refs.strip(), **repos[name]})
         self.reply(404, {"message": "not found"})
     def do_DELETE(self):
         p = self.path.removeprefix("/api/v1/repos/")
         if repos.pop(p, None) is None:
             return self.reply(404, {"message": "not found"})
+        subprocess.run(["rm", "-rf", bare(p)], check=True)
         deleted.append(p)
         self.send_response(204); self.end_headers()
     def do_POST(self):
-        b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        migrations.append(b)
-        name = f'{b["repo_owner"]}/{b["repo_name"]}'
+        if not self.path.startswith("/api/v1"):
+            return self.git()
+        b = json.loads(self.body())
+        if self.path != "/api/v1/orgs/northworld/repos" or self.headers.get("Authorization") != YOU:
+            return self.reply(404, {"message": "not found"})
+        name = "northworld/" + b["name"]
         if name in repos:
             return self.reply(409, {"message": "The repository with the same name already exists."})
-        repos[name] = repo(b["clone_addr"])  # made first, and kept when the copy fails
-        if b["repo_name"] == "private-one":
-            return self.reply(422, {"message": "Authentication failed: clone it yourself"})
-        repos[name]["empty"] = False
+        created.append(b)
+        make(name, b["default_branch"], b["description"])
         self.reply(201, {})
     def log_message(self, *a): pass
 HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 EOF
-python3 -I "$tmp/fi/forgejo.py" 18491 & fspid=$!
+python3 -I "$tmp/fi/forgejo.py" 18491 "$tmp/fi/git" & fspid=$!
 # shellcheck disable=SC2064
 trap "kill $fspid 2>/dev/null; rm -rf '$tmp'" EXIT
 for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:18491/api/v1/version 2>/dev/null && break; sleep 0.1; done
@@ -702,39 +767,51 @@ for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:18491/api/v1/vers
 # (/tmp/gitea) that only Forgejo's entrypoint creates, and forgejo-init doesn't run it.
 no_tmp=$tmp/fi/gitea-tmp-never-made
 finit() { TMPDIR=$no_tmp GITEA_TEMP=$no_tmp PATH="$tmp/fi/bin:$PATH" NW_RUN_DIR=$tmp/fi/run NW_FORGEJO_API=http://127.0.0.1:18491/api/v1 NW_USER=owner \
-         NW_EMAIL=owner@northworld.internal NW_ORG=northworld \
-         NW_REPOS=' https://github.com/northworld-ai/wuji.git,https://code.example/someone/private-one , https://h/x/starter,owner/name,bad*,https://code.example/k/bloodhound.git,https://code.example/k/slow,https://h/y/mine' \
+         NW_EMAIL=owner@northworld.internal NW_ORG=northworld NW_COPY_DIR=$tmp/fi/copy GIT_CONFIG_GLOBAL=$tmp/fi/gitconfig \
+         NW_REPOS=' https://github.com/northworld-ai/wuji.git,https://code.example/someone/private-one , https://h/x/starter,owner/name,bad*,https://code.example/k/bloodhound.git,https://code.example/k/halfway,https://h/y/mine,https://code.example/k/refuses,https://code.example/k/nothing' \
          bash bootstrap/forgejo-init.sh > "$tmp/fi/$1.out" 2>&1 || { cat "$tmp/fi/$1.out"; echo "FAIL: forgejo-init, run $1"; exit 1; }; }
 finit 1
-grep -q "imported https://github.com/northworld-ai/wuji.git into northworld/wuji" "$tmp/fi/1.out"
-grep -q "couldn't import https://code.example/someone/private-one into northworld/private-one (HTTP 422: .*Authentication failed" "$tmp/fi/1.out"
+up_sha=$(git -C "$tmp/fi/up/github.com/northworld-ai/wuji.git" rev-parse trunk)
+grep -q "imported https://github.com/northworld-ai/wuji.git into northworld/wuji (its trunk at ${up_sha:0:12}, without history)" "$tmp/fi/1.out" ||
+  { cat "$tmp/fi/1.out"; echo "FAIL: forgejo-init didn't copy wuji"; exit 1; }
+grep -q "couldn't import https://code.example/someone/private-one into northworld/private-one (git clone: " "$tmp/fi/1.out"
+grep -q "couldn't import https://code.example/k/refuses into northworld/refuses (git push: .*403" "$tmp/fi/1.out"
+grep -q "couldn't import https://code.example/k/nothing into northworld/nothing (it has no commits)" "$tmp/fi/1.out"
 grep -q "skipped 'bad\*' in NORTHWORLD_REPOS" "$tmp/fi/1.out"
 grep -q "skipped 'owner/name' in NORTHWORLD_REPOS: not a git URL" "$tmp/fi/1.out"
-grep -q "removed northworld/private-one: its copy of https://code.example/someone/private-one never finished" "$tmp/fi/1.out"
 grep -q "removed northworld/bloodhound: its copy of https://code.example/k/bloodhound.git never finished" "$tmp/fi/1.out"
-grep -q "imported https://code.example/k/bloodhound.git into northworld/bloodhound" "$tmp/fi/1.out"
-grep -q "northworld/slow is still being copied from https://code.example/k/slow" "$tmp/fi/1.out"
+grep -q "removed northworld/halfway: its copy of https://code.example/k/halfway never finished" "$tmp/fi/1.out"
+grep -q "imported https://code.example/k/bloodhound.git into northworld/bloodhound (its main at " "$tmp/fi/1.out"
+grep -q "imported https://code.example/k/halfway into northworld/halfway (its main at " "$tmp/fi/1.out"
 finit 2
 grep -q "imported" "$tmp/fi/2.out" && { cat "$tmp/fi/2.out"; echo "FAIL: forgejo-init imported a repository again"; exit 1; }
 grep -q "couldn't import https://code.example/someone/private-one" "$tmp/fi/2.out"
+grep -q "couldn't import https://code.example/k/refuses" "$tmp/fi/2.out"
+# The copy: one commit, with trunk's files, on trunk alone (no tag, no other branch),
+# naming the commit it was copied from; a private repository made for it.
+wuji=$tmp/fi/git/northworld/wuji.git
+[ "$(git -C "$wuji" for-each-ref --format='%(refname)')" = refs/heads/trunk ] || { echo "FAIL: wuji's copy has other refs"; exit 1; }
+[ "$(git -C "$wuji" rev-list --count trunk)" = 1 ] || { echo "FAIL: wuji's copy has history"; exit 1; }
+[ "$(git -C "$wuji" rev-parse 'trunk^{tree}')" = "$(git -C "$tmp/fi/up/github.com/northworld-ai/wuji.git" rev-parse 'trunk^{tree}')" ] ||
+  { echo "FAIL: wuji's copy doesn't have trunk's files"; exit 1; }
+git -C "$wuji" log -1 --format=%B trunk | grep -q "^Copy of https://github.com/northworld-ai/wuji.git at $up_sha$"
+[ "$(git -C "$wuji" log -1 --format='%an <%ae>' trunk)" = "owner <owner@northworld.internal>" ]
 python3 - <<'EOF'
 import json, urllib.request
-s = json.load(urllib.request.urlopen("http://127.0.0.1:18491/api/v1/migrations"))
-m = s["migrations"]
-# wuji and bloodhound once, private-one on both runs (it failed), starter, slow and
-# yours never (they exist, and slow may still be copying).
-assert [x["repo_name"] for x in m] == ["wuji", "private-one", "bloodhound", "private-one"], m
-assert s["deleted"] == ["northworld/private-one", "northworld/bloodhound", "northworld/private-one"], s["deleted"]
-assert s["repos"] == ["northworld/bloodhound", "northworld/mine", "northworld/slow", "northworld/starter",
+s = json.load(urllib.request.urlopen("http://127.0.0.1:18491/api/v1/state"))
+# wuji, bloodhound and halfway once; refuses on both runs (its push failed, and its
+# repository was removed each time); private-one and nothing never (no clone, no repository).
+assert [c["name"] for c in s["created"]] == ["wuji", "bloodhound", "halfway", "refuses", "refuses"], s["created"]
+assert s["created"][0] == {"name": "wuji", "private": True, "default_branch": "trunk",
+                           "description": "Copy of https://github.com/northworld-ai/wuji.git"}, s["created"][0]
+assert s["deleted"] == ["northworld/bloodhound", "northworld/halfway", "northworld/refuses", "northworld/refuses"], s["deleted"]
+assert s["repos"] == ["northworld/bloodhound", "northworld/halfway", "northworld/mine", "northworld/starter",
                       "northworld/wuji"], s["repos"]
-assert m[0] == {"clone_addr": "https://github.com/northworld-ai/wuji.git", "repo_owner": "northworld", "repo_name": "wuji",
-                "service": "git", "mirror": False, "private": True,
-                "description": "Copy of https://github.com/northworld-ai/wuji.git"}, m[0]
-assert m[1]["clone_addr"] == "https://code.example/someone/private-one", m[1]
 EOF
 kill "$fspid" 2>/dev/null || true
 [ ! -e "$no_tmp" ] || { echo "FAIL: the test made forgejo-init's missing TMPDIR"; exit 1; }
-echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privately, reports one that fails, removes what a failed copy leaves so the next start tries again, and carries on, with Forgejo's image's TMPDIR (a folder that doesn't exist)"
+[ ! -e "$tmp/fi/copy" ] || { echo "FAIL: forgejo-init left its working copy behind"; exit 1; }
+echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privately: its default branch's files as one commit, pushed over git with your password; one that fails is reported and leaves nothing behind, and an unfinished copy is replaced"
 
 # The wizard reads the provider table, not a list of its own: its functions on the
 # real table, then on a copy with a third provider added, which needs no change to
