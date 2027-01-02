@@ -14,7 +14,7 @@
    - `forgejo-init` copies each one the organisation doesn't have yet, as a private repository named after the URL's last part (`wuji`). Agents work on the copy like any other repository there.
    - `multica-init` adds the copy to the Multica workspace's repositories. Its description names the original, so an agent knows it can add that as a second remote and pull from it when it needs its changes. The original is read-only for agents: they have no credentials for it.
 
-   The copy is made once and never updated from the original by Northworld. Taking a URL out of the list deletes nothing. A repository that can't be copied is reported by the wizard and in `just logs forgejo-init`, and the next start tries again; it doesn't stop the rest of Northworld.
+   The copy is made once and never updated from the original by Northworld. Taking a URL out of the list deletes nothing. A repository that can't be copied is reported by the wizard and in `just logs forgejo-init`, and the next start tries again; it doesn't stop the rest of Northworld. Forgejo keeps a failed copy's repository, empty, its page stuck at "Migrating from ..."; `forgejo-init` removes it, at once when Forgejo reports the failure, or on a later start once it is 30 minutes old.
 
    `main` is protected on `starter` only. In any other repository an agent can push straight to `main` until you protect it, so protect `main` in each repository whose history you care about (see [Security](security.md)).
 

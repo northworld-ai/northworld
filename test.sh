@@ -631,7 +631,9 @@ echo "ok: multica-init creates the workspace as NW, follows NORTHWORLD_ISSUE_PRE
 # forgejo-init's import of NORTHWORLD_REPOS, against a stand-in Forgejo (the import
 # itself needs the repository's host): each one missing from the organisation is migrated
 # once, as a private copy (not a mirror); one that fails is reported, and the
-# rest of setup carries on.
+# rest of setup carries on. Like Forgejo, a copy that fails leaves its repository
+# behind, empty: forgejo-init removes it, so the next start tries again, and removes
+# one an earlier start left once it is older than a copy can take.
 mkdir -p "$tmp/fi/run/forgejo" "$tmp/fi/run/forgejo-token" "$tmp/fi/run/forgejo-team" "$tmp/fi/run/forgejo-dreams" \
   "$tmp/fi/bin"
 echo "NW_ADMIN_PASSWORD='correct-horse'" > "$tmp/fi/run/forgejo/admin.env"
@@ -641,9 +643,18 @@ echo "FORGEJO_DREAMS_TOKEN='$(printf '%040d' 3)'" > "$tmp/fi/run/forgejo-dreams/
 printf '#!/bin/sh\necho "ID Username"; echo "1 owner"; echo "2 rookery-dreams"\n' > "$tmp/fi/bin/forgejo"
 chmod +x "$tmp/fi/bin/forgejo"
 cat > "$tmp/fi/forgejo.py" <<'EOF'
-import json, sys
+import datetime, json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-repos, migrations = {"northworld/starter"}, []
+def repo(original="", empty=True, age=0):  # as the API gives it, in Forgejo's timezone
+    created = (datetime.datetime.now() - datetime.timedelta(seconds=age)).astimezone()
+    return {"empty": empty, "original_url": original, "created_at": created.isoformat(timespec="seconds")}
+repos = {"northworld/starter": repo(empty=False),
+         # An earlier start's copy that failed, two hours ago; one still being copied;
+         # an empty repository of yours.
+         "northworld/bloodhound": repo("https://code.example/k/bloodhound.git", age=7200),
+         "northworld/slow": repo("https://code.example/k/slow", age=60),
+         "northworld/mine": repo()}
+migrations, deleted = [], []
 class H(BaseHTTPRequestHandler):
     def reply(self, code, body):
         raw = json.dumps(body, separators=(",", ":")).encode()
@@ -652,7 +663,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.removeprefix("/api/v1")
         if p == "/migrations":
-            return self.reply(200, migrations)
+            return self.reply(200, {"migrations": migrations, "deleted": deleted, "repos": sorted(repos)})
         if p == "/user":  # whose token it is: the dreams token is the dreams user's
             dreams = self.headers.get("Authorization", "").endswith("3")
             return self.reply(200, {"login": "rookery-dreams" if dreams else "owner"})
@@ -661,14 +672,24 @@ class H(BaseHTTPRequestHandler):
         if p == "/orgs/northworld/teams":
             return self.reply(200, [{"name": "agents"}])
         if p.startswith("/repos/") and p[len("/repos/"):] in repos:
-            return self.reply(200, {})
+            return self.reply(200, repos[p[len("/repos/"):]])
         self.reply(404, {"message": "not found"})
+    def do_DELETE(self):
+        p = self.path.removeprefix("/api/v1/repos/")
+        if repos.pop(p, None) is None:
+            return self.reply(404, {"message": "not found"})
+        deleted.append(p)
+        self.send_response(204); self.end_headers()
     def do_POST(self):
         b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         migrations.append(b)
+        name = f'{b["repo_owner"]}/{b["repo_name"]}'
+        if name in repos:
+            return self.reply(409, {"message": "The repository with the same name already exists."})
+        repos[name] = repo(b["clone_addr"])  # made first, and kept when the copy fails
         if b["repo_name"] == "private-one":
             return self.reply(422, {"message": "Authentication failed: clone it yourself"})
-        repos.add(f'{b["repo_owner"]}/{b["repo_name"]}')
+        repos[name]["empty"] = False
         self.reply(201, {})
     def log_message(self, *a): pass
 HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
@@ -682,21 +703,30 @@ for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:18491/api/v1/vers
 no_tmp=$tmp/fi/gitea-tmp-never-made
 finit() { TMPDIR=$no_tmp GITEA_TEMP=$no_tmp PATH="$tmp/fi/bin:$PATH" NW_RUN_DIR=$tmp/fi/run NW_FORGEJO_API=http://127.0.0.1:18491/api/v1 NW_USER=owner \
          NW_EMAIL=owner@northworld.internal NW_ORG=northworld \
-         NW_REPOS=' https://github.com/northworld-ai/wuji.git,https://code.example/someone/private-one , https://h/x/starter,owner/name,bad*' \
+         NW_REPOS=' https://github.com/northworld-ai/wuji.git,https://code.example/someone/private-one , https://h/x/starter,owner/name,bad*,https://code.example/k/bloodhound.git,https://code.example/k/slow,https://h/y/mine' \
          bash bootstrap/forgejo-init.sh > "$tmp/fi/$1.out" 2>&1 || { cat "$tmp/fi/$1.out"; echo "FAIL: forgejo-init, run $1"; exit 1; }; }
 finit 1
 grep -q "imported https://github.com/northworld-ai/wuji.git into northworld/wuji" "$tmp/fi/1.out"
 grep -q "couldn't import https://code.example/someone/private-one into northworld/private-one (HTTP 422: .*Authentication failed" "$tmp/fi/1.out"
 grep -q "skipped 'bad\*' in NORTHWORLD_REPOS" "$tmp/fi/1.out"
 grep -q "skipped 'owner/name' in NORTHWORLD_REPOS: not a git URL" "$tmp/fi/1.out"
+grep -q "removed northworld/private-one: its copy of https://code.example/someone/private-one never finished" "$tmp/fi/1.out"
+grep -q "removed northworld/bloodhound: its copy of https://code.example/k/bloodhound.git never finished" "$tmp/fi/1.out"
+grep -q "imported https://code.example/k/bloodhound.git into northworld/bloodhound" "$tmp/fi/1.out"
+grep -q "northworld/slow is still being copied from https://code.example/k/slow" "$tmp/fi/1.out"
 finit 2
 grep -q "imported" "$tmp/fi/2.out" && { cat "$tmp/fi/2.out"; echo "FAIL: forgejo-init imported a repository again"; exit 1; }
 grep -q "couldn't import https://code.example/someone/private-one" "$tmp/fi/2.out"
 python3 - <<'EOF'
 import json, urllib.request
-m = json.load(urllib.request.urlopen("http://127.0.0.1:18491/api/v1/migrations"))
-# wuji once, private-one on both runs (it failed), starter never (it exists).
-assert [x["repo_name"] for x in m] == ["wuji", "private-one", "private-one"], m
+s = json.load(urllib.request.urlopen("http://127.0.0.1:18491/api/v1/migrations"))
+m = s["migrations"]
+# wuji and bloodhound once, private-one on both runs (it failed), starter, slow and
+# yours never (they exist, and slow may still be copying).
+assert [x["repo_name"] for x in m] == ["wuji", "private-one", "bloodhound", "private-one"], m
+assert s["deleted"] == ["northworld/private-one", "northworld/bloodhound", "northworld/private-one"], s["deleted"]
+assert s["repos"] == ["northworld/bloodhound", "northworld/mine", "northworld/slow", "northworld/starter",
+                      "northworld/wuji"], s["repos"]
 assert m[0] == {"clone_addr": "https://github.com/northworld-ai/wuji.git", "repo_owner": "northworld", "repo_name": "wuji",
                 "service": "git", "mirror": False, "private": True,
                 "description": "Copy of https://github.com/northworld-ai/wuji.git"}, m[0]
@@ -704,7 +734,7 @@ assert m[1]["clone_addr"] == "https://code.example/someone/private-one", m[1]
 EOF
 kill "$fspid" 2>/dev/null || true
 [ ! -e "$no_tmp" ] || { echo "FAIL: the test made forgejo-init's missing TMPDIR"; exit 1; }
-echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privately, reports one that fails, and carries on, with Forgejo's image's TMPDIR (a folder that doesn't exist)"
+echo "ok: forgejo-init copies each repository in NORTHWORLD_REPOS once, privately, reports one that fails, removes what a failed copy leaves so the next start tries again, and carries on, with Forgejo's image's TMPDIR (a folder that doesn't exist)"
 
 # The wizard reads the provider table, not a list of its own: its functions on the
 # real table, then on a copy with a third provider added, which needs no change to

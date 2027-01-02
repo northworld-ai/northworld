@@ -132,6 +132,31 @@ fi
 # they need its changes (multica-init tells them where). A failed import is reported and tried
 # again on the next start; it doesn't stop the rest of Northworld. Last, so that the
 # tokens are in place even while a big repository is still being copied.
+#
+# Forgejo makes the repository before it copies anything into it, and when the copy
+# fails its API keeps that repository: empty, "being migrated" for good (its page says
+# "Migrating from ..." and never changes). Left there, it would look imported to every
+# later start. So a repository that is empty and names URL as its original is an
+# unfinished copy: this removes it and imports again, at once when Forgejo answered
+# that the copy failed, otherwise (forgejo-init stopped or timed out while Forgejo was
+# copying) once it is older than a copy can take (Forgejo stops a clone after 10
+# minutes; curl below waits 30).
+# unfinished INFO URL: INFO (a repository, as the API gives it) is an unfinished copy of URL.
+unfinished() {
+  [[ $1 == *'"empty":true'* && $1 == *"\"original_url\":\"$2\""* ]]
+}
+# older_than SECONDS INFO: the repository was created more than SECONDS ago. Forgejo
+# gives the time in its own timezone, which is this container's: both run its image.
+older_than() {
+  local created
+  [[ $2 =~ \"created_at\":\"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2}) ]] || return 1
+  created=$(date -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}" +%s 2>/dev/null) || return 1
+  [ $(($(date +%s) - created)) -gt "$1" ]
+}
+remove_unfinished() {
+  curl -fsS -o /dev/null -X DELETE "${as_you[@]}" "$api/repos/$org/$1" &&
+    log "removed $org/$1: its copy of $2 never finished"
+}
 IFS=, read -ra urls <<< "${NW_REPOS:-}"
 for url in ${urls[@]+"${urls[@]}"}; do
   url=${url//[[:space:]]/}
@@ -141,8 +166,14 @@ for url in ${urls[@]+"${urls[@]}"}; do
     log "skipped '$url' in NORTHWORLD_REPOS: not a git URL (https://host/path/name.git)"
     continue
   fi
-  if curl -fsS -o /dev/null "${as_you[@]}" "$api/repos/$org/$name" 2>/dev/null; then
-    continue
+  if info=$(curl -fsS "${as_you[@]}" "$api/repos/$org/$name" 2>/dev/null); then
+    unfinished "$info" "$url" || continue
+    if ! older_than 1800 "$info"; then
+      log "$org/$name is still being copied from $url, or its copy stopped less than 30 minutes ago:" \
+          "the next start (just up) checks again"
+      continue
+    fi
+    remove_unfinished "$name" "$url" || continue
   fi
   # Forgejo clones it (a while, for a big repository) and answers when done. The
   # answer is kept in a variable, its status on the last line: no temporary file, as
@@ -158,5 +189,10 @@ for url in ${urls[@]+"${urls[@]}"}; do
     reply=${reply:0:300}
     log "couldn't import $url into $org/$name (HTTP $status: ${reply//$'\n'/ })." \
         "Can Forgejo reach it without a password? The next start (just up) tries again"
+    # Forgejo answered, so its copy is over: take away what it left.
+    if [[ $status =~ ^[1-9][0-9]{2}$ ]] && info=$(curl -fsS "${as_you[@]}" "$api/repos/$org/$name" 2>/dev/null) &&
+       unfinished "$info" "$url"; then
+      remove_unfinished "$name" "$url" || true
+    fi
   fi
 done
