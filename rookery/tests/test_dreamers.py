@@ -393,6 +393,36 @@ def test_the_template_is_applied_to_every_service(dreamers):
     assert fake.connected == [] and not any(k.startswith("WUJI_") for k in main.kw["environment"])  # no model: no wuji
 
 
+@pytest.mark.parametrize("ref", ["northworld/dreamers:local", "docker.io/northworld/dreamers:local",
+                                 "example/anything:local", "northworld/dreamers:1.0", "northworld-rookery",
+                                 "northworld/dreamers@sha256:" + "0" * 64])
+def test_a_missing_local_image_fails_the_dreamer_and_is_never_pulled(dreamers, ref):
+    """An image built on this machine (tagged :local, or named as Northworld's compose file names what it builds)
+    is never pulled: on Docker Hub, where Northworld owns no namespace, that name could be anyone's image, run with
+    the agent's snapshot. A missing one fails only that Dreamer, saying how to build it."""
+    c, fake = dreamers["client"], dreamers["fake"]
+    add(c, "nw77")
+    folder(dreamers["root"], "blunders", f"services: {{dreamer: {{image: '{ref}'}}}}")
+    folder(dreamers["root"], "activity")
+    dreamers["parts"]["blunders"] = dreamers["parts"]["activity"] = lambda env: (0, {"dream.md": b"ok\n"})
+    c.post("/dreamers/reload", headers=H)
+    turn_on(c, "nw77", ["blunders", "activity"])
+    assert dream_now(c, "nw77")["dreamers"] == {
+        "activity": "ok",
+        "blunders": f"failed: its image {ref} isn't built, and AgentHost never pulls an image that is built here: "
+                    "run `just update`"}
+    assert fake.pulled == [] and not [ct for ct in fake.created if ct.image == f"sha256:{ref}"]
+    fake.images_here.add(ref)  # once it's built, it runs
+    dreamers["clock"][0] = T0 + timedelta(hours=1)
+    assert dream_now(c, "nw77")["dreamers"] == {"activity": "ok", "blunders": "ok"} and fake.pulled == []
+
+
+@pytest.mark.parametrize("ref", ["python:3.12-slim", "example/classifier:1.2", "example/northworld:local-ish",
+                                 "ghcr.io/northworld/dreamers:local-1", "notnorthworld/x:1"])
+def test_only_local_names_are_never_pulled(ref):
+    assert not ah.local_only(ref)
+
+
 def test_ui_dreamers_page_and_toggle(dreamers):
     c, root = dreamers["client"], dreamers["root"]
     folder(root, "activity")

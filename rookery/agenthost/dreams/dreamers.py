@@ -278,15 +278,28 @@ def dreamer_text(r: dict) -> str:
     return r["outcome"] + (f": {r['detail']}" if r.get("detail") else "")
 
 
+def local_only(ref: str) -> bool:
+    """Whether `ref` names an image that is only ever built on this machine, so it is never pulled: one tagged
+    `:local` (the shipped Dreamers' northworld/dreamers:local), or one named as Northworld's compose file names
+    what it builds (northworld/..., northworld-<service>). Pulled, such a name would come from Docker Hub, where
+    Northworld owns no namespace: anyone could publish an image under it."""
+    name, _, tag = ref.partition("@")[0].partition(":")  # IMAGE_REF: a `:` only ever starts the tag
+    return tag == "local" or name.removeprefix("docker.io/").startswith(("northworld/", "northworld-"))
+
+
 def dreamer_images(dr: dict) -> dict[str, str]:
     """Each service's image: built from the Dreamer's folder through the Docker API (tagged
-    <prefix>/dreamer-<name>:<content hash>, so a changed folder is built again), or pulled when missing."""
+    <prefix>/dreamer-<name>:<content hash>, so a changed folder is built again), or pulled when missing,
+    unless it is local_only: then a missing one fails the Dreamer, and nothing is pulled."""
     out = {}
     for svc, s in dr["services"].items():
         if s["image"]:
             try:
                 out[svc] = dk.images.get(s["image"]).id
             except ImageNotFound:
+                if local_only(s["image"]):
+                    raise Invalid(f"its image {s['image']} isn't built, and AgentHost never pulls an image that "
+                                  "is built here: run `just update`") from None
                 log.info("dreamer %s: pulling %s", dr["name"], s["image"])
                 out[svc] = dk.images.pull(s["image"]).id
             continue
