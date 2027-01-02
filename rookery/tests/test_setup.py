@@ -20,7 +20,7 @@ import pytest
 
 from fakes import Container, H, TestClient, ah, files, on_disk, steps, wait_step
 import agenthost
-from agenthost import web
+from agenthost import board, forge, web
 
 
 def test_add_agent_does_every_step(world):
@@ -40,9 +40,10 @@ def test_add_agent_does_every_step(world):
     s = wait_step("nw1", "multica_agent", "done")
     assert "created: claude, claude-sonnet-5-5" in s["detail"]
     # Created by the runtime account, which owns the (private) runtime, and public to the workspace.
+    # Its instructions say how to open a pull request here: Forgejo's API, not GitHub's gh.
     assert mu.agents == [{"id": "ag0", "name": "Nw1", "runtime_id": "rt-agenthost-nw1-claude",
                           "model": "claude-sonnet-5-5", "permission_mode": "public_to",
-                          "owner_id": "runtime-nw1@noreply.multica.example"}]
+                          "instructions": forge.NOTE, "owner_id": "runtime-nw1@noreply.multica.example"}]
     # Its container's runtimes, and no one else's, are shared with the operator alone, and stay private:
     # that is what lets the operator's model picker list their models.
     assert mu.shared == {"rt-agenthost-nw1-codex": ["operator"], "rt-agenthost-nw1-claude": ["operator"]}
@@ -215,9 +216,15 @@ def test_existing_multica_agent_is_kept(world):
     mu.agents.append({"id": "mine", "name": "Nw3", "runtime_id": "rt-agenthost-nw3-claude", "owner_id": "operator",
                       "permission_mode": "public_to"})
     c.post("/agents", json={"name": "nw3", "cpus": 0.5, "memory_mb": 256}, headers=H)
-    assert wait_step("nw3", "multica_agent", "done")["detail"] == "Nw3 in Multica"
+    # Yours, so the runtime account may not add the Git note (Multica: 403): the step says so, and is done.
+    unnoted = ("Nw3 in Multica: its instructions don't say how to open a pull request in Forgejo, and only its "
+               "owner can add that (the Rookery's part is in docs/using.md)")
+    assert wait_step("nw3", "multica_agent", "done")["detail"] == unnoted
     assert not [x for x in mu.calls if x[0] == "POST" and x[1] == "/api/agents"]  # the runtime account is still provisioned
     mu.agents[0]["runtime_id"] = "rt-agenthost-nw3-opencode"  # moved to its other runtime in Multica: still its own
+    c.post("/agents/nw3/repair", headers=H)
+    assert wait_step("nw3", "multica_agent", "done")["detail"] == unnoted
+    mu.agents[0]["instructions"] = forge.NOTE  # you added it
     c.post("/agents/nw3/repair", headers=H)
     assert wait_step("nw3", "multica_agent", "done")["detail"] == "Nw3 in Multica"
     mu.agents[0]["archived_at"] = "2026-12-01T00:00:00Z"
@@ -283,7 +290,9 @@ def test_runtimes_are_shared_with_the_operator_only(world):
     mu.agents.append({"id": "mine", "name": "Nw34", "runtime_id": "rt-agenthost-nw34-opencode",
                       "owner_id": "runtime-nw34@noreply.multica.example", "permission_mode": "public_to"})
     c.post("/agents", json={"name": "nw34", "cpus": 0.5, "memory_mb": 256}, headers=H)
-    assert wait_step("nw34", "multica_agent", "done")["detail"] == "Nw34 in Multica"
+    # An older Rookery's agent: it gets the Git note too (test_git_note_... has the rest).
+    assert wait_step("nw34", "multica_agent", "done")["detail"] == \
+        "Nw34 in Multica: its instructions now say how to open a pull request in Forgejo"
     assert mu.shared == {"rt-agenthost-nw34-claude": ["operator"],
                          "rt-agenthost-nw34-opencode": ["someone", "operator"]}
     assert {r["visibility"] for r in mu.runtimes_view()} == {"private"}
@@ -1093,3 +1102,36 @@ def test_dreams_mount_recreates_older_containers_once(monkeypatch):
     ah.run("nwm", ah.container_env("nwm"))
     old.remove.assert_not_called()
     assert dk.containers.create.call_count == 1
+
+
+def test_git_note_tells_an_agent_how_to_open_a_pull_request_and_keeps_yours(world):
+    """An agent made before the Git note, with instructions of your own: Repair adds the note after them,
+    once; an out-of-date note is replaced where it is, and the rest is kept."""
+    c, mu = world["client"], world["multica"]
+    mu.runtimes.append(("agenthost-nw40", "claude"))
+    assert c.post("/agents", json={"name": "nw40", "cpus": 0.5, "memory_mb": 256}, headers=H).status_code == 201
+    wait_step("nw40", "multica_agent", "done")
+    [agent] = mu.agents
+    assert agent["instructions"] == forge.NOTE
+    note = agent["instructions"]
+    for word in ("$FORGEJO_URL/api/v1/repos/<owner>/<repo>/pulls", "$FORGEJO_TOKEN", "$FORGEJO_USER", "`gh`"):
+        assert word in note, word
+    # As an agent made by an older Rookery, that you wrote instructions for.
+    agent["instructions"] = "Be brief."
+    c.post("/agents/nw40/repair", headers=H)
+    s = wait_step("nw40", "multica_agent", "done")
+    assert agent["instructions"] == "Be brief.\n\n" + forge.NOTE
+    assert "how to open a pull request in Forgejo" in s["detail"]
+    puts = lambda: [x for x in mu.calls if x[0] == "PUT"]
+    assert len(puts()) == 1 and puts()[0][1] == f"/api/agents/{agent['id']}"
+    assert puts()[0][3] == {"instructions": "Be brief.\n\n" + forge.NOTE}
+    c.post("/agents/nw40/repair", headers=H)
+    wait_step("nw40", "multica_agent", "done")
+    time.sleep(0.2)
+    assert len(puts()) == 1, "a current note is left as it is"
+    # An older note, between your own lines, is replaced in place.
+    agent["instructions"] = f"Be brief.\n\n{forge.NOTE_BEGIN}\nold advice\n{forge.NOTE_END}\n\nSign your PRs."
+    c.post("/agents/nw40/repair", headers=H)
+    wait_step("nw40", "multica_agent", "done")
+    assert agent["instructions"] == f"Be brief.\n\n{forge.NOTE}\n\nSign your PRs."
+    assert board.with_note(agent["instructions"], forge.NOTE) == agent["instructions"]
