@@ -784,7 +784,7 @@ settings_step() {
   say "  ${B}Work${N}: how issues are numbered in Multica, and the repositories agents work on."
   ask_valid prefix "Multica issue prefix" "$(setting NORTHWORLD_ISSUE_PREFIX NW)" valid_prefix
   prefix=$(printf '%s' "$prefix" | tr '[:lower:]' '[:upper:]')
-  hint "Git URLs Forgejo can clone without a password, comma-separated ('none' for none). Each is copied into"
+  hint "Git URLs that can be cloned without a password, comma-separated ('none' for none). Each is copied into"
   hint "$ORG for the agents to work on; they can still pull from the original."
   while :; do
     ask "Repositories" "$(setting NORTHWORLD_REPOS '')"

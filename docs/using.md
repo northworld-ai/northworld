@@ -10,11 +10,11 @@
    ```
    Every agent can work in every repository of that organisation, and nowhere else. To keep a repository away from the agents, create it under your own name instead.
 
-   **From elsewhere:** list git URLs in `NORTHWORLD_REPOS` (the wizard asks for them), comma-separated, e.g. `https://github.com/northworld-ai/wuji.git`. Any host works if Forgejo can clone from it without a password. On each start:
-   - `forgejo-init` copies each one the organisation doesn't have yet, as a private repository named after the URL's last part (`wuji`). Agents work on the copy like any other repository there.
-   - `multica-init` adds the copy to the Multica workspace's repositories. Its description names the original, so an agent knows it can add that as a second remote and pull from it when it needs its changes. The original is read-only for agents: they have no credentials for it.
+   **From elsewhere:** list git URLs in `NORTHWORLD_REPOS` (the wizard asks for them), comma-separated, e.g. `https://github.com/northworld-ai/wuji.git`. Any host works if it can be cloned without a password. On each start:
+   - `forgejo-init` copies each one the organisation doesn't have yet, as a private repository named after the URL's last part (`wuji`). The copy holds the files of the original's default branch as one commit, without its history: a shallow clone of one branch, which takes seconds even for a big repository. The commit names the original commit it was copied from. Agents work on the copy like any other repository there.
+   - `multica-init` adds the copy to the Multica workspace's repositories. Its description names the original, so an agent knows it can add that as a second remote and fetch from it when it needs its history or changes. The original is read-only for agents: they have no credentials for it.
 
-   The copy is made once and never updated from the original by Northworld. Taking a URL out of the list deletes nothing. A repository that can't be copied is reported by the wizard and in `just logs forgejo-init`, and the next start tries again; it doesn't stop the rest of Northworld. Forgejo keeps a failed copy's repository, empty, its page stuck at "Migrating from ..."; `forgejo-init` removes it, at once when Forgejo reports the failure, or on a later start once it is 30 minutes old.
+   The copy is made once and never updated from the original by Northworld. Taking a URL out of the list deletes nothing. A repository that can't be copied is reported by the wizard and in `just logs forgejo-init`, and the next start tries again; it doesn't stop the rest of Northworld. A copy that fails leaves no repository behind. An empty one an earlier copy left (or Forgejo's own import, which older versions used, its page stuck at "Migrating from ...") is removed and copied again.
 
    `main` is protected on `starter` only. In any other repository an agent can push straight to `main` until you protect it, so protect `main` in each repository whose history you care about (see [Security](security.md)).
 
