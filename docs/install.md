@@ -27,7 +27,7 @@ git clone https://github.com/northworld-ai/northworld.git && cd northworld
    - generates every internal secret, and gives each service only its own;
    - creates **your** Forgejo account (an admin), and the organisation `northworld` with an `agents` team that can write to every repository in it;
    - copies each repository you listed into that organisation (see [From elsewhere](using.md#use-it));
-   - signs in to Multica as you and creates the **Northworld** workspace, which you own, with issues numbered `NW-1`, `NW-2`, … and your repositories in its repository list. Multica sends no email: it prints each one-time sign-in code to its logs. The wizard reads the code `multica-init` asked for and hands it over, so this happens without you;
+   - signs in to Multica as you and creates the **Northworld** workspace, which you own, with issues numbered `NW-1`, `NW-2`, … and `northworld/starter` and your repositories in its repository list. Multica sends no email: it prints each one-time sign-in code to its logs. The wizard reads the code `multica-init` asked for and hands it over, so this happens without you;
    - creates the model routes in MLflow.
 
    If a service fails, the wizard shows which one, and the end of its log. It also lists each repository it copied, and any it couldn't.

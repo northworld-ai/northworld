@@ -7,10 +7,11 @@ you in to Multica; see doors/front-door.Caddyfile).
 
 On every start it also keeps the workspace in step with .env: its issue
 prefix (NORTHWORLD_ISSUE_PREFIX: issues are NW-1, NW-2, ...), and its
-repository list, which gets the Forgejo copy of each git URL in
+repository list, which gets ORG/starter (forgejo-init creates it, and the
+first agent's starter task is in it) and the Forgejo copy of each git URL in
 NORTHWORLD_REPOS (forgejo-init makes the copies). Each copy's description
 names its original, a read-only remote agents can pull from when they need
-to. Repositories you add in Multica are kept.
+to. Each is listed once, and repositories you add in Multica are kept.
 
 No email is configured, so the backend logs each one-time code. This asks
 for one and then waits for it to be handed back through the secrets volume
@@ -38,6 +39,7 @@ PREFIX = os.environ.get("NW_ISSUE_PREFIX", "NW").strip().upper()
 REPOS = os.environ.get("NW_REPOS", "")
 ORG = os.environ.get("NW_ORG", "northworld")
 GIT_URL = os.environ.get("NW_GIT_URL", "http://git.northworld.internal/").rstrip("/")
+STARTER_DESCRIPTION = "The starter repository: a README with a typo, for the first agent's first task"
 
 
 class HTTPStatusError(RuntimeError):
@@ -125,11 +127,17 @@ def configure(token):
         change["issue_prefix"] = PREFIX
     repos = list(ws.get("repos") or [])
     known = {r.get("url") for r in repos if isinstance(r, dict)}
-    added = [(f"{GIT_URL}/{ORG}/{name}.git", url) for url, name in repo_urls(REPOS)]
-    added = [(copy, url) for copy, url in added if copy not in known]
-    for copy, url in added:
-        repos.append({"url": copy, "description": f"A copy of {url}. Upstream (read-only): pull from it "
-                                                  f"as another remote when you need its changes"})
+    # starter first: forgejo-init always creates it, and the first agent's task is in it.
+    wanted = [(f"{GIT_URL}/{ORG}/starter.git", STARTER_DESCRIPTION)]
+    wanted += [(f"{GIT_URL}/{ORG}/{name}.git", f"A copy of {url}. Upstream (read-only): pull from it "
+                                               f"as another remote when you need its changes")
+               for url, name in repo_urls(REPOS)]
+    added = []
+    for copy, description in wanted:
+        if copy not in known:
+            known.add(copy)
+            added.append((copy, description))
+            repos.append({"url": copy, "description": description})
     if added:
         change["repos"] = repos
     if not change:
